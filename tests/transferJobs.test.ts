@@ -7,7 +7,7 @@ import { MongoClient } from 'mongodb'
 import ExcelJS from 'exceljs'
 import { Binary, BSONRegExp, Decimal128, Double, EJSON, Int32, Long, ObjectId } from 'bson'
 import type { Doc, ExportRequest, ImportRequest, JobProgress, JsonFlavor } from '@shared/api'
-import { newConnectionConfig, parseUri } from '@shared/connection'
+import { newConnectionConfig, parseUri, uriWithoutDatabase } from '@shared/connection'
 import { ConnectionManager } from '../src/main/mongo/manager'
 import { DEFAULT_SETTINGS } from '../src/main/store'
 import { Transfers } from '../src/main/transfer/jobs'
@@ -368,6 +368,18 @@ describe('BSON via mongodump / mongorestore', () => {
     expect((await client.db('restored').listCollections().toArray()).map((c) => c.name).sort()).toEqual(['items', 'orders'])
   })
 
+  it.skipIf(!toolsFound)(`dumps from a connection whose URI names a database (…/admin)${BSON_SKIP_NOTE}`, async () => {
+    // mongodump refused it: "Cannot specify different database in connection URI and command-line option".
+    const viaAdmin = (await mgr.connect({ ...parseUri(`${server.getUri().replace(/\/$/, '')}/admin`), name: 'via admin' })).connId
+    const target = join(dir, 'via-admin.archive')
+    const id = transfers.startExport({ connId: viaAdmin, db: DB, collections: ['items', 'orders'], format: 'bson-archive', target } as ExportRequest)
+    const ex = await wait(id)
+    expect(ex.error ?? '').toBe('')
+    expect(ex.state).toBe('done')
+    expect((await transfers.preview('bson-archive', target)).namespaces).toEqual(['shop.items', 'shop.orders'])
+    await mgr.disconnect(viaAdmin)
+  })
+
   it.skipIf(!toolsFound)(`dumps a filtered collection to a gzip archive and restores it renamed${BSON_SKIP_NOTE}`, async () => {
     const target = join(dir, 'items.archive.gz')
     const ex = await exportJob({ format: 'bson-archive', target, bson: { gzip: true }, query: { filter: { qty: { $lt: 10 } } } })
@@ -410,6 +422,34 @@ describe('BSON via mongodump / mongorestore', () => {
   })
 
   it.skipIf(toolsFound)('BSON tests skipped: MongoDB Database Tools not found (set MONGO_TOOLS_PATH)', () => {})
+})
+
+describe('connection string for the database tools', () => {
+  it('drops the database from the path, keeping it as the login database where it was one', () => {
+    expect(uriWithoutDatabase('mongodb://u:p@h:27017/admin?retryWrites=true')).toBe('mongodb://u:p@h:27017/?retryWrites=true&authSource=admin')
+    expect(uriWithoutDatabase('mongodb+srv://u:p@c.example.net/pro-mailer')).toBe('mongodb+srv://u:p@c.example.net/?authSource=pro-mailer')
+    // An explicit authSource, no user, or a mechanism that logs in on $external: only the database goes.
+    expect(uriWithoutDatabase('mongodb://u:p@h/app?authSource=admin&w=majority')).toBe('mongodb://u:p@h/?authSource=admin&w=majority')
+    expect(uriWithoutDatabase('mongodb://h1:1,h2:2/app?replicaSet=rs')).toBe('mongodb://h1:1,h2:2/?replicaSet=rs')
+    expect(uriWithoutDatabase('mongodb://cn@h/app?authMechanism=MONGODB-X509&tls=true')).toBe('mongodb://cn@h/?authMechanism=MONGODB-X509&tls=true')
+    expect(uriWithoutDatabase('mongodb://u:p@h/app?authMechanism=SCRAM-SHA-256')).toBe('mongodb://u:p@h/?authMechanism=SCRAM-SHA-256&authSource=app')
+    // Nothing to do: no database, or not a connection string.
+    expect(uriWithoutDatabase('mongodb://u:p@h:27017/?tls=true')).toBe('mongodb://u:p@h:27017/?tls=true')
+    expect(uriWithoutDatabase('mongodb://h')).toBe('mongodb://h')
+    expect(uriWithoutDatabase('not a uri')).toBe('not a uri')
+    // The rest of the query is kept as written (an encoded "+" stays encoded).
+    expect(uriWithoutDatabase('mongodb://u:p@h/db?appName=a%2Bb')).toBe('mongodb://u:p@h/?appName=a%2Bb&authSource=db')
+  })
+
+  it('writes the tools config without the database of the connection', async () => {
+    const tmp = await fs.mkdtemp(join(tmpdir(), 'shardwise-conn-'))
+    const cfg = parseUri('mongodb://user:pw@db.example:27017/admin?retryWrites=true')
+    await toolConnection(cfg, { dir: tmp, toolVersion: '100.9.4' })
+    const yaml = await fs.readFile(join(tmp, 'tools.yaml'), 'utf8')
+    expect(yaml).toMatch(/^uri: "mongodb:\/\/user:pw@db\.example:27017\/\?/)
+    expect(yaml).toContain('authSource=admin')
+    await fs.rm(tmp, { recursive: true, force: true })
+  })
 })
 
 describe('tool connection secrets', () => {

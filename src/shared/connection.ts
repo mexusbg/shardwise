@@ -240,6 +240,28 @@ export function buildUri(c: ConnectionConfig, withPassword = false): string {
   return `${scheme}://${cred}${hostList(c)}/${db}${qs ? `?${qs}` : ''}`
 }
 
+/**
+ * The connection string without a database in its path, for mongodump / mongorestore: they refuse a URI database
+ * together with --db ("Cannot specify different database in connection URI and command-line option").
+ * The path database is also where a user without authSource logs in, so it becomes authSource then
+ * (except for mechanisms that log in on $external whatever the path says).
+ */
+export function uriWithoutDatabase(uri: string): string {
+  const m = /^(mongodb(?:\+srv)?:\/\/)(?:([^@/]*)@)?([^/?]*)(?:\/([^?]*))?(?:\?(.*))?$/.exec(uri.trim())
+  if (!m || !m[4]) return uri
+  const [, scheme, userinfo, hosts, db, query] = m
+  const params = new URLSearchParams(query ?? '')
+  const has = (k: string): string | undefined => [...params.keys()].find((x) => x.toLowerCase() === k.toLowerCase())
+  const user = userinfo ? userinfo.split(':')[0] : ''
+  const mechKey = has('authMechanism')
+  const mech = mechKey ? (params.get(mechKey) ?? '').toUpperCase() : ''
+  const pathIsAuthDb = !mech || mech.startsWith('SCRAM-') || mech === 'MONGODB-CR'
+  // Kept as written: only the database moves (a "+" would turn into "%2B" if the whole query were re-encoded).
+  let qs = query ?? ''
+  if (user && pathIsAuthDb && !has('authSource')) qs = qs ? `${qs}&authSource=${db}` : `authSource=${db}`
+  return `${scheme}${userinfo !== undefined ? `${userinfo}@` : ''}${hosts}/${qs ? `?${qs}` : ''}`
+}
+
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
 /** Pool, retry, compression, read / write concern options. */

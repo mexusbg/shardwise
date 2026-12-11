@@ -4,7 +4,7 @@ import { basename, delimiter as PATH_DELIMITER, dirname, join } from 'path'
 import { createGunzip } from 'zlib'
 import { promises as dns } from 'dns'
 import { deserialize, EJSON } from 'bson'
-import { buildUri, parseUri } from '@shared/connection'
+import { buildUri, parseUri, uriWithoutDatabase } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import type { Doc, ToolsStatus } from '@shared/api'
 import { refreshDnsServers } from '../net/dns'
@@ -200,7 +200,8 @@ export async function firstHost(cfg: ConnectionConfig): Promise<{ host: string; 
 }
 
 /**
- * Build connection arguments for mongodump / mongorestore. The URI (with password) and the TLS key
+ * Build connection arguments for mongodump / mongorestore. The URI (with password, without a database: the tools
+ * take that from --db / --nsInclude) and the TLS key
  * password are written to `<dir>/tools.yaml` (mode 0600) passed with --config; the caller owns `dir`.
  */
 export async function toolConnection(
@@ -210,7 +211,7 @@ export async function toolConnection(
   assertToolsVersion(opts.toolVersion)
   const effective = opts.localPort ? viaLocalPort(cfg, opts.localPort) : cfg
   const file = join(opts.dir, 'tools.yaml')
-  await fs.writeFile(file, toolConfigYaml({ uri: buildUri(effective, true), sslPEMKeyPassword: cfg.tls.certKeyPassword }), { mode: 0o600 })
+  await fs.writeFile(file, toolConfigYaml({ uri: uriWithoutDatabase(buildUri(effective, true)), sslPEMKeyPassword: cfg.tls.certKeyPassword }), { mode: 0o600 })
   const args = [`--config=${file}`]
   if (cfg.tls.enabled) {
     if (cfg.tls.caFile) args.push(`--sslCAFile=${cfg.tls.caFile}`)
