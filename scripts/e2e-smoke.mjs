@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { _electron as electron } from 'playwright'
 import { MongoMemoryServer } from 'mongodb-memory-server'
-import { GridFSBucket, MongoClient, ObjectId, Decimal128, Long, Int32, Double } from 'mongodb'
+import { Binary, GridFSBucket, MongoClient, ObjectId, Decimal128, Long, Int32, Double } from 'mongodb'
 
 const outDir = resolve(process.argv[2] ?? '.e2e/screens')
 mkdirSync(outDir, { recursive: true })
@@ -54,6 +54,9 @@ async function seed(uri) {
   await db.createCollection('vipCustomers', { viewOn: 'customers', pipeline: [{ $match: { vip: true } }] })
   // One document with a 200,000-character string (document editor with very long lines).
   await client.db('analytics').collection('notes').insertOne({ title: 'long', body: 'Ж'.repeat(200000) })
+  // Client-side encrypted fields as a client without the keys sees them: BinData subtype 6 ciphertext (and the
+  // subtype 0 tags Queryable Encryption keeps in __safeContent__). Editing another field must not change a byte.
+  await client.db('analytics').collection('secure').insertOne(SECURE_DOC)
   await client.db('analytics').collection('events').insertMany(Array.from({ length: 50 }, (_, i) => ({ type: 'click', at: new Date(), n: i })))
   // A GridFS bucket for the file browser screen.
   const bucket = new GridFSBucket(client.db('analytics'))
@@ -64,6 +67,17 @@ async function seed(uri) {
   await upload('report-2026-10.csv', ['day,clicks', ...rows].join('\n'), 'text/csv')
   await upload('notes.txt', 'Quarterly numbers are in report-2026-10.csv.', 'text/plain')
   await client.close()
+}
+
+
+/** Pseudo-random bytes (all 256 values, odd lengths) standing in for ciphertext. */
+const noise = (n, seed) => Uint8Array.from({ length: n }, (_, i) => (Math.imul(i + 1, 2654435761) ^ (seed * 40503)) >>> 24)
+const SECURE_DOC = {
+  _id: new ObjectId(),
+  email: 'secret@example.com',
+  ssn: new Binary(noise(2051, 1), 6),
+  card: { number: new Binary(noise(97, 2), 6) },
+  __safeContent__: [new Binary(noise(32, 3), 0), new Binary(noise(32, 4), 0)]
 }
 
 const server = await MongoMemoryServer.create()
@@ -540,6 +554,38 @@ try {
     console.log('plain numbers in editor:', plainInEditor, '· types kept on save:', wrong === 0)
     if (!plainInEditor) throw new Error('The document editor shows typed numbers (NumberInt / Double) with Numbers set to Plain')
     if (wrong) throw new Error(`Saving from the document editor changed number types (${wrong} documents)`)
+  }
+
+  // Encrypted (CSFLE) fields survive editing another field of the document byte for byte.
+  {
+    if (!(await win.locator('.tree-row', { hasText: 'secure' }).count())) await win.locator('.tree-row', { hasText: 'analytics' }).first().dblclick()
+    await win.locator('.tree-row', { hasText: 'secure' }).first().dblclick()
+    await win.locator('.qtab:visible .grid tbody tr').first().locator('td.rownum').click({ button: 'right' })
+    await win.locator('.ctx-item', { hasText: 'Edit as JSON' }).click()
+    await win.waitForSelector('.modal .cm-editor')
+    await win.locator('.modal .cm-content').click()
+    // The last value of a key wins: a line before the closing brace changes the email.
+    await win.keyboard.press('Control+End')
+    await win.keyboard.press('Home')
+    await win.keyboard.insertText(", email: 'changed@example.com'\n")
+    await win.locator('.modal .btn.primary', { hasText: 'Update' }).click()
+    await win.waitForTimeout(800)
+    const saveError = (await win.locator('.modal').count()) ? ((await win.locator('.modal').innerText()).match(/[^\n]*(Buffer|Error|error)[^\n]*/)?.[0] ?? 'dialog still open') : ''
+    if (await win.locator('.modal').count()) await win.keyboard.press('Escape')
+    const c = await MongoClient.connect(uri)
+    const after = await c.db('analytics').collection('secure').findOne({ _id: SECURE_DOC._id })
+    await c.close()
+    const same = (a, b) => a?.sub_type === b.sub_type && Buffer.from(a.buffer).equals(Buffer.from(b.buffer))
+    const ok =
+      !saveError &&
+      after?.email === 'changed@example.com' &&
+      same(after.ssn, SECURE_DOC.ssn) &&
+      same(after.card?.number, SECURE_DOC.card.number) &&
+      after.__safeContent__?.length === SECURE_DOC.__safeContent__.length &&
+      SECURE_DOC.__safeContent__.every((t, i) => same(after.__safeContent__[i], t))
+    console.log('encrypted fields unchanged after editing the email:', ok, saveError ? `(${saveError})` : '')
+    if (!ok) throw new Error(`Editing a document changed its encrypted fields: ${saveError || 'bytes differ'}`)
+    await win.locator('.tab.active .close').click()
   }
 
   // Show as JSON (Ctrl+Shift+J) is read-only but focusable: Ctrl+F opens the find panel in it.
