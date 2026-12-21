@@ -6,7 +6,7 @@ import type { Doc, JobProgress } from '@shared/api'
 import type { CopyOptions, CopyRequest } from '@shared/copyApi'
 import { parseUri } from '@shared/connection'
 import { ConnectionManager } from '../src/main/mongo/manager'
-import { Copies, creationOptions } from '../src/main/copy/copy'
+import { Copies, creationOptions, isAccessError } from '../src/main/copy/copy'
 
 let serverA: MongoMemoryServer
 let serverB: MongoMemoryServer
@@ -287,5 +287,71 @@ describe('cancel', () => {
     const n = await b.db('big').collection('rows').countDocuments()
     expect(n).toBeGreaterThan(0)
     expect(n).toBeLessThan(20000)
+  })
+})
+
+describe('copying to a server where the user may not write', () => {
+  let locked: MongoMemoryServer
+  let admin: MongoClient
+  let connRO: string
+
+  beforeAll(async () => {
+    locked = await MongoMemoryServer.create({ auth: { enable: true, customRootName: 'root', customRootPwd: 'rootpw' } })
+    admin = await MongoClient.connect(locked.getUri(), { auth: { username: 'root', password: 'rootpw' }, authSource: 'admin' })
+    // The collections exist already (merge), so nothing needs creating: every document write is refused.
+    for (const c of ['products', 'log', 'empty']) await admin.db('shop').createCollection(c)
+    await admin.db('admin').command({ createUser: 'reader', pwd: 'readpw', roles: [{ role: 'read', db: 'shop' }] })
+    const uri = locked.getUri().replace('mongodb://', 'mongodb://reader:readpw@')
+    connRO = (await mgr.connect({ ...parseUri(uri), auth: { ...parseUri(uri).auth, authSource: 'admin' } })).connId
+  })
+
+  afterAll(async () => {
+    await admin?.close()
+    await locked?.stop()
+  })
+
+  it('stops at the first refused write with the reason instead of trying every document', async () => {
+    const id = await copies.start({ ...req({ opts: { conflict: 'merge', batchSize: 10, views: false } }), target: { connId: connRO, db: 'shop' } })
+    const f = await wait(id)
+    expect(f.state).toBe('error')
+    // The first collection with documents (log) stops the copy: no "N failed" for each batch of each collection.
+    expect(f.error).toBe('Cannot write to shop.log on the target: not authorized on shop')
+    expect(f.done).toBe(0)
+    expect((f.log ?? []).join('\n')).not.toMatch(/failed|products/)
+    expect((f.log ?? []).at(-1)).toMatch(/^\d\d:\d\d:\d\d {2}Stopped after .+: Cannot write to shop\.log on the target: not authorized on shop$/)
+    expect(await admin.db('shop').collection('products').countDocuments()).toBe(0)
+  })
+})
+
+describe('telling a permission error from other write errors', () => {
+  it('knows MongoDB and Atlas wording', () => {
+    expect(isAccessError({ code: 13, message: 'not authorized on shop to execute command { insert: … }' })).toBe(true)
+    expect(isAccessError({ codeName: 'Unauthorized' })).toBe(true)
+    expect(isAccessError({ code: 8000, errmsg: 'user is not allowed to do action [insert] on [shop.orders]' })).toBe(true)
+    expect(isAccessError({ code: 11000, errmsg: 'E11000 duplicate key error collection: shop.orders' })).toBe(false)
+    expect(isAccessError({ code: 121, errmsg: 'Document failed validation' })).toBe(false)
+  })
+})
+
+describe('copy log', () => {
+  it('names both ends, times each collection and gives the _id and code of a failed document', async () => {
+    // The target already holds sku p-1 under another _id: replacing _id 1 (sku p-1) breaks its unique index.
+    await b.db('logged').collection('products').createIndex({ sku: 1 }, { unique: true })
+    await b.db('logged').collection('products').insertOne({ _id: 'other' as never, sku: 'p-1' })
+    const id = await copies.start({
+      ...req({ items: [{ source: 'products', target: 'products' }], opts: { conflict: 'replace', indexes: false } }),
+      target: { connId: connB, db: 'logged' }
+    })
+    const f = await wait(id)
+    expect(f.state, f.error).toBe('done')
+    const log = f.log ?? []
+    for (const line of log) expect(line).toMatch(/^\d\d:\d\d:\d\d {2}\S/)
+    const text = log.map((l) => l.slice(10)).join('\n')
+    expect(text).toMatch(/^From New Connection \(127\.0\.0\.1:\d+\), database shop\nTo New Connection \(127\.0\.0\.1:\d+\), database logged\n1 collection · copying documents, collection options · existing collections: Replace duplicates · batches of 100\n/)
+    expect(text).toContain('logged.products exists: replace duplicates')
+    expect(text).toContain('products → logged.products: copying ~250 documents')
+    expect(text).toMatch(/products: _id 1: [^\n]*E11000 duplicate key error[^\n]*\(code 11000\)/)
+    expect(text).toMatch(/products → logged\.products: 249 inserted, 1 failed in \d/)
+    expect(log.at(-1)).toMatch(/Done in [\d.]+ (ms|s): 249 documents copied, 1 failed$/)
   })
 })

@@ -72,6 +72,19 @@ function Job({ j }: { j: JobProgress }): ReactElement {
               Log ({logCount})
             </button>
           )}
+          {logCount > 0 && (
+            <button
+              className="btn ghost small"
+              title="Copy the title, result and every log line"
+              onClick={() => {
+                const head = [j.title, j.state === 'error' && j.error ? `Error: ${j.error}` : (j.message ?? STATE_LABEL[j.state])]
+                void api.copyText([...head, '', ...(j.log ?? [])].join('\n')).then(() => toast('Log copied', 'success'))
+              }}
+            >
+              <Icon name="copy" size={12} />
+              Copy log
+            </button>
+          )}
           <span className="spacer" />
           {canReveal && (
             <button className="btn small" onClick={() => void api.revealPath(m.target!).catch((e) => toast(errorText(e), 'error'))}>

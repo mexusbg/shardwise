@@ -19,6 +19,8 @@ export class Job {
   done = 0
   total?: number
   message?: string
+  /** Start each log line with the time (HH:MM:SS). */
+  timestamps = false
   private log: string[] = []
   private dropped = 0
   private lastEmit = 0
@@ -40,7 +42,7 @@ export class Job {
   }
 
   addLog(line: string): void {
-    this.log.push(line)
+    this.log.push(this.timestamps ? `${new Date().toTimeString().slice(0, 8)}  ${line}` : line)
     if (this.log.length > MAX_LOG_LINES) {
       this.log.shift()
       this.dropped++
