@@ -27,6 +27,12 @@ export type OperatorId =
   | 'type'
   | 'notType'
   | 'text'
+  | 'size'
+  | 'mod'
+  | 'near'
+  | 'withinCircle'
+  | 'withinShape'
+  | 'intersects'
 
 export type GroupOp = 'and' | 'or' | 'nor' | 'elemMatch' | 'notElemMatch'
 
@@ -37,9 +43,12 @@ export interface Rule {
   field: string
   op: OperatorId
   valueType: EditableType
-  /** Value as typed by the user. For list operators: one entry per line. For type operators: the $type alias. */
+  /**
+   * Value as typed by the user. For list operators: one entry per line. For type operators: the $type alias. For $mod:
+   * the divisor. For circles: `longitude, latitude`. For shapes: GeoJSON.
+   */
   value: string
-  /** Upper bound for range operators. */
+  /** Upper bound for range operators; remainder for $mod; distance in metres for circles. */
   value2: string
   caseInsensitive: boolean
   textLanguage?: string

@@ -16,6 +16,7 @@ import { editVqb, insertItem, moveItem } from './vqbActions'
 import { countRules, QueryTree } from './VqbQuery'
 import { AddButton, FieldChip, RowActions, Seg, Switch } from './vqbUi'
 import { matches, useShortcut } from '../../lib/commands'
+import { splitterProps } from '../../lib/splitter'
 import './vqb.css'
 
 type Item = ProjectionItem | SortItem
@@ -37,7 +38,7 @@ function savedWidth(): number {
 }
 
 /** Width of the builder, dragged at its left edge (double-click resets); kept in this window's localStorage. */
-function useResizableWidth(): [number, { onMouseDown: (e: React.MouseEvent) => void; onDoubleClick: () => void }, boolean] {
+function useResizableWidth(): [number, ReturnType<typeof splitterProps> & { onMouseDown: (e: React.MouseEvent) => void; onDoubleClick: () => void }, boolean] {
   const [width, setWidth] = useState(savedWidth)
   const [dragging, setDragging] = useState(false)
   const save = (w: number): void => {
@@ -67,7 +68,20 @@ function useResizableWidth(): [number, { onMouseDown: (e: React.MouseEvent) => v
     setWidth(DEFAULT_WIDTH)
     save(DEFAULT_WIDTH)
   }
-  return [width, { onMouseDown, onDoubleClick }, dragging]
+  const keyboard = splitterProps({
+    label: 'Width of the Filter Builder',
+    between: 'columns',
+    after: true,
+    value: width,
+    min: MIN_WIDTH,
+    max: clampWidth(Infinity),
+    step: 20,
+    onChange: (w) => {
+      setWidth(clampWidth(w))
+      save(clampWidth(w))
+    }
+  })
+  return [width, { ...keyboard, onMouseDown, onDoubleClick }, dragging]
 }
 
 /** True while something the builder accepts is dragged over it (drop targets light up). */
@@ -140,25 +154,25 @@ export function VqbPanel({ tab }: { tab: QueryTab }): ReactElement {
       </button>
     )
   return (
-    <div className={cls('vqb', dragActive && 'dnd')} style={{ width }} onKeyDown={(e) => keys(e, run)} {...dragHandlers}>
-      <div className={cls('splitter vqb-splitter', resizing && 'dragging')} title="Drag to resize · double-click to reset" {...resizeHandlers} />
+    <div className={cls('vqb', dragActive && 'dnd')} role="region" aria-label="Filter Builder" style={{ width }} onKeyDown={(e) => keys(e, run)} {...dragHandlers}>
+      <div className={cls('splitter vqb-splitter', resizing && 'dragging')} title="Drag or use the arrow keys to resize, double-click to reset" {...resizeHandlers} />
       <div className="vqb-top">
         <div className="vqb-title">
           <span className="vqb-logo">
             <Icon name="leaf" size={12} />
           </span>
           <span className="grow ellipsis">Filter Builder</span>
-          <button className="btn small primary" title={runKey ? `Run query (Enter in a value, or ${runKey})` : 'Run query (Enter in a value)'} onClick={run}>
+          <button className="btn small" title={runKey ? `Run query (Enter in a value, or ${runKey})` : 'Run query (Enter in a value)'} onClick={run}>
             <Icon name="play" size={10} />
             Run
           </button>
           <button className="btn small" title="Remove every condition, field and order" onClick={reset}>
             Clear
           </button>
-          <button className="btn ghost icon small" title="Fold the builder to the side" onClick={() => useFolds.getState().setFolded('vqb', true)}>
+          <button className="btn ghost icon small" aria-label="Fold the builder to the side" title="Fold the builder to the side" onClick={() => useFolds.getState().setFolded('vqb', true)}>
             <Icon name="panelRight" size={13} />
           </button>
-          <button className="btn ghost icon small" title="Close the builder" onClick={() => patchTab(tab.id, { vqbOpen: false })}>
+          <button className="btn ghost icon small" aria-label="Close the builder" title="Close the builder" onClick={() => patchTab(tab.id, { vqbOpen: false })}>
             <Icon name="close" size={13} />
           </button>
         </div>
@@ -176,7 +190,7 @@ export function VqbPanel({ tab }: { tab: QueryTab }): ReactElement {
               {!query && <em> every document</em>}
             </span>
           )}
-          <button className="vqb-copy" title="Copy the filter" onClick={copy}>
+          <button className="vqb-copy" aria-label="Copy the filter" title="Copy the filter" onClick={copy}>
             <Icon name="copy" size={12} />
           </button>
         </div>
@@ -376,6 +390,7 @@ function ProjectionControls({ item, patch, arrays }: { item: ProjectionItem; pat
       {item.mode === 'slice' && (
         <input
           className={cls('vqb-slice', !sliceOk(item) && 'invalid')}
+          aria-label="Array elements to show"
           spellCheck={false}
           placeholder="5"
           title="Array elements: 5 (first five), -5 (last five) or [skip, n]"

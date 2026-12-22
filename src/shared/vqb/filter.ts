@@ -7,9 +7,13 @@ import {
   editText,
   isEditableType,
   isPlainDoc,
-  parseTyped
+  parseShellValue,
+  parseTyped,
+  shellText
 } from '../bsonValue'
-import { STRING_MATCH_OPS } from './operators'
+import type { Code } from '../bsonValue'
+import { isLegacyUuid } from '../uuid'
+import { OPERATOR_BY_ID, STRING_MATCH_OPS } from './operators'
 import { newGroup, newRule, VqbValueError } from './types'
 import type { Group, GroupOp, Node, OperatorId, Rule } from './types'
 
@@ -101,8 +105,62 @@ function ruleCond(r: Rule): unknown {
       return { $type: typeAlias(r.value) }
     case 'notType':
       return { $not: { $type: typeAlias(r.value) } }
+    case 'size': {
+      const n = wholeNumber(r, r.value, 'the number of elements')
+      if (n < 0) throw bad(r, 'the number of elements cannot be negative')
+      return { $size: n }
+    }
+    case 'mod': {
+      const by = wholeNumber(r, r.value, 'the divisor')
+      if (by === 0) throw bad(r, 'the divisor cannot be 0')
+      return { $mod: [by, wholeNumber(r, r.value2 || '0', 'the remainder')] }
+    }
+    case 'near':
+      return { $near: { $geometry: { type: 'Point', coordinates: point(r) }, ...(r.value2.trim() ? { $maxDistance: metres(r) } : {}) } }
+    case 'withinCircle':
+      return { $geoWithin: { $centerSphere: [point(r), metres(r) / EARTH_RADIUS_M] } }
+    case 'withinShape':
+      return { $geoWithin: { $geometry: shape(r) } }
+    case 'intersects':
+      return { $geoIntersects: { $geometry: shape(r) } }
   }
   throw new VqbValueError(`Unsupported operator ${r.op}`, r.id)
+}
+
+/** Metres in one radian on the sphere the server uses. */
+const EARTH_RADIUS_M = 6378100
+
+const bad = (r: Rule, message: string): VqbValueError => new VqbValueError(`${r.field || 'value'}: ${message}`, r.id)
+
+function wholeNumber(r: Rule, text: string, what: string): number {
+  const n = Number(text)
+  if (!text.trim() || !Number.isSafeInteger(n)) throw bad(r, `${what} is a whole number`)
+  return n
+}
+
+function metres(r: Rule): number {
+  const n = Number(r.value2)
+  if (!r.value2.trim() || !Number.isFinite(n) || n < 0) throw bad(r, 'the distance is a number of metres')
+  return n
+}
+
+/** `longitude, latitude` */
+function point(r: Rule): [number, number] {
+  const m = /^\s*\[?\s*(-?[\d.]+(?:e-?\d+)?)\s*[,;\s]\s*(-?[\d.]+(?:e-?\d+)?)\s*\]?\s*$/i.exec(r.value)
+  const [lng, lat] = [Number(m?.[1] ?? NaN), Number(m?.[2] ?? NaN)]
+  if (!(Math.abs(lng) <= 180 && Math.abs(lat) <= 90)) throw bad(r, 'the point is a longitude (-180 to 180) and a latitude (-90 to 90), such as 23.32, 42.7')
+  return [lng, lat]
+}
+
+function shape(r: Rule): Doc {
+  let v: unknown
+  try {
+    v = parseShellValue(r.value)
+  } catch {
+    v = null
+  }
+  if (!isPlainDoc(v) || typeof v.type !== 'string' || !(Array.isArray(v.coordinates) || Array.isArray(v.geometries))) throw bad(r, "the shape is GeoJSON, such as { type: 'Polygon', coordinates: [ … ] }")
+  return v
 }
 
 const typeAlias = (s: string): string | number => (/^\d+$/.test(s.trim()) ? Number(s) : s.trim())
@@ -237,6 +295,14 @@ function regexParts(v: unknown): [string, string] | null {
   return null
 }
 
+/** Text of a value in a rule that reads back as the same value; null when there is none. */
+export function ruleText(v: unknown): string | null {
+  // Shown as a plain UUID, an old one would come back with the other subtype.
+  if (isLegacyUuid(v)) return shellText(v)
+  if (bsonTypeOf(v) === 'code' && (v as Code).scope) return null
+  return editText(v)
+}
+
 function typedRule(field: string, op: OperatorId, v: unknown): Rule | null {
   const t = bsonTypeOf(v)
   if (!isEditableType(t)) return null
@@ -245,7 +311,8 @@ function typedRule(field: string, op: OperatorId, v: unknown): Rule | null {
     const [p, o] = regexParts(v)!
     return regexRule(field, p, o, false)
   }
-  return { ...newRule(field), op, valueType: t, value: editText(v) }
+  const value = ruleText(v)
+  return value === null ? null : { ...newRule(field), op, valueType: t, value }
 }
 
 function listRule(field: string, op: OperatorId, v: unknown): Rule | null {
@@ -255,7 +322,10 @@ function listRule(field: string, op: OperatorId, v: unknown): Rule | null {
   if (types.size !== 1) return null
   const t = [...types][0]
   if (!isEditableType(t) || t === 'array' || t === 'object' || t === 'regex' || t === 'null') return null
-  const texts = v.map((x) => editText(x))
+  const texts = v.map(ruleText).filter((s) => s !== null)
+  if (texts.length !== v.length) return null
+  // Other types are also separated by commas, which these texts contain.
+  if (t !== 'string' && texts.some((s) => s.includes(','))) return null
   // Empty entries and line breaks cannot be represented one per line without changing the list.
   if (texts.some((s) => s === '' || s.includes('\n'))) return null
   return { ...newRule(field), op, valueType: t, value: texts.join('\n') }
@@ -295,6 +365,47 @@ function parseNot(field: string, v: unknown): Node | null {
   return null
 }
 
+const RANGE_TYPES = OPERATOR_BY_ID.range_gte_lt.types!
+
+const num = (v: unknown): number => {
+  const n = typeof v === 'number' ? v : ['int', 'long', 'double'].includes(bsonTypeOf(v)) ? Number(String((v as { valueOf(): unknown }).valueOf())) : NaN
+  return Number.isFinite(n) ? n : NaN
+}
+
+const hasOnly = (o: Doc, ...keys: string[]): boolean => Object.keys(o).every((k) => keys.includes(k))
+
+function pointText(v: unknown): string | null {
+  if (!Array.isArray(v) || v.length !== 2 || v.some((x) => Number.isNaN(num(x)))) return null
+  return `${num(v[0])}, ${num(v[1])}`
+}
+
+/** Metres that give exactly this many radians again; null when no short number does. */
+function metresText(radians: number): string | null {
+  for (let digits = 1; digits <= 17; digits++) {
+    const m = Number((radians * EARTH_RADIUS_M).toPrecision(digits))
+    if (m / EARTH_RADIUS_M === radians) return String(m)
+  }
+  return null
+}
+
+function geoRule(field: string, k: string, v: unknown): Rule | null {
+  if (!isPlainDoc(v)) return null
+  if (k === '$near') {
+    const g = v.$geometry
+    if (!hasOnly(v, '$geometry', '$maxDistance') || !isPlainDoc(g) || g.type !== 'Point' || !hasOnly(g, 'type', 'coordinates')) return null
+    const value = pointText(g.coordinates)
+    const max = v.$maxDistance === undefined ? '' : num(v.$maxDistance)
+    return value === null || Number.isNaN(max) ? null : { ...newRule(field), op: 'near', value, value2: String(max) }
+  }
+  if (k === '$geoWithin' && hasOnly(v, '$centerSphere') && Array.isArray(v.$centerSphere) && v.$centerSphere.length === 2) {
+    const value = pointText(v.$centerSphere[0])
+    const value2 = metresText(num(v.$centerSphere[1]))
+    return value === null || value2 === null ? null : { ...newRule(field), op: 'withinCircle', value, value2 }
+  }
+  if (!hasOnly(v, '$geometry') || !isPlainDoc(v.$geometry)) return null
+  return { ...newRule(field), op: k === '$geoWithin' ? 'withinShape' : 'intersects', valueType: 'object', value: shellText(v.$geometry) }
+}
+
 function parseOps(field: string, ops: Doc): Node[] | null {
   const o = { ...ops }
   const nodes: Node[] = []
@@ -316,9 +427,10 @@ function parseOps(field: string, ops: Doc): Node[] | null {
     const lo = o[lowK]
     const hi = o[highK]
     const t = bsonTypeOf(lo)
-    if (t === bsonTypeOf(hi) && isEditableType(t) && !['array', 'object', 'null', 'regex', 'bool'].includes(t)) {
+    const [a, b] = [ruleText(lo), ruleText(hi)]
+    if (t === bsonTypeOf(hi) && isEditableType(t) && RANGE_TYPES.includes(t) && a !== null && b !== null) {
       const op = `range_${lowK.slice(1)}_${highK.slice(1)}` as OperatorId
-      nodes.push({ ...newRule(field), op, valueType: t, value: editText(lo), value2: editText(hi) })
+      nodes.push({ ...newRule(field), op, valueType: t, value: a, value2: b })
       delete o[lowK]
       delete o[highK]
     }
@@ -350,6 +462,17 @@ function parseOps(field: string, ops: Doc): Node[] | null {
         break
       case '$type':
         if (typeof v === 'string' || typeof v === 'number') n = { ...newRule(field), op: 'type', value: String(v) }
+        break
+      case '$size':
+        if (Number.isInteger(num(v)) && num(v) >= 0) n = { ...newRule(field), op: 'size', value: String(num(v)) }
+        break
+      case '$mod':
+        if (Array.isArray(v) && v.length === 2 && v.every((x) => Number.isSafeInteger(num(x)))) n = { ...newRule(field), op: 'mod', value: String(num(v[0])), value2: String(num(v[1])) }
+        break
+      case '$near':
+      case '$geoWithin':
+      case '$geoIntersects':
+        n = geoRule(field, k, v)
         break
       case '$not':
         n = parseNot(field, v)
