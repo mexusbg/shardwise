@@ -3,18 +3,18 @@ import type { Collection, Document } from 'mongodb'
 import type { Doc, ImportMode } from '@shared/api'
 import { ejsonText } from '@shared/bsonText'
 import type { LossNotes } from '@shared/lossNotes'
-import { bsonTypeTag, toPlainDoc } from '@shared/orderedDoc'
+import { toPlainDoc } from '@shared/orderedDoc'
 import type { ODoc } from '@shared/orderedDoc'
-import { docIdText, readByIds } from '../changes/recorder'
 import type { ChangeBatch, ChangeEntry } from '../changes/recorder'
 import { isDuplicateId } from '../copy/copy'
-import { idElement, MAX_RAW_BATCH_BYTES, writeRaw } from '../mongo/rawBson'
+import { asBuffer, idElement, MAX_RAW_BATCH_BYTES, writeRaw } from '../mongo/rawBson'
 import { decodeBson, decodeId, encodeBson, idText } from './bsonCodec'
+import { idKey } from './idKey'
 import type { ImportItem } from './io'
 
 export const IMPORT_BATCH = 1000
 /** Largest document MongoDB stores. */
-const MAX_DOC_BYTES = 16 * 1024 * 1024
+export const MAX_DOC_BYTES = 16 * 1024 * 1024
 /** Write errors logged per job before we only count them. */
 const MAX_LOGGED_ERRORS = 100
 const DUPLICATE_KEY = 11000
@@ -41,12 +41,6 @@ interface Pending {
   bytes: Buffer
   /** Position in the file, counted from 1. */
   pos: number
-}
-
-/** Same text for equal _ids: the server takes 5, 5.0 and NumberLong(5) for one value. */
-function idKey(id: unknown): string {
-  const tag = bsonTypeTag(id)
-  return tag === 'Int32' || tag === 'Double' || tag === 'Long' ? `number ${Number(String(id)) + 0}` : docIdText(id)
 }
 
 const shellId = (bytes: Buffer): string => idText(decodeId(bytes), (v) => ejsonText(v, { relaxed: true, pretty: false }))
@@ -82,6 +76,7 @@ export class DocWriter {
   private batchBytes = 0
   private position = 0
   private loggedErrors = 0
+  private historyGap = false
 
   constructor(
     private coll: Collection<Document>,
@@ -223,8 +218,15 @@ export class DocWriter {
   private async beforeImages(docs: Pending[]): Promise<Map<string, Doc> | null> {
     if (!this.history || this.history.remaining <= 0) return null
     const ids = docs.map((d) => decodeId(d.bytes))
-    const found = await readByIds(this.coll, ids).catch(() => null)
-    return found && new Map([...found.values()].map((d) => [idKey(d._id), d]))
+    const found = await this.coll
+      .find({ _id: { $in: ids.filter((id) => id !== undefined) } } as Document, { raw: true })
+      .toArray()
+      .catch((e: Error) => {
+        if (!this.historyGap) this.log(`Replaced documents are missing in Change History, because they could not be read before: ${e.message}`)
+        this.historyGap = true
+        return null
+      })
+    return found && new Map(found.map((d) => [idKey(decodeId(asBuffer(d as unknown as Uint8Array))), toPlainDoc(decodeBson(asBuffer(d as unknown as Uint8Array)))]))
   }
 
   private recordHistory(docs: Pending[], existing: Map<string, Doc> | null, failed: Set<number>): void {
