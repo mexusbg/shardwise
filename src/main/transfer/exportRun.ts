@@ -15,7 +15,7 @@ import { createCsvSink } from './csv'
 import type { DocSink } from './io'
 import { createJsonSink } from './json'
 import { incrementalWindow } from './marks'
-import type { ExportMarks, MarkKey } from './marks'
+import type { ExportMarks, MarkKey, Position } from './marks'
 import { readRaw } from './reader'
 import type { ReadSpec } from './reader'
 import { OutputFiles, pathExists } from './target'
@@ -202,7 +202,7 @@ export async function runExport(job: Job, req: ExportRequest, ctx: ExportContext
   let nothingNew = 0
   /** An incremental export names its files only when all are complete, together with the new positions. */
   const waiting: { file: OutputFile; n: number; s: ExportSource }[] = []
-  const marks: { key: MarkKey; value: unknown }[] = []
+  const marks: { key: MarkKey; at: Position }[] = []
   const finish = async (file: OutputFile, n: number, s: ExportSource): Promise<void> => {
     const path = await files.commit(file)
     job.files.push(path)
@@ -224,7 +224,7 @@ export async function runExport(job: Job, req: ExportRequest, ctx: ExportContext
           nothingNew++
           continue
         }
-        marks.push({ key, value: w.mark })
+        marks.push({ key, at: w.mark! })
         spec.filter = w.filter
         if (inc.field === '_id' && !spec.sort) spec.sort = { _id: 1 }
         job.update({ total: (job.total ?? 0) + (await countFor(client, s, spec).catch(() => 0)) })

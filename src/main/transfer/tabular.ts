@@ -194,12 +194,12 @@ export function setDeep(doc: ODoc, path: string, value: unknown): void {
   else cur.entries[at][1] = value
 }
 
-/** Build a document from a row given header names and per-column conversion. */
-export function rowToDoc<T>(headers: string[], cells: T[], convert: (cell: T, header: string) => unknown): ODoc {
+/** Build a document from a row given header names and per-column conversion; `skip` leaves out cells. */
+export function rowToDoc<T>(headers: string[], cells: T[], convert: (cell: T, header: string) => unknown, skip?: (cell: T, column: number) => boolean): ODoc {
   const doc = new ODoc()
   for (let i = 0; i < headers.length; i++) {
     const h = headers[i]
-    if (!h) continue
+    if (!h || skip?.(cells[i], i)) continue
     let v: unknown
     try {
       v = convert(cells[i], h)

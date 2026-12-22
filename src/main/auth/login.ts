@@ -20,7 +20,7 @@ export type LoginHelper =
  */
 export function driverUri(cfg: ConnectionConfig): string {
   if (effectiveAuth(cfg).mechanism !== 'MONGODB-AWS') return buildUri(cfg, true)
-  if (cfg.mode !== 'uri') return buildUri({ ...cfg, auth: { mechanism: 'MONGODB-AWS' } })
+  if (cfg.mode !== 'uri') return buildUri({ ...cfg, auth: { mechanism: 'MONGODB-AWS' } }, true)
   const bare = (cfg.uri ?? '').trim().replace(/^(mongodb(?:\+srv)?:\/\/)[^@/]*@/, '$1')
   const i = bare.indexOf('?')
   if (i < 0) return bare

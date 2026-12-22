@@ -267,9 +267,34 @@ function loginUser(a: AuthConfig): string {
 /** X.509 and OIDC logins have no password; the driver refuses one. */
 const loginPassword = (a: AuthConfig): string => (a.mechanism === 'MONGODB-X509' || a.mechanism === 'MONGODB-OIDC' ? '' : (a.password ?? ''))
 
-/** `mongodb://user:secret@host` → `mongodb://user@host`. */
+const SECRET_OPTION = /^(?:tlsCertificateKeyFilePassword|proxyPassword)=/i
+
+/** Connection string options (`a=1&b=2`) without the ones that hold a secret. */
+export function stripSecretOptions(query: string): string {
+  if (!/password|aws_session_token/i.test(query)) return query
+  return query
+    .split('&')
+    .flatMap((part) => {
+      if (SECRET_OPTION.test(part)) return []
+      const m = /^(authMechanismProperties=)(.*)$/is.exec(part)
+      if (!m) return [part]
+      const all = m[2].split(/,|%2C/i)
+      const kept = all.filter((x) => !/^\s*AWS_SESSION_TOKEN\s*(?::|%3A|$)/i.test(x))
+      return kept.length === all.length ? [part] : kept.length ? [m[1] + kept.join(',')] : []
+    })
+    .join('&')
+}
+
+export const optionsHaveSecret = (query: string): boolean => stripSecretOptions(query) !== query
+
+/** `mongodb://user:secret@host` → `mongodb://user@host`, and without the options that hold a secret. */
 export function stripUriPassword(uri: string): string {
-  return uri.replace(/^(mongodb(?:\+srv)?:\/\/)([^@/:]*):[^@/]*@/, '$1$2@')
+  const bare = uri.replace(/^(mongodb(?:\+srv)?:\/\/)([^@/:]*):[^@/]*@/, '$1$2@')
+  const i = bare.indexOf('?')
+  if (i < 0) return bare
+  const query = bare.slice(i + 1)
+  const kept = stripSecretOptions(query)
+  return kept === query ? bare : bare.slice(0, i) + (kept ? `?${kept}` : '')
 }
 
 export const uriHasPassword = (uri: string): boolean => stripUriPassword(uri) !== uri
@@ -322,7 +347,8 @@ export function buildUri(c: ConnectionConfig, withPassword = false): string {
   if (o.connectTimeoutMS) q.set('connectTimeoutMS', String(o.connectTimeoutMS))
   if (o.serverSelectionTimeoutMS) q.set('serverSelectionTimeoutMS', String(o.serverSelectionTimeoutMS))
   appendDriverOptions(q, o)
-  const extra = withoutStudio3t((o.extra ?? '').replace(/^[?&]/, ''))
+  const given = withoutStudio3t((o.extra ?? '').replace(/^[?&]/, ''))
+  const extra = withPassword ? given : stripSecretOptions(given)
   // An option repeated in "Extra URI options" wins over the structured field (the driver rejects duplicates).
   if (extra) {
     const overridden = new Set([...new URLSearchParams(extra).keys()].map((k) => k.toLowerCase()))

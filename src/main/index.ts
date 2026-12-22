@@ -58,7 +58,7 @@ if (process.platform === 'win32') app.setAppUserModelId('net.fidweb.shardwise')
 
 /** Every job progress event also feeds the watcher that scheduled tasks wait on. */
 const jobWatcher = new JobWatcher()
-const runningJobs = new RunningJobs()
+const runningJobs = new RunningJobs(() => tasks.unlistedWork())
 // A question that belongs to a hidden window would not be seen.
 const quitGuard = new QuitGuard(app, dialog, runningJobs, () => (mainWindow?.isVisible() ? mainWindow : null))
 const emitJob = (p: JobProgress): void => {

@@ -87,6 +87,11 @@ interface Active {
 /** The job ended, but part of it failed. */
 class Problems extends Error {}
 
+/** A failure described in our own words: no values, so it is kept for connections in sensitive-data mode, too. */
+class Plain extends Error {}
+
+const NOT_KEPT = 'Its message is not kept, because the connection keeps its data private'
+
 class Cancelled extends Error {
   constructor() {
     super('Cancelled')
@@ -108,6 +113,8 @@ export class TaskService {
   private paused = false
   /** Tasks of "Run one after another": the ones that wait, and all of them (their chains are not followed twice). */
   private queue: { waiting: string[]; all: Set<string> } | null = null
+  /** Connections opened for runs, by saved connection. Runs share them; the last one closes them. */
+  private opened = new Map<string, { connId: Promise<string>; users: number }>()
 
   constructor(private o: TaskServiceOptions) {}
 
@@ -476,6 +483,13 @@ export class TaskService {
     return this.tasks.filter((t) => this.active.has(t.id)).map((t) => ({ id: t.id, name: t.name }))
   }
 
+  /** Runs that no background job stands for at the moment (a script, a connection being opened, a pause) and waiting ones. */
+  unlistedWork(): string[] {
+    const name = (id: string): string | undefined => this.tasks.find((t) => t.id === id)?.name
+    const running = [...this.active].filter(([, a]) => !a.jobId).map(([id]) => `Task “${name(id) ?? ''}”: ${this.active.get(id)!.step}`)
+    return [...running, ...(this.queue?.waiting ?? []).map((id) => `Task “${name(id) ?? ''}” (waiting for its turn)`)]
+  }
+
   cancel(id: string): void {
     if (this.queue?.waiting.includes(id)) {
       this.unqueue(id)
@@ -500,6 +514,8 @@ export class TaskService {
       } catch (e) {
         status = a.cancelled || e instanceof Cancelled ? 'cancelled' : e instanceof Problems ? 'problems' : 'error'
         summary = status === 'cancelled' ? 'Cancelled' : (e as Error)?.message || String(e)
+        // Server and import messages quote values; before the job began, the text is about the connection or the settings.
+        if (status === 'error' && a.sensitive && a.began && !(e instanceof Plain)) summary = `The job failed. ${NOT_KEPT}; run it by hand to see it`
         a.log.push(status === 'cancelled' ? 'Cancelled' : status === 'problems' ? `Finished with problems: ${summary}` : `Error: ${summary}`)
       }
       const log = a.log.slice(-MAX_LOG_LINES)
@@ -536,7 +552,7 @@ export class TaskService {
         const message = (e as Error)?.message || String(e)
         if (a.cancelled || e instanceof Cancelled || e instanceof Problems || n > times || !isConnectionError(message)) throw e
         if (a.began && !repeatable(jobOf(t))) throw new Error(`${message}. Not tried again: the job had begun, and a second try could write twice`)
-        a.log.push(`Connection problem: ${message}`)
+        a.log.push(a.sensitive && a.began ? 'Connection problem' : `Connection problem: ${message}`)
         this.step(a, `Try ${n + 1} of ${times + 1} in ${t.retry!.pauseSeconds} s…`)
         await this.pause(a, t.retry!.pauseSeconds * 1000)
       }
@@ -577,30 +593,60 @@ export class TaskService {
     // Nobody is there to ask: what the user did not agree to is not done.
     const what = deletes(jobOf(t))
     if (what && (t.agreement ?? 'missing') === 'missing') throw new Error(`Not run. ${askFirst(what)}`)
-    const opened: string[] = []
+    const used: string[] = []
     const conns = new Map<string, string>()
     try {
       for (const configId of jobConfigIds(jobOf(t))) {
-        const live = this.o.connections.liveConnections().find((l) => l.configId === configId)
+        const shared = this.opened.get(configId)
+        const live = shared ? undefined : this.o.connections.liveConnections().find((l) => l.configId === configId)
         if (live) {
           conns.set(configId, live.connId)
+          continue
+        }
+        if (shared) {
+          shared.users++
+          used.push(configId)
+          conns.set(configId, await shared.connId)
+          if (a.cancelled) throw new Cancelled()
           continue
         }
         const cfg = await this.o.getConnection(configId).catch(() => {
           throw new Error('A saved connection used by this task no longer exists')
         })
         this.step(a, `Connecting to ${cfg.name || 'MongoDB'}…`)
-        const r = await this.o.connections.connect(cfg, { unattended: true })
-        opened.push(r.connId)
-        conns.set(configId, r.connId)
+        conns.set(configId, await this.open(configId, cfg, used))
         if (a.cancelled) throw new Cancelled()
       }
       a.sensitive = [...conns.values()].some((id) => this.o.connections.config(id).sensitive)
       return await this.dispatch(toLiveJob(jobOf(t), (id) => conns.get(id)!), a)
     } finally {
-      for (const id of opened) await this.o.connections.disconnect(id).catch(() => {})
-      if (opened.length) a.log.push(`Closed ${opened.length === 1 ? 'the connection' : `${opened.length} connections`} opened for this run`)
+      let closed = 0
+      for (const id of used) if (await this.release(id)) closed++
+      if (closed) a.log.push(`Closed ${closed === 1 ? 'the connection' : `${closed} connections`} opened for this run`)
     }
+  }
+
+  private async open(configId: string, cfg: ConnectionConfig, used: string[]): Promise<string> {
+    // Another run may have opened it while the settings were read.
+    let c = this.opened.get(configId)
+    if (c) c.users++
+    else {
+      c = { connId: this.o.connections.connect(cfg, { unattended: true }).then((r) => r.connId), users: 1 }
+      this.opened.set(configId, c)
+    }
+    used.push(configId)
+    return c.connId
+  }
+
+  /** True when this was the last run on the connection and it was closed. */
+  private async release(configId: string): Promise<boolean> {
+    const c = this.opened.get(configId)
+    if (!c || --c.users) return false
+    this.opened.delete(configId)
+    const connId = await c.connId.catch(() => null)
+    if (connId === null) return false
+    await this.o.connections.disconnect(connId).catch(() => {})
+    return true
   }
 
   private async job(a: Active, title: string, start: () => string | Promise<string>, cancel: (jobId: string) => void): Promise<JobProgress> {
@@ -616,7 +662,10 @@ export class TaskService {
     const p = await this.o.watcher.wait(jobId)
     a.jobId = null
     a.cancelJob = null
-    if (p.log?.length) a.log.push(...p.log)
+    if (p.log?.length) {
+      if (a.sensitive) a.log.push(`${fmt(p.log.length)} ${p.log.length === 1 ? 'line' : 'lines'} of the job's log not kept: the connection keeps its data private`)
+      else a.log.push(...p.log)
+    }
     if (p.state === 'cancelled') throw new Cancelled()
     if (p.state === 'error') throw new Error(p.error || p.message || 'The job failed')
     return p
@@ -634,7 +683,7 @@ export class TaskService {
       if (a.sensitive) a.log.push(`${fmt(p.logs.length)} ${p.logs.length === 1 ? 'line' : 'lines'} of output not kept: the connection keeps its data private`)
       else a.log.push(...p.logs.map((l) => (l.level === 'warn' || l.level === 'error' ? `${l.level}: ${l.text}` : l.text)))
       if (a.cancelled) throw new Cancelled()
-      if (!p.ok) throw new Error(a.sensitive ? 'The script failed. Its message is not kept, because the connection keeps its data private; run it in a playground to see it' : p.error || 'The script failed')
+      if (!p.ok) throw a.sensitive ? new Plain(`The script failed. ${NOT_KEPT}; run it in a playground to see it`) : new Error(p.error || 'The script failed')
       const n = p.valueKind === 'documents' ? (p.value as unknown[]).length : null
       return n === null ? 'Script finished' : `Script finished: ${fmt(n)} ${n === 1 ? 'document' : 'documents'} returned`
     } finally {
@@ -680,21 +729,21 @@ export class TaskService {
     const tCancel = (id: string): void => transfers.cancel(id)
     switch (j.kind) {
       case 'export':
-        return outcome(await this.job(a, 'Exporting…', () => transfers.startExport(j.request, a.run.taskId), tCancel), 'Export finished')
+        return outcome(await this.job(a, 'Exporting…', () => transfers.startExport(j.request, a.run.taskId), tCancel), 'Export finished', a.sensitive)
       case 'import':
-        return outcome(await this.job(a, 'Importing…', () => transfers.startImport(j.request), tCancel), 'Import finished')
+        return outcome(await this.job(a, 'Importing…', () => transfers.startImport(j.request), tCancel), 'Import finished', a.sensitive)
       case 'sqlExport':
-        return outcome(await this.job(a, 'Migrating to SQL…', () => migrations.startToSql(j.request), (id) => migrations.cancel(id)), 'Migration finished')
+        return outcome(await this.job(a, 'Migrating to SQL…', () => migrations.startToSql(j.request), (id) => migrations.cancel(id)), 'Migration finished', a.sensitive)
       case 'sqlImport':
-        return outcome(await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id)), 'Import finished')
+        return outcome(await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id)), 'Import finished', a.sensitive)
       case 'mask':
-        return outcome(await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id)), 'Masking finished')
+        return outcome(await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id)), 'Masking finished', a.sensitive)
       case 'reschema':
-        return outcome(await this.job(a, 'Restructuring…', () => masking.reschemaStart(j.request, { batchSize: j.request.batchSize }), (id) => masking.cancel(id)), 'Restructuring finished')
+        return outcome(await this.job(a, 'Restructuring…', () => masking.reschemaStart(j.request, { batchSize: j.request.batchSize }), (id) => masking.cancel(id)), 'Restructuring finished', a.sensitive)
       case 'script':
         return this.script(j.request, a)
       case 'copy':
-        return outcome(await this.job(a, 'Copying…', () => copies.start(j.request), (id) => copies.cancel(id)), 'Copy finished')
+        return outcome(await this.job(a, 'Copying…', () => copies.start(j.request), (id) => copies.cancel(id)), 'Copy finished', a.sensitive)
       case 'compareSync': {
         const r = j.request
         const { source, target } = r.compare
@@ -717,10 +766,11 @@ export class TaskService {
           for (const x of rows) if (x.state === 'source' || x.state === 'target') a.log.push(`Only in the ${x.state}: ${x.source ?? x.target} (not synced; use Copy for whole collections)`)
           // A chosen pair with one side missing is a failure; without a choice, such collections are left out.
           const failed = rows.filter((x) => x.state === 'error' || (r.set?.pairs && (x.state === 'source' || x.state === 'target')))
-          if (r.set && !done.length && !failed.length) throw new Error(`No collection exists in both ${source.db} and ${target.db}`)
+          if (r.set && !done.length && !failed.length) throw new Plain(`No collection exists in both ${source.db} and ${target.db}`)
           // The pairs that could be compared are still synced; the run ends with problems.
           const finish = (text: string, problems?: number): string => {
-            if (failed.length) throw new (done.length ? Problems : Error)(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error ?? failed[0].note}). ${text}`)
+            const why = a.sensitive ? '' : ` (${failed[0]?.source ?? failed[0]?.target}: ${failed[0]?.error ?? failed[0]?.note})`
+            if (failed.length) throw new (done.length ? Problems : Plain)(`${failed.length} of ${rows.length} pairs could not be compared${why}. ${text}`)
             if (problems) throw new Problems(text)
             return text
           }
@@ -750,9 +800,10 @@ async function settled(a: Active): Promise<void> {
 }
 
 /** The result line of a job, thrown when part of the job failed. */
-function outcome(p: JobProgress, fallback: string): string {
+function outcome(p: JobProgress, fallback: string, sensitive = false): string {
   const text = p.message ?? fallback
   if (!p.problems) return text
+  if (sensitive) throw new Problems(text)
   // Jobs that do not name their first problem have it in the log.
   const first = p.problem ?? p.log?.find((l) => /fail|error|refused|duplicate|invalid|left out|not in the file|still holds|stored as null/i.test(l) && l !== text)
   throw new Problems(first && !text.includes(first) ? `${text} (${first})` : text)

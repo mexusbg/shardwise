@@ -88,7 +88,12 @@ export function aiHandlers(ai: AiService): Handlers {
     aiExplainPlan: (req) => actions.explainPlan(coreFor(req.connId), ai.mongo(req.connId), req, ai.sensitive(req.connId)),
     aiGeneratePipeline: (req) => actions.generatePipeline(coreFor(req.connId), ai.mongo(req.connId), ai.sensitive(req.connId) ? { ...req, current: actions.pipelineWithoutValues(req.current) } : req),
     aiExplainStage: (req) => actions.explainStage(coreFor(req.connId), ai.mongo(req.connId), ai.sensitive(req.connId) ? { ...req, pipeline: actions.pipelineWithoutValues(req.pipeline) } : req),
-    aiGenerateCode: (req) => actions.generateCode(core, ai.mongo(req.connId), req)
+    aiGenerateCode: async (req) => {
+      if (!ai.sensitive(req.connId) || !(req.code.trim() || req.selection.trim())) return actions.generateCode(core, ai.mongo(req.connId), req)
+      // The script may hold values.
+      const r = await actions.generateCode(core, ai.mongo(req.connId), { ...req, code: '', selection: '' })
+      return { ...r, explanation: `${r.explanation} (Your script was not sent, because this connection keeps its data private.)` }
+    }
   }
 }
 

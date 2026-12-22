@@ -71,14 +71,37 @@ function skipLines(count: number): Transform {
 const UNESCAPE: Record<string, string> = { n: '\n', r: '\r', t: '\t', '\\': '\\' }
 
 /**
- * Field names of the columns: the chosen names, else the header, else field1, field2 … A name that comes twice is
- * numbered, so no column overwrites another; `remarks` says so.
+ * Columns with an empty header. Files often end their rows with a few empty ones: only those with a value are
+ * imported, and `remarks` says under which name.
  */
-export function columnNames(header: string[], o: CellOptions, remarks: string[]): string[] {
+export class Nameless {
+  readonly columns = new Set<number>()
+  private told = new Set<number>()
+
+  constructor(private remarks: string[]) {}
+
+  skip(i: number, empty: boolean, name: string): boolean {
+    if (!this.columns.has(i)) return false
+    if (!empty && !this.told.has(i)) {
+      this.told.add(i)
+      this.remarks.push(`Column ${i + 1} has no name in the header: it is imported as "${name}"`)
+    }
+    return empty
+  }
+}
+
+/**
+ * Field names of the columns: the chosen names, else the header, else field1, field2 … A name that comes twice is
+ * numbered, so no column overwrites another; `remarks` says so. Columns whose header is empty go to `nameless`.
+ */
+export function columnNames(header: string[], o: CellOptions, remarks: string[], nameless?: Nameless): string[] {
   const used = new Set<string>()
   return header.map((h, i) => {
-    const name = (o.columns?.[i] ?? (o.header === false ? `field${i + 1}` : h)).trim()
-    if (!name || !used.has(name)) {
+    const own = `field${i + 1}`
+    const blank = o.header !== false && !h.trim()
+    const name = (o.columns?.[i] ?? (o.header === false || blank ? own : h)).trim()
+    if (blank && name === own) nameless?.columns.add(i)
+    if (!name || !(used.has(name) || (blank && header.includes(name)))) {
       used.add(name)
       return name
     }
@@ -100,6 +123,7 @@ export function readCsvDocs(path: string, o: CsvImportOptions, signal?: AbortSig
   let headers: string[] = []
   let chosen: EncodingChoice | undefined
   const remarks: string[] = []
+  const nameless = new Nameless(remarks)
   return {
     progress: () => (size ? Math.min(1, read / size) : 0),
     headers: () => headers,
@@ -136,7 +160,7 @@ export function readCsvDocs(path: string, o: CsvImportOptions, signal?: AbortSig
           read = stream.bytesRead
           row++
           if (row === 1) {
-            headers = columnNames(record.map((h) => (typeof h === 'string' ? h : '')), o, remarks)
+            headers = columnNames(record.map((h) => (typeof h === 'string' ? h : '')), o, remarks, nameless)
             if (o.header !== false) continue
           }
           // Cells beyond the named columns have no field to go to.
@@ -146,7 +170,7 @@ export function readCsvDocs(path: string, o: CsvImportOptions, signal?: AbortSig
           }
           let item: ImportItem
           try {
-            item = { doc: rowToDoc(headers, record, (cell, h) => convertCsvCell(cell, o.columnTypes[h] ?? 'auto', o.empty, o)) }
+            item = { doc: rowToDoc(headers, record, (cell, h) => convertCsvCell(cell, o.columnTypes[h] ?? 'auto', o.empty, o), (cell, i) => nameless.skip(i, cell === undefined || cell === '' || cell === QUOTED_EMPTY, headers[i])) }
           } catch (e) {
             item = { error: `Row ${row}: ${(e as Error).message}` }
           }

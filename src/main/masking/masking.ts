@@ -6,6 +6,7 @@ import type { Doc, JobProgress } from '@shared/api'
 import type { MaskingApi, MaskRequest, MaskRule, MaskSource, PreviewPair, ReschemaApplyOptions, ReschemaDryRun, ReschemaRequest } from '@shared/maskingApi'
 import { compileOps, dryRunStages, failureExpr, HELPER, previewPipeline, stripHelpers } from '@shared/reschema'
 import { RAW_TYPES } from '../mongo/ops'
+import { deploymentRelation, probeDeployment } from '../copy/sameDeployment'
 import { fmt, Job, plural } from '../sql/job'
 import { createJsonSink } from '../transfer/json'
 import { cloneDoc, maskDoc, touchesId } from './engine'
@@ -127,9 +128,20 @@ export class Masking {
     return this.run(title, (job) => this.runMask(job, req))
   }
 
+  /** Equal names on two connections: one server saved twice would lose the source, or get the copies back into it. */
+  private async assertOtherServer(source: MaskSource, targetId: string): Promise<void> {
+    const [a, b] = [this.mgr.get(source.connId), this.mgr.get(targetId)]
+    let relation = await deploymentRelation(a, b)
+    if (relation === 'unknown') relation = await probeDeployment(a, b, source.db)
+    if (relation === 'same') throw new Error('The target is the source collection: both connections reach the same server. Choose another target name, or use "Mask in place"')
+    if (relation === 'unknown') throw new Error('Cannot tell whether both connections reach the same server, and the target has the name of the source. Choose another target name')
+  }
+
   private async runMask(job: Job, req: MaskRequest): Promise<string> {
     const { source, target, rules, salt } = req
     const src = this.coll(source.connId, source.db, source.coll)
+    if (target.kind === 'collection' && target.db === source.db && target.coll === source.coll) await this.assertOtherServer(source, target.connId)
+    job.check()
     const total = await this.count(src, source.filter).catch(() => 0)
     job.check()
     job.update({ total, done: 0, message: 'Masking…' })

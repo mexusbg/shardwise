@@ -155,6 +155,8 @@ export interface XlsxWorkbook {
   rows(sheet: XlsxSheet, signal?: AbortSignal): AsyncGenerator<{ number: number; cells: XlsxCell[] }>
   /** Bytes of the current sheet part consumed so far / total (for progress). */
   progress(): number
+  /** Cells read so far that hold an error (#N/A, #DIV/0! …) instead of a value. */
+  errorCells(): number
 }
 
 function resolveTarget(target: string): string {
@@ -240,6 +242,7 @@ export async function openXlsx(path: string): Promise<XlsxWorkbook> {
 
   let input: ReadStream | null = null
   let total = 0
+  let errorCells = 0
 
   const cellValue = (tag: string, inner: string): XlsxCell => {
     const t = attr(tag, 't') ?? 'n'
@@ -258,6 +261,7 @@ export async function openXlsx(path: string): Promise<XlsxWorkbook> {
       case 'b':
         return v.trim() === '1' || v.trim().toLowerCase() === 'true'
       case 'e':
+        errorCells++
         return null
       case 'd': {
         const d = new Date(xmlDecode(v))
@@ -321,6 +325,7 @@ export async function openXlsx(path: string): Promise<XlsxWorkbook> {
     path,
     sheets,
     rows,
+    errorCells: () => errorCells,
     progress: () => (total && input ? Math.min(1, input.bytesRead / total) : 0)
   }
 }

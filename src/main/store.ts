@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs'
 import { dirname, join } from 'path'
 import { randomUUID } from 'crypto'
-import { SECRET_PATHS, uriHasPassword } from '@shared/connection'
+import { optionsHaveSecret, SECRET_PATHS, uriHasPassword } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import type { AppSettings, DefaultQueryMatch, DefaultQueryScope, SavedQuery, SavedSession } from '@shared/api'
 import { DEFAULT_SETTINGS, normalizeSettings } from '@shared/settings'
@@ -73,7 +73,8 @@ export class Store {
 
   private async persist(): Promise<void> {
     const snapshot = JSON.stringify(this.data, null, 2)
-    this.writing = this.writing.then(async () => {
+    // A write that failed must not make all later ones fail.
+    this.writing = this.writing.catch(() => {}).then(async () => {
       await fs.mkdir(dirname(this.file), { recursive: true })
       const tmp = `${this.file}.tmp`
       await fs.writeFile(tmp, snapshot, 'utf8')
@@ -90,6 +91,8 @@ export class Store {
     }
     // Raw connection strings can carry a password too.
     if (out.uri && (out.uri.startsWith(ENC) || uriHasPassword(out.uri))) out.uri = await fn(out.uri)
+    const extra = out.options?.extra
+    if (extra && (extra.startsWith(ENC) || optionsHaveSecret(extra))) out.options.extra = await fn(extra)
     return out
   }
 

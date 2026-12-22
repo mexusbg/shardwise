@@ -2,7 +2,7 @@ import { execFile, spawn } from 'child_process'
 import { promises as fs } from 'fs'
 import { homedir, tmpdir } from 'os'
 import { join, posix, win32 } from 'path'
-import { parseUri, buildUri, effectiveAuth } from '@shared/connection'
+import { parseUri, buildUri, effectiveAuth, optionsHaveSecret } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import type { MongoshLaunch, MongoshStatus } from '@shared/api'
 import type { ConnectionManager } from './mongo/manager'
@@ -149,6 +149,7 @@ export function mongoshArgs(cfg: ConnectionConfig, db?: string): { args: string[
     c.options = { ...c.options, defaultDb: db }
   }
   const args = [buildUri(c, false)]
+  if (optionsHaveSecret(c.options.extra ?? '') || optionsHaveSecret((c.mode === 'uri' && c.uri?.split('?')[1]) || '')) notes.push('Passwords and tokens in the options of the connection string are not passed on the command line.')
   if (cfg.tls.enabled) {
     if (cfg.tls.caFile) args.push(`--tlsCAFile=${cfg.tls.caFile}`)
     if (cfg.tls.certKeyFile) args.push(`--tlsCertificateKeyFile=${cfg.tls.certKeyFile}`)

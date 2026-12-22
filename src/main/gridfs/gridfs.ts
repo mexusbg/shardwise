@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 import { createReadStream, createWriteStream, promises as fs } from 'fs'
 import { basename, extname, join } from 'path'
 import { Transform } from 'stream'
@@ -257,15 +258,18 @@ export class GridFs {
         job.check()
         const path = 'file' in target ? target.file : await uniquePath(target.folder, f.filename || String(f._id), taken)
         job.update({ message: `${f.filename} (${bytes(f.length)})` })
+        // A download that is cancelled or fails must not cost the file it was to replace.
+        const part = `${path}.${randomUUID().slice(0, 8)}.part`
         try {
           await pipeline(
             b.openDownloadStream(f._id as ObjectId),
             meter((n) => job.update({ done: (done += n) }), job.signal),
-            createWriteStream(path),
+            createWriteStream(part),
             { signal: job.signal }
           )
+          await fs.rename(part, path)
         } catch (e) {
-          await fs.rm(path, { force: true }).catch(() => {})
+          await fs.rm(part, { force: true }).catch(() => {})
           throw e
         }
         job.addLog(`${f.filename} → ${path}`)

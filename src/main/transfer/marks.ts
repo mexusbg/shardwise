@@ -21,12 +21,21 @@ interface StoredMark {
   source: string
   /** Canonical EJSON of the value. */
   value: string
+  /** The same of the `_id` of each exported document with that value, unless there were too many. */
+  ids?: string[]
   at: string
 }
 
 interface MarkFile {
   version: 1
   tasks: Record<string, StoredMark[]>
+}
+
+/** Where an export ended. */
+export interface Position {
+  value: unknown
+  /** The exported documents with exactly this value: later ones with the same value are still new. */
+  ids?: unknown[]
 }
 
 export interface MarkKey {
@@ -72,22 +81,24 @@ export class ExportMarks {
     renameSync(tmp, this.path)
   }
 
-  get(taskId: string, k: MarkKey): unknown {
+  get(taskId: string, k: MarkKey): Position | undefined {
     const m = (this.read().tasks[taskId] ?? []).find((x) => x.configId === k.configId && x.ns === k.ns && x.field === k.field && x.source === sourceHash(k))
-    return m && parse(m.value)
+    return m && { value: parse(m.value), ids: m.ids?.map(parse) }
   }
 
-  async save(taskId: string, marks: { key: MarkKey; value: unknown }[]): Promise<void> {
+  async save(taskId: string, marks: { key: MarkKey; at: Position }[]): Promise<void> {
     const f = this.read()
     const list = f.tasks[taskId] ?? []
-    for (const { key, value } of marks) {
+    const text = (v: unknown): string => EJSON.stringify({ v } as never, { relaxed: false }).slice(5, -1)
+    for (const { key, at } of marks) {
       const rest = list.filter((x) => !(x.configId === key.configId && x.ns === key.ns && x.field === key.field))
       rest.push({
         configId: key.configId,
         ns: key.ns,
         field: key.field,
         source: sourceHash(key),
-        value: EJSON.stringify({ v: value } as never, { relaxed: false }).slice(5, -1),
+        value: text(at.value),
+        ids: at.ids?.map(text),
         at: new Date().toISOString()
       })
       list.splice(0, list.length, ...rest)
@@ -141,11 +152,14 @@ const short = (v: unknown): string => {
   return t.length > 80 ? `${t.slice(0, 80)}…` : t
 }
 
+/** More documents with the same last value are not remembered one by one. */
+const MAX_TIED = 1000
+
 export interface Window {
   /** Filter of the new documents, or null when there are none. */
   filter: Doc | null
   /** New position once they are exported. */
-  mark?: unknown
+  mark?: Position
   notes: string[]
   /** Documents that this export can never reach. */
   unreachable: number
@@ -155,8 +169,10 @@ export interface Window {
  * The documents after `last`, up to the largest value there is now: documents written while the export runs are left
  * for the next one. Range operators only compare values of one type, so other types are counted and reported.
  */
-export async function incrementalWindow(coll: Collection<Document>, filter: Doc, collation: Doc | null | undefined, inc: { field: string; holdBackMinutes?: number }, last: unknown, now = new Date()): Promise<Window> {
+export async function incrementalWindow(coll: Collection<Document>, filter: Doc, collation: Doc | null | undefined, inc: { field: string; holdBackMinutes?: number }, from: Position | undefined, now = new Date()): Promise<Window> {
   const { field } = inc
+  const last = from?.value
+  const seen = from?.ids
   const notes: string[] = []
   const options = { ...RAW_TYPES, collation: collationOption(collation), projection: { [field]: 1 } }
   const and = (...parts: Doc[]): Doc => {
@@ -182,7 +198,9 @@ export async function incrementalWindow(coll: Collection<Document>, filter: Doc,
   if (type === 'string') notes.push(`"${field}" holds texts: only documents whose text sorts after the last one count as new`)
 
   const range: Doc = {}
-  if (last !== undefined) range.$gt = last
+  if (last !== undefined) range[seen ? '$gte' : '$gt'] = last
+  const unseen: Doc[] = seen?.length ? [{ _id: { $nin: seen } }] : []
+  const lower = { ...range }
   if (inc.holdBackMinutes) {
     const until = new Date(now.getTime() - inc.holdBackMinutes * 60_000)
     if (type === 'date') range.$lt = until
@@ -193,9 +211,18 @@ export async function incrementalWindow(coll: Collection<Document>, filter: Doc,
   const unreachable = await coll.countDocuments(and(other) as Filter<Document>, { collation: options.collation })
   if (unreachable) notes.push(`${unreachable.toLocaleString('en-US')} document${unreachable === 1 ? ' has' : 's have'} no ${type} in "${field}" and ${unreachable === 1 ? 'is' : 'are'} never part of this export`)
 
-  const top = await extreme(-1, { [field]: { $type: type, ...range } })
+  const top = await extreme(-1, { [field]: { $type: type, ...range } }, ...unseen)
   if (!top) return { filter: null, notes, unreachable }
   if (Array.isArray(top.value) || !top.found) throw new Error(`"${field}" holds lists: an incremental export needs a field with one value per document`)
   notes.push(last === undefined ? `First run: every document up to ${short(top.value)}` : `Documents with "${field}" after ${short(last)} up to ${short(top.value)}`)
-  return { filter: and({ [field]: { $type: type, ...(last !== undefined ? { $gt: last } : {}), $lte: top.value } }), mark: top.value, notes, unreachable }
+  const upTo: Doc = { [field]: { $type: type, ...lower, $lte: top.value } }
+  // Values like a day come again after this run: the documents with the last one are remembered. A collation could
+  // take two texts in _id for one.
+  const tied = field === '_id' || collation ? [] : await coll.find(and({ [field]: { $type: type, $gte: top.value, $lte: top.value } }) as Filter<Document>, { ...RAW_TYPES, projection: { _id: 1 }, limit: MAX_TIED + 1 }).toArray()
+  if (tied.length > MAX_TIED) notes.push(`More than ${MAX_TIED.toLocaleString('en-US')} documents have the last value: later ones with exactly this value are not exported`)
+  if (!tied.length || tied.length > MAX_TIED || tied.some((d) => d._id === undefined)) return { filter: and(upTo, ...unseen), mark: { value: top.value }, notes, unreachable }
+  const ids = tied.map((d) => d._id as unknown)
+  // Only what is there now: a document that comes while the export runs belongs to the next one.
+  const present: Doc = { $or: [{ [field]: { $lt: top.value } }, { _id: { $in: ids } }] }
+  return { filter: and(upTo, ...unseen, present), mark: { value: top.value, ids }, notes, unreachable }
 }

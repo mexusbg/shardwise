@@ -104,7 +104,7 @@ function liveSink(s: SqlSession, schema: string): Sink {
   }
 }
 
-async function fileSink(path: string, d: Dialect, schema: string, header: string): Promise<Sink> {
+async function fileSink(path: string, d: Dialect, schema: string, header: string, signal?: AbortSignal): Promise<Sink> {
   const out: WriteStream = createWriteStream(path, { encoding: 'utf8' })
   await new Promise<void>((resolve, reject) => {
     out.once('open', () => resolve())
@@ -114,11 +114,25 @@ async function fileSink(path: string, d: Dialect, schema: string, header: string
   out.on('error', (e) => (failed = e))
   const put = async (text: string): Promise<void> => {
     if (failed) throw failed
-    if (!out.write(text)) await new Promise<void>((r) => out.once('drain', () => r()))
+    if (!out.write(text)) {
+      // A full disk or a cancelled job never drains.
+      await new Promise<void>((resolve) => {
+        const go = (): void => {
+          for (const ev of ['drain', 'error', 'close']) out.off(ev, go)
+          signal?.removeEventListener('abort', go)
+          resolve()
+        }
+        for (const ev of ['drain', 'error', 'close']) out.once(ev, go)
+        signal?.addEventListener('abort', go, { once: true })
+        if (signal?.aborted || out.destroyed) go()
+      })
+    }
+    if (failed) throw failed
   }
   // UTF-8 throughout; the BOM and prologue make SSMS / sqlcmd, mysql and psql on Windows read it as UTF-8 too.
   await put(`${d.scriptBom ? '\uFEFF' : ''}${header}`)
   for (const st of d.scriptPrologue ?? []) await put(`${st};\n\n`)
+  let closing: Promise<void> | null = null
   return {
     async ddl(statements) {
       for (const st of statements) await put(`${st};\n\n`)
@@ -135,9 +149,10 @@ async function fileSink(path: string, d: Dialect, schema: string, header: string
       }
       await put(`${text}${d.commit};\n\n`)
     },
-    async close() {
-      await new Promise<void>((resolve) => out.end(() => resolve()))
-      if (failed) throw failed
+    close() {
+      return (closing ??= new Promise<void>((resolve, reject) => {
+        out.end((e?: Error | null) => (e || failed ? reject(failed ?? e) : resolve()))
+      }))
     }
   }
 }
@@ -345,7 +360,7 @@ export class Migrations {
     let sink: Sink
     if (t.kind === 'file') {
       const header = `-- Shardwise: ${req.db} → ${dialectLabel(d.id)}, ${new Date().toISOString()}\n-- Collections: ${plans.map((p) => p.coll.coll).join(', ')}\n\n`
-      sink = await fileSink(t.path, d, schema, header)
+      sink = await fileSink(t.path, d, schema, header, job.signal)
     } else {
       const s = await this.open(await this.conns.get(t.sqlConnId))
       schema = t.schema?.trim() || s.defaultSchema
@@ -443,6 +458,8 @@ export class Migrations {
       }
       for (const line of statsLines(stats)) job.addLog(line)
       job.problems = failedDocs
+      // The last part is only written now: a full disk shows here.
+      if (t.kind === 'file') await sink.close()
       const where = t.kind === 'file' ? t.path : dialectLabel(d.id)
       return `${plural(docsDone - failedDocs, 'document')} (${plural(rowsDone, 'row')}) written to ${where}${failedDocs ? `, ${plural(failedDocs, 'document')} failed` : ''}`
     } finally {

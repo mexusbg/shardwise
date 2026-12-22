@@ -468,9 +468,9 @@ describe('positions of incremental exports', () => {
 
   it('two exports that finish together keep both', async () => {
     const m = new ExportMarks(join(dir, 'marks'))
-    await Promise.all([m.save('t1', [{ key: key('a.a'), value: 1 }]), m.save('t2', [{ key: key('b.b'), value: 2 }])])
+    await Promise.all([m.save('t1', [{ key: key('a.a'), at: { value: 1 } }]), m.save('t2', [{ key: key('b.b'), at: { value: 2 } }])])
     expect([m.list('t1').length, m.list('t2').length]).toEqual([1, 1])
-    await Promise.all([m.reset('t1'), m.save('t3', [{ key: key('c.c'), value: 3 }]), m.save('t2', [{ key: key('d.d'), value: 4 }])])
+    await Promise.all([m.reset('t1'), m.save('t3', [{ key: key('c.c'), at: { value: 3 } }]), m.save('t2', [{ key: key('d.d'), at: { value: 4 } }])])
     expect([m.list('t1').length, m.list('t2').length, m.list('t3').length]).toEqual([0, 2, 1])
   })
 })

@@ -198,17 +198,19 @@ export function previewDefinitions(text: string, connections: readonly NamedConn
 export function readDefinitions(text: string, choice: TaskImportChoice, connections: readonly NamedConnection[], sqlConnections: readonly NamedConnection[]): Task[] {
   const all = parse(text).tasks
   const chosen = [...new Set(choice.tasks)].map((i) => all[i]).filter((t) => t)
-  const ids = new Map(chosen.map((t) => [t.id, randomUUID()]))
+  const own = chosen.map(() => randomUUID() as string)
+  // Two tasks with one id in a damaged file stay two tasks; the ones that run after it follow the first.
+  const ids = new Map([...chosen.entries()].reverse().map(([i, t]) => [t.id, own[i]]))
   const pick = (map: Record<string, string>, own: readonly NamedConnection[], task: string) => (id: string): string => {
     const to = Object.hasOwn(map, id) ? map[id] : undefined
     if (!to || !own.some((c) => c.id === to)) throw new Error(`Choose a connection for the task “${task}”`)
     return to
   }
   const now = new Date()
-  return chosen.map((t) => {
+  return chosen.map((t, i) => {
     let job = remapJob(jobOf(t), pick(choice.connections, connections, t.name), pick(choice.sqlConnections, sqlConnections, t.name))
     if (job.kind === 'mask' && !job.request.salt) job = { kind: 'mask', request: { ...job.request, salt: randomBytes(16).toString('hex') } }
     const { newSalt: _n, after, kind: _k, request: _r, ...settings } = t
-    return { ...settings, ...job, id: ids.get(t.id)!, after: after ? ids.get(after) : undefined, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now, agreement: deletesText(job) ? (choice.agreeToDelete ? 'given' : 'missing') : undefined } as Task
+    return { ...settings, ...job, id: own[i], after: after ? ids.get(after) : undefined, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now, agreement: deletesText(job) ? (choice.agreeToDelete ? 'given' : 'missing') : undefined } as Task
   })
 }

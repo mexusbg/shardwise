@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto'
-import { buildUri, newConnectionConfig, parseUri, SECRET_PATHS, stripUriPassword } from '@shared/connection'
+import { buildUri, newConnectionConfig, parseUri, SECRET_PATHS, stripSecretOptions, stripUriPassword } from '@shared/connection'
 import type { AuthMechanism, ConnectionConfig } from '@shared/connection'
 import type { ConnectionImportPreview } from '@shared/api'
 
@@ -58,6 +58,7 @@ export function stripSecrets(c: ConnectionConfig): ConnectionConfig {
     if (obj) delete obj[k]
   }
   if (out.uri) out.uri = stripUriPassword(out.uri)
+  if (out.options?.extra) out.options.extra = stripSecretOptions(out.options.extra)
   return out
 }
 

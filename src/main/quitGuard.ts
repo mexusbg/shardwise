@@ -10,8 +10,11 @@ export class RunningJobs {
     else this.jobs.delete(p.jobId)
   }
 
+  /** `unlisted`: work that no job stands for, such as the script of a task. */
+  constructor(private unlisted: () => string[] = () => []) {}
+
   titles(): string[] {
-    return [...this.jobs.values()]
+    return [...this.jobs.values(), ...this.unlisted()]
   }
 }
 

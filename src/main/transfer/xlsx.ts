@@ -6,7 +6,7 @@ import type { Doc, FilePreview, XlsxExportOptions, XlsxImportOptions } from '@sh
 import type { LossNotes } from '@shared/lossNotes'
 import { isDateValue, toPlainDoc } from '@shared/orderedDoc'
 import type { ODoc } from '@shared/orderedDoc'
-import { columnNames } from './csv'
+import { columnNames, Nameless } from './csv'
 import { convertCell, plainCell, rowToDoc, sheetName, xlsxCell } from './tabular'
 import type { DocSink, DocSource, ImportItem } from './io'
 import { openXlsx } from './xlsxRead'
@@ -110,6 +110,7 @@ export function readXlsxDocs(path: string, o: XlsxImportOptions = { columnTypes:
   let headers: string[] = []
   let sheets: string[] = []
   const remarks: string[] = []
+  const nameless = new Nameless(remarks)
   let progress = (): number => 0
   return {
     progress: () => progress(),
@@ -129,7 +130,7 @@ export function readXlsxDocs(path: string, o: XlsxImportOptions = { columnTypes:
         if (row.number <= (o.skipLines ?? 0)) continue
         const cells = row.cells.map((c) => plainCell(c) as XlsxCell)
         if (first) {
-          headers = columnNames(cells.map((c) => (c === null ? '' : c instanceof Date ? c.toISOString() : String(c))), o, remarks)
+          headers = columnNames(cells.map((c) => (c === null ? '' : c instanceof Date ? c.toISOString() : String(c))), o, remarks, nameless)
           first = false
           if (o.header !== false) continue
         }
@@ -140,12 +141,14 @@ export function readXlsxDocs(path: string, o: XlsxImportOptions = { columnTypes:
         }
         let item: ImportItem
         try {
-          item = { doc: rowToDoc(headers, cells, (c, h) => convertCell(c ?? null, o.columnTypes[h] ?? 'auto', o.empty, o)) }
+          item = { doc: rowToDoc(headers, cells, (c, h) => convertCell(c ?? null, o.columnTypes[h] ?? 'auto', o.empty, o), (c, i) => nameless.skip(i, c === undefined || c === null || c === '', headers[i])) }
         } catch (e) {
           item = { error: `Row ${row.number}: ${(e as Error).message}` }
         }
         yield item
       }
+      const errors = wb.errorCells()
+      if (errors) remarks.push(`${errors.toLocaleString('en-US')} ${errors === 1 ? 'cell holds' : 'cells hold'} an Excel error such as #N/A or #DIV/0!: imported as empty`)
       progress = () => 1
     }
   }
