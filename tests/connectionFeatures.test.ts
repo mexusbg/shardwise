@@ -191,6 +191,16 @@ describe('write detection', () => {
     expect(writeCommand({ aggregate: 'x', pipeline: [{ $match: {} }, { $merge: 'y' }] })).toBe('aggregate with $merge')
     expect(writeCommand({ find: 'x' })).toBeUndefined()
     expect(writeCommand('dropAllUsersFromDatabase')).toBe('dropAllUsersFromDatabase')
+    // Only known reading commands pass, whatever a newer server adds.
+    for (const c of ['bulkWrite', 'refineCollectionShardKey', 'moveCollection', 'unshardCollection', 'moveRange', 'setClusterParameter', 'setUserWriteBlockMode', 'someFutureCommand']) expect(writeCommand({ [c]: 1 })).toBe(c)
+    expect(writeCommand(new Map<string, unknown>([['drop', 'x']]))).toBe('drop')
+    expect(writeCommand({ toBSON: () => ({ drop: 'x' }) })).toBe('drop')
+    expect(writeCommand({ mapReduce: 'x', out: { inline: 1 } })).toBeUndefined()
+    expect(writeCommand({ mapReduce: 'x', out: 'y' })).toBe('mapReduce')
+    expect(writeCommand({ validate: 'x' })).toBeUndefined()
+    expect(writeCommand({ validate: 'x', repair: true })).toBe('validate with repair')
+    expect(writeCommand({ explain: { delete: 'x', deletes: [] } })).toBeUndefined()
+    expect(writeStage([new Map<string, unknown>([['$out', 'x']])])).toBe('$out')
     expect(writeStage([{ $match: {} }, { $out: 'y' }])).toBe('$out')
     expect(writeStage([{ $match: {} }])).toBeUndefined()
   })
@@ -360,6 +370,13 @@ describe('read-only connections in the shell and playground', () => {
       'db.runCommand({ insert: "items", documents: [{ a: 1 }] })',
       'await client.db("shop").collection("items").deleteMany({})',
       'db.items.aggregate([{ $out: "copy" }])',
+      'db.adminCommand({ bulkWrite: 1, ops: [{ delete: 0, filter: {}, multi: true }], nsInfo: [{ ns: "shop.items" }] })',
+      'await client.db("shop").collection("items").aggregate([]).out("copy").toArray()',
+      'await client.db("shop").collection("items").aggregate([]).match({}).addStage({ $merge: "copy" }).toArray()',
+      'const c = client.db("shop").collection("items").aggregate([]).clone(); c.pipeline.push({ $out: "copy" }); await c.toArray()',
+      'await client.db("shop").client.db("shop").dropDatabase()',
+      'await client.db("shop").collection("items").db.dropDatabase()',
+      'await client.db("shop").collection("items").client.db("shop").dropDatabase()',
       'await Item.create({ name: "m" })',
       'await Item.updateMany({}, { $set: { q: 1 } })'
     ]) {
@@ -369,7 +386,10 @@ describe('read-only connections in the shell and playground', () => {
     }
     const read = await run('db.items.find({}).toArray()')
     expect(read.ok).toBe(true)
+    const piped = await run('await client.db("shop").collection("items").aggregate([]).match({}).limit(1).toArray()')
+    expect(piped.ok, piped.error).toBe(true)
     expect(await direct.db(DB).collection('items').countDocuments()).toBe(2)
+    expect((await direct.db(DB).listCollections({ name: 'copy' }).toArray()).length).toBe(0)
   })
 
   it('runs playground workers of a read-only connection with a guarded client', async () => {

@@ -1,4 +1,4 @@
-import type { Admin, Collection, Db, Document, MongoClient } from 'mongodb'
+import type { Admin, AggregationCursor, Collection, Db, Document, MongoClient } from 'mongodb'
 import type { ConnectionConfig } from '@shared/connection'
 import type { ImportRequest } from '@shared/api'
 import type { CopyRequest } from '@shared/copyApi'
@@ -92,107 +92,87 @@ const COLLECTION_WRITES = new Set([
 
 const DB_WRITES = new Set(['createCollection', 'dropCollection', 'dropDatabase', 'renameCollection', 'createIndex', 'removeUser', 'setProfilingLevel'])
 
-/** Server commands that write (data, schema, users, server state). Compared case-insensitively. */
-const WRITE_COMMANDS = new Set(
+/**
+ * Server commands that only read. Everything else is refused: new servers bring new commands, and a list of the
+ * writing ones would let them through. Compared case-insensitively.
+ */
+const READ_COMMANDS = new Set(
   [
-    'insert',
-    'update',
-    'delete',
-    'findAndModify',
-    'create',
-    'createIndexes',
-    'drop',
-    'dropDatabase',
-    'dropIndexes',
-    'deleteIndexes',
-    'collMod',
-    'renameCollection',
-    'convertToCapped',
-    'cloneCollectionAsCapped',
-    'compact',
-    'reIndex',
-    'createSearchIndexes',
-    'dropSearchIndex',
-    'updateSearchIndex',
-    'createUser',
-    'updateUser',
-    'dropUser',
-    'dropAllUsersFromDatabase',
-    'grantRolesToUser',
-    'revokeRolesFromUser',
-    'createRole',
-    'updateRole',
-    'dropRole',
-    'dropAllRolesFromDatabase',
-    'grantRolesToRole',
-    'revokeRolesFromRole',
-    'grantPrivilegesToRole',
-    'revokePrivilegesFromRole',
-    'killOp',
-    'killSessions',
-    'killAllSessions',
-    'killAllSessionsByPattern',
-    'applyOps',
-    'mapReduce',
-    'shardCollection',
-    'reshardCollection',
-    'enableSharding',
-    'moveChunk',
-    'movePrimary',
-    'splitChunk',
-    'updateZoneKeyRange',
-    'setFeatureCompatibilityVersion',
-    'setParameter',
-    'shutdown',
-    'fsync',
-    'replSetReconfig',
-    'replSetStepDown',
-    'commitTransaction'
+    // Documents
+    'find', 'aggregate', 'count', 'distinct', 'getMore', 'killCursors', 'explain', 'geoSearch', 'dataSize', 'filemd5', 'dbHash', 'analyzeShardKey', 'mapReduce',
+    // Databases, collections and indexes
+    'listDatabases', 'listCollections', 'listIndexes', 'dbStats', 'collStats', 'validate', 'planCacheListFilters', 'getDatabaseVersion', 'getShardVersion', 'checkMetadataConsistency', 'validateDBMetadata',
+    // Server, replica set and shards
+    'hello', 'isMaster', 'ping', 'buildInfo', 'hostInfo', 'serverStatus', 'top', 'currentOp', 'connPoolStats', 'shardConnPoolStats', 'features', 'getCmdLineOpts', 'getLog', 'getParameter', 'getClusterParameter',
+    'getDefaultRWConcern', 'lockInfo', 'netstat', 'whatsmyuri', 'listCommands', 'availableQueryOptions', 'getDiagnosticData', 'replSetGetStatus', 'replSetGetConfig', 'replSetGetRBID', 'listShards', 'balancerStatus',
+    'balancerCollectionStatus', 'getShardMap', 'isdbgrid', 'atlasVersion', 'getAuditConfig', 'profile',
+    // Users
+    'connectionStatus', 'usersInfo', 'rolesInfo',
+    // The session itself; committing is not here, although nothing can have been written.
+    'startSession', 'refreshSessions', 'endSessions', 'abortTransaction', 'getLastError'
   ].map((c) => c.toLowerCase())
 )
 
 const WRITE_STAGES = ['$out', '$merge']
 
+/** What is sent for an object: a Map by its entries, an object with toBSON by its result. */
+function asDocument(v: unknown): Document | undefined {
+  if (!v || typeof v !== 'object') return undefined
+  if (typeof (v as Document).toBSON === 'function') return asDocument((v as Document).toBSON())
+  return v instanceof Map ? Object.fromEntries(v as Map<string, unknown>) : (v as Document)
+}
+
 /** First write stage ($out / $merge) of a pipeline, if any. */
 export function writeStage(pipeline: unknown): string | undefined {
   if (!Array.isArray(pipeline)) return undefined
   for (const s of pipeline) {
-    if (s && typeof s === 'object') {
-      const k = Object.keys(s as Document).find((x) => WRITE_STAGES.includes(x))
-      if (k) return k
-    }
+    const k = Object.keys(asDocument(s) ?? {}).find((x) => WRITE_STAGES.includes(x))
+    if (k) return k
   }
   return undefined
 }
 
-/** Why a command document writes, or undefined when it only reads. */
-export function writeCommand(cmd: unknown): string | undefined {
-  if (typeof cmd === 'string') return WRITE_COMMANDS.has(cmd.toLowerCase()) ? cmd : undefined
-  if (!cmd || typeof cmd !== 'object') return undefined
-  const name = Object.keys(cmd as Document)[0]
-  if (!name) return undefined
-  const lower = name.toLowerCase()
-  // { profile: -1 } only reads the profiling level.
-  if (lower === 'profile') return Number((cmd as Document)[name]) === -1 ? undefined : 'profile'
-  if (lower === 'aggregate') {
-    const stage = writeStage((cmd as Document).pipeline)
-    return stage ? `aggregate with ${stage}` : undefined
+/** Why a command document may not be sent on a read-only connection, or undefined when it only reads. */
+export function writeCommand(command: unknown): string | undefined {
+  if (typeof command === 'string') return READ_COMMANDS.has(command.toLowerCase()) ? undefined : command
+  const cmd = asDocument(command)
+  const name = cmd && Object.keys(cmd)[0]
+  // The driver refuses these itself.
+  if (!cmd || !name) return undefined
+  switch (name.toLowerCase()) {
+    case 'profile':
+      // { profile: -1 } only reads the profiling level.
+      return Number(cmd[name]) === -1 ? undefined : 'profile'
+    case 'aggregate': {
+      const stage = writeStage(cmd.pipeline)
+      return stage ? `aggregate with ${stage}` : undefined
+    }
+    case 'mapreduce':
+      return asDocument(cmd.out)?.inline ? undefined : name
+    case 'validate':
+      return cmd.repair || cmd.fixMultikey ? 'validate with repair' : undefined
+    case 'explain':
+      // Explaining a write does not run it.
+      return undefined
   }
-  return WRITE_COMMANDS.has(lower) ? name : undefined
+  return READ_COMMANDS.has(name.toLowerCase()) ? undefined : name
 }
 
 type Check = (action: string) => void
 type Fn = (...a: unknown[]) => unknown
 
 /** Driver methods that return synchronously (builders and cursors); the others return promises. */
-const SYNC = new Set(['initializeOrderedBulkOp', 'initializeUnorderedBulkOp', 'aggregate', 'runCursorCommand', 'collection', 'admin'])
+const SYNC = new Set(['initializeOrderedBulkOp', 'initializeUnorderedBulkOp', 'runCursorCommand'])
 
-/** Function values are bound to the target so private fields keep working; `wrap` replaces chosen methods. */
-function proxy<T extends object>(target: T, wrap: (prop: string, fn: Fn) => Fn | undefined): T {
+/**
+ * Function values are bound to the target so private fields keep working; `wrap` replaces chosen methods. `links`:
+ * the guarded client and database, for objects that lead back to theirs.
+ */
+function proxy<T extends object>(target: T, wrap: (prop: string, fn: Fn) => Fn | undefined, links: Partial<Record<'client' | 'db', () => object>> = {}): T {
   return new Proxy(target, {
     get(t, prop) {
       const v = Reflect.get(t, prop, t) as unknown
-      if (typeof v !== 'function') return v
+      if (typeof v !== 'function') return v && (prop === 'client' || prop === 'db') && links[prop] ? links[prop]() : v
       const fn = (v as Fn).bind(t)
       return (typeof prop === 'string' && wrap(prop, fn)) || fn
     }
@@ -223,11 +203,33 @@ const commandCheck =
     if (w) check(`the ${w} command`)
   }
 
-const pipelineCheck =
-  (check: Check) =>
-  (a: unknown[]): void => {
-    const s = writeStage(a[0])
-    if (s) check(`a pipeline with ${s}`)
+function checkPipeline(check: Check, pipeline: unknown): void {
+  const s = writeStage(pipeline)
+  if (s) check(`a pipeline with ${s}`)
+}
+
+/** Stages can still be added to a cursor (`.out()`, `.addStage()`), up to the moment it is sent. */
+function guardCursor(cursor: AggregationCursor, check: Check): AggregationCursor {
+  const c = cursor as unknown as Record<'addStage' | 'clone' | '_initialize', Fn> & { pipeline: unknown }
+  const [addStage, clone, initialize] = [c.addStage.bind(cursor), c.clone.bind(cursor), c._initialize.bind(cursor)]
+  const own = (name: string, value: Fn): void => void Object.defineProperty(cursor, name, { value, configurable: true })
+  own('addStage', (stage) => {
+    checkPipeline(check, [stage])
+    return addStage(stage)
+  })
+  own('clone', () => guardCursor(clone() as AggregationCursor, check))
+  own('_initialize', async (...a) => {
+    checkPipeline(check, c.pipeline)
+    return initialize(...a)
+  })
+  return cursor
+}
+
+const guardedAggregate =
+  (fn: Fn, check: Check): Fn =>
+  (...a) => {
+    checkPipeline(check, a[0])
+    return guardCursor(fn(...a) as AggregationCursor, check)
   }
 
 function guardAdmin(admin: Admin, check: Check): Admin {
@@ -238,24 +240,24 @@ function guardAdmin(admin: Admin, check: Check): Admin {
   })
 }
 
-function guardCollection<T extends Document>(coll: Collection<T>, check: Check): Collection<T> {
+function guardCollection<T extends Document>(coll: Collection<T>, check: Check, client: () => MongoClient): Collection<T> {
   return proxy(coll, (prop, fn) => {
     if (COLLECTION_WRITES.has(prop)) return guarded(prop, fn, () => check(`${prop} on ${coll.dbName}.${coll.collectionName}`))
-    if (prop === 'aggregate') return guarded(prop, fn, pipelineCheck(check))
+    if (prop === 'aggregate') return guardedAggregate(fn, check)
     return undefined
-  })
+  }, { client, db: () => guardDb(coll.db, check, client) })
 }
 
-function guardDb(db: Db, check: Check): Db {
+function guardDb(db: Db, check: Check, client: () => MongoClient): Db {
   return proxy(db, (prop, fn) => {
     if (DB_WRITES.has(prop)) return guarded(prop, fn, () => check(`${prop} on ${db.databaseName}`))
-    if (prop === 'collection') return (...a) => guardCollection(fn(...a) as Collection, check)
-    if (prop === 'collections') return async (...a) => ((await fn(...a)) as Collection[]).map((c) => guardCollection(c, check))
+    if (prop === 'collection') return (...a) => guardCollection(fn(...a) as Collection, check, client)
+    if (prop === 'collections') return async (...a) => ((await fn(...a)) as Collection[]).map((c) => guardCollection(c, check, client))
     if (prop === 'admin') return () => guardAdmin(fn() as Admin, check)
     if (prop === 'command' || prop === 'runCursorCommand') return guarded(prop, fn, commandCheck(check))
-    if (prop === 'aggregate') return guarded(prop, fn, pipelineCheck(check))
+    if (prop === 'aggregate') return guardedAggregate(fn, check)
     return undefined
-  })
+  }, { client })
 }
 
 /**
@@ -266,10 +268,11 @@ export function readOnlyClient(client: MongoClient, connName: () => string, isRe
   const check: Check = (action) => {
     if (isReadOnly()) throw new ReadOnlyError(connName(), action)
   }
-  return proxy(client, (prop, fn) => {
-    if (prop === 'db') return (...a) => guardDb(fn(...a) as Db, check)
+  const guardedClient: MongoClient = proxy(client, (prop, fn) => {
+    if (prop === 'db') return (...a) => guardDb(fn(...a) as Db, check, () => guardedClient)
     if (prop === 'bulkWrite') return guarded(prop, fn, () => check('a client bulkWrite'))
     return undefined
   })
+  return guardedClient
 }
 
