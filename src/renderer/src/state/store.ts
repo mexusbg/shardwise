@@ -141,6 +141,8 @@ export interface QueryTab extends TabBase {
   /** Find in the shown documents; undefined = closed. */
   find?: { text: string; matchCase?: boolean; at: number }
   readOnly: boolean
+  /** Set on the copy shown while values are hidden (sensitive-data mode): `docs` holds placeholders, never act on them. */
+  valuesHidden?: true
   vqbOpen: boolean
   vqb: VqbState
   selection: number[]
@@ -267,12 +269,17 @@ const get = useStore.getState
 
 let toastSeq = 0
 
+/** Takes values out of error messages while the tab in front hides them (sensitive-data mode). */
+let errorFilter = (text: string): string => text
+export const setErrorFilter = (fn: typeof errorFilter): void => void (errorFilter = fn)
+
 /**
  * Show a message; returns its id for dismissToast(). Errors stay until they are closed, the others leave by themselves
  * (components/Toasts.tsx). A message that is already shown is counted instead of being shown twice.
  */
 export function showToast(o: { text: string; kind?: Toast['kind']; action?: ToastAction }): number {
-  const { text, kind = 'info', action } = o
+  const { kind = 'info', action } = o
+  const text = kind === 'error' ? errorFilter(o.text) : o.text
   const same = get().toasts.find((t) => t.kind === kind && t.text === text)
   if (same) {
     set((s) => ({ toasts: s.toasts.map((t) => (t.id === same.id ? { ...t, action, times: t.times + 1 } : t)) }))

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { cellText, shellText } from '@shared/bsonValue'
+import { HIDDEN_VALUE } from '@shared/sensitive'
 import { runErrorText } from '@shared/queryRuns'
 import { looksLikeRef, parseRefMap, REFERRER_MAX, referrerFilter, refKey, refPath, refValue, suggestTargets, withRef } from '@shared/references'
 import type { Referrer, ReferrerReport, RefFindResult, RefHit, RefPlace } from '@shared/references'
@@ -13,6 +14,7 @@ import { runQuery, syncTextToVqb } from '../../state/queryActions'
 import type { MenuItem } from '../ContextMenu'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
+import { useSensitive } from '../sensitive/Sensitive'
 import './references.css'
 
 type Doc = Record<string, unknown>
@@ -106,6 +108,12 @@ export async function followReference(tab: QueryTab, path: string, value: unknow
   }
 }
 
+/** The id that is looked for; not shown while the tab hides its values. */
+function HiddenId({ connId, scope, children }: { connId: string; scope: string; children: ReactNode }): ReactElement {
+  const { hidden } = useSensitive(connId, scope)
+  return <span className="mono ref-value selectable">{hidden ? HIDDEN_VALUE : children}</span>
+}
+
 function FollowDialog({ tab, field, ids, db: first, choose, note, close }: { tab: QueryTab; field: string; ids: unknown[]; db: string; choose: boolean; note?: string; close: (h: RefHit | null) => void }): ReactElement {
   const [db, setDb] = useState(first)
   const [state, setState] = useState<{ total?: number; result?: RefFindResult; error?: string }>({})
@@ -160,10 +168,10 @@ function FollowDialog({ tab, field, ids, db: first, choose, note, close }: { tab
     >
       <div>
         <b>{field}</b> is{' '}
-        <span className="mono ref-value selectable">
+        <HiddenId connId={connId} scope={tab.id}>
           {cellText(ids[0], uuidOrderOf(connId))}
           {many && ` and ${(ids.length - 1).toLocaleString()} more`}
-        </span>
+        </HiddenId>
       </div>
       {note && <div className="ref-note">{note}</div>}
       <div role="status">
@@ -267,7 +275,7 @@ function ReferrersDialog({ tab, id, close }: { tab: QueryTab; id: unknown; close
       }
     >
       <div>
-        <span className="mono ref-value selectable">{shellText(id)}</span> of <b>{coll}</b>, looked for in <b>{db}</b> on {connName(connId)}
+        <HiddenId connId={connId} scope={tab.id}>{shellText(id)}</HiddenId> of <b>{coll}</b>, looked for in <b>{db}</b> on {connName(connId)}
       </div>
       <div role="status">
         {!report && !error && <div className="ref-note">Looking for fields that hold it…</div>}

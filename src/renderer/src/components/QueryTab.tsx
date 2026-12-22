@@ -44,6 +44,7 @@ import { CollectionToolsButton } from './tools/collectionTools'
 import { HintButton } from './query/HintButton'
 import { RunButton } from './query/RunButton'
 import { RunNotice } from './query/RunNotice'
+import { SensitiveBar, SensitiveCover, useSensitive, useShownTab } from './sensitive/Sensitive'
 import { ColumnsPanel } from './views/ColumnsPanel'
 import { rememberLayout } from '../lib/tableLayouts'
 
@@ -204,7 +205,8 @@ function ResultToolbar({ tab }: { tab: Tab }): ReactElement {
   ]
   const lastPage = tab.count != null ? Math.max(0, Math.ceil(tab.count / tab.pageSize) - 1) : null
   const connLocked = useStore((s) => !!s.live[tab.connId]?.readOnly)
-  const readOnly = tab.readOnly || tab.isView || connLocked
+  const { hidden } = useSensitive(tab.connId, tab.id)
+  const readOnly = tab.readOnly || tab.isView || connLocked || hidden
   // Without a filter, skip and limit the size of the collection says how many there are.
   const a = tab.applied
   const whole = !!a && !Object.keys(a.filter).length && !a.skip && !a.limit
@@ -409,6 +411,7 @@ function openInSchema(tab: Tab): void {
 function useQueryTabCommands(tab: Tab, root: React.RefObject<HTMLDivElement | null>): void {
   const active = useStore((s) => s.activeTab === tab.id)
   const connLocked = useStore((s) => !!s.live[tab.connId]?.readOnly)
+  const { hidden } = useSensitive(tab.connId, tab.id)
   const view = (v: ViewMode) => () => selectView(tab, v)
   useCommandHandlers(active, {
     'query.run': () => void runQuery(tab.id),
@@ -439,7 +442,7 @@ function useQueryTabCommands(tab: Tab, root: React.RefObject<HTMLDivElement | nu
       void editDocumentDialog(tab, i)
     },
     'query.updateDocuments': () => {
-      if (tab.readOnly || tab.isView || connLocked) return false
+      if (tab.readOnly || tab.isView || connLocked || hidden) return false
       updateDocumentsDialog(tab)
     },
     'query.showJson': () => {
@@ -466,7 +469,7 @@ function useQueryTabCommands(tab: Tab, root: React.RefObject<HTMLDivElement | nu
       void runQuery(tab.id, tab.page - 1, { keepApplied: true })
     },
     'query.insertDocument': () => {
-      if (tab.readOnly || tab.isView || connLocked) return false
+      if (tab.readOnly || tab.isView || connLocked || hidden) return false
       insertDocumentDialog(tab)
     },
     'query.export': () => void openTabExport(tab),
@@ -545,6 +548,7 @@ export function QueryTab({ tab }: { tab: Tab }): ReactElement {
   const autoRun = useStore((s) => s.settings.runQueryOnOpen)
   const root = useRef<HTMLDivElement>(null)
   useQueryTabCommands(tab, root)
+  const shown = useShownTab(tab)
   const folded = useFolds((s) => s.vqb)
   const narrow = useNarrow(root, STACK_BELOW)
   const stacked = narrow && tab.vqbOpen && !folded
@@ -578,6 +582,7 @@ export function QueryTab({ tab }: { tab: Tab }): ReactElement {
         <PathCrumbs tab={tab} />
         <div className="result-area">
           {tab.loading && <div className="loading-bar" />}
+          {!!tab.docs?.length && tab.view !== 'explain' && tab.view !== 'code' && <SensitiveBar connId={tab.connId} scope={tab.id} />}
           {tab.view !== 'explain' && tab.view !== 'code' && <RunNotice tab={tab} />}
           {!tab.docs && !runError && tab.view !== 'explain' && tab.view !== 'code' && (
             <div className="result-empty">
@@ -592,10 +597,14 @@ export function QueryTab({ tab }: { tab: Tab }): ReactElement {
             </div>
           )}
           {tab.docs && tab.docs.length === 0 && !runError && tab.view !== 'explain' && tab.view !== 'code' && <NoDocuments tab={tab} />}
-          {tab.docs && tab.docs.length > 0 && tab.view === 'table' && <TableView tab={tab} />}
-          {tab.docs && tab.docs.length > 0 && tab.view === 'list' && <ListView tab={tab} />}
-          {tab.docs && tab.docs.length > 0 && tab.view === 'json' && <JsonView tab={tab} />}
-          {tab.view === 'explain' && <ExplainView tab={tab} />}
+          {tab.docs && tab.docs.length > 0 && tab.view === 'table' && <TableView tab={shown} />}
+          {tab.docs && tab.docs.length > 0 && tab.view === 'list' && <ListView tab={shown} />}
+          {tab.docs && tab.docs.length > 0 && tab.view === 'json' && <JsonView tab={shown} />}
+          {tab.view === 'explain' && (
+            <SensitiveCover connId={tab.connId} scope={tab.id}>
+              <ExplainView tab={tab} />
+            </SensitiveCover>
+          )}
           {tab.view === 'code' && (
             <CodeView
               build={() => findCodeQuery(tab.db, tab.coll, { query: tab.queryText, projection: tab.projectionText, sort: tab.sortText, skip: tab.skipText, limit: tab.limitText, collation: tab.collationText, hint: tab.hintText })}

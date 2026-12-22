@@ -43,6 +43,7 @@ import { openExportResult } from '../transfer/TransferDialogs'
 import { Icon } from '../Icon'
 import { StageList } from './StageList'
 import type { StageCount, StageListActions } from './StageList'
+import { SensitiveBar, SensitiveCover, useShownError } from '../sensitive/Sensitive'
 import { AggExplain, DocsView, ViewSwitch, docsTab } from './AggResults'
 import { openCopyResultDialog } from '../copy/CopyResultDialog'
 import { RunStopButton } from '../query/RunButton'
@@ -181,8 +182,9 @@ function docsKey(docs: Doc[]): number {
 const sameStage = (a: Stage | undefined, b: Stage | undefined): boolean =>
   !!a && !!b && a.id === b.id && a.op === b.op && a.body === b.body && a.enabled === b.enabled
 
-function PreviewPane({ title, p, view, tabId, connId, db, hint, resultOf }: { title: string; p: Preview; view: ViewMode; tabId: string; connId: string; db: string; hint: string; resultOf: ResultOf }): ReactElement {
+function PreviewPane({ title, p, view, tabId, scope, connId, db, hint, resultOf }: { title: string; p: Preview; view: ViewMode; tabId: string; scope: string; connId: string; db: string; hint: string; resultOf: ResultOf }): ReactElement {
   const fake = useMemo(() => (p.docs ? docsTab(tabId, connId, db, p.docs, view, resultOf) : null), [p.docs, view, tabId, connId, db, resultOf])
+  const shownError = useShownError(connId, scope)
   return (
     <div className="agg-preview" role="region" aria-label={title}>
       <div className="agg-preview-head" title={hint}>
@@ -192,11 +194,11 @@ function PreviewPane({ title, p, view, tabId, connId, db, hint, resultOf }: { ti
       </div>
       <div className="agg-preview-body">
         {p.error ? (
-          <div className="agg-preview-msg error selectable">{p.error}</div>
+          <div className="agg-preview-msg error selectable">{shownError(p.error)}</div>
         ) : (
           <>
             {p.note && <div className="agg-preview-note">{p.note}</div>}
-            {fake ? <DocsView key={docsKey(p.docs!)} tab={fake} /> : <div className="result-empty">{p.loading ? 'Loading preview…' : ''}</div>}
+            {fake ? <DocsView key={docsKey(p.docs!)} tab={fake} scope={scope} /> : <div className="result-empty">{p.loading ? 'Loading preview…' : ''}</div>}
           </>
         )}
       </div>
@@ -206,6 +208,7 @@ function PreviewPane({ title, p, view, tabId, connId, db, hint, resultOf }: { ti
 
 export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
+  const shownError = useShownError(connId, tab.id)
   const [viewName] = useState(() => viewNameOf(tab.init))
   /** Loaded view definition; `key` is the saved pipeline, for the dirty check. */
   const [viewDef, setViewDef] = useState<{ viewOn: string; key: string | null } | null>(null)
@@ -1077,9 +1080,10 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                 <Icon name="refresh" size={13} />
               </button>
             </div>
+            <SensitiveBar connId={connId} scope={tab.id} />
             <div className="agg-previews">
-              <PreviewPane title="Stage input" p={input} view={previewView} tabId={`${tab.id}:in`} connId={connId} db={db} hint={sampleHint} resultOf={inputOf} />
-              <PreviewPane title="Stage output" p={output} view={previewView} tabId={`${tab.id}:out`} connId={connId} db={db} hint={sampleHint} resultOf={outputOf} />
+              <PreviewPane title="Stage input" p={input} view={previewView} tabId={`${tab.id}:in`} scope={tab.id} connId={connId} db={db} hint={sampleHint} resultOf={inputOf} />
+              <PreviewPane title="Stage output" p={output} view={previewView} tabId={`${tab.id}:out`} scope={tab.id} connId={connId} db={db} hint={sampleHint} resultOf={outputOf} />
             </div>
           </div>
         </div>
@@ -1127,7 +1131,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
             {pane === 'results' ? (
               run.error ? (
                 <div className="notice error selectable agg-run-error" role="alert">
-                  {run.error}{' '}
+                  {shownError(run.error)}{' '}
                   {run.timedOut && (
                     <button className="btn small" onClick={() => void runPipeline(true)}>
                       Run without a limit
@@ -1147,7 +1151,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                       them.
                     </div>
                   )}
-                  <DocsView key={docsKey(run.docs!)} tab={resultTab} />
+                  <DocsView key={docsKey(run.docs!)} tab={resultTab} scope={tab.id} />
                 </>
               ) : (
                 <div className="result-empty">
@@ -1163,9 +1167,9 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                 </div>
               )
             ) : explain.error ? (
-              <div className="notice error selectable agg-run-error">{explain.error}</div>
+              <div className="notice error selectable agg-run-error">{shownError(explain.error)}</div>
             ) : explain.doc ? (
-              <AggExplain doc={explain.doc} />
+              <SensitiveCover connId={connId} scope={tab.id}><AggExplain doc={explain.doc} /></SensitiveCover>
             ) : (
               <div className="result-empty">{explain.loading ? 'Explaining pipeline…' : 'Click Explain to see how MongoDB executes the pipeline.'}</div>
             )}

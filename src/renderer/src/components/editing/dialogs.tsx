@@ -28,6 +28,7 @@ import { confirmDialog, Modal, openModal } from '../Modal'
 import { TypeSelect, ValueInput } from './ValueInput'
 import { doneToast } from './undo'
 import { uuidOrderOf } from '../../lib/uuidOrder'
+import { isConnSensitive, SensitiveCover, useDialogScope, useRevealed } from '../sensitive/Sensitive'
 import './editing.css'
 import { historyWrites } from '../changes/changesClient'
 import { historyCapText, isHistoryCapError } from '@shared/changeHistoryApi'
@@ -63,6 +64,10 @@ export function canWrite(tab: QueryTab): boolean {
     return false
   }
   if (!guardWrite(tab.connId, 'Edits')) return false
+  if (tab.valuesHidden || (isConnSensitive(tab.connId) && !useRevealed.getState()[tab.id])) {
+    toast('Show the values first: they are hidden, because this connection holds sensitive data.', 'info')
+    return false
+  }
   if (tab.readOnly) {
     toast('Read-only mode is on. Unlock the tab to make changes.', 'error')
     return false
@@ -598,6 +603,9 @@ interface DocPlace {
   connId: string
   db: string
   coll: string
+  /** The query tab, or another tab, the dialog belongs to: values shown there are shown here as well. */
+  id?: string
+  scope?: string
 }
 
 type Saved = Extract<SaveDocumentResult, { state: 'saved' }>
@@ -611,6 +619,7 @@ function DocEditorBody({ place, opened, onSaved, onDone, readOnly }: { place: Do
   const [conflict, setConflict] = useState<Extract<SaveDocumentResult, { state: 'conflict' }> | null>(null)
   const [busy, setBusy] = useState(false)
   const id = at.o.doc._id
+  const scope = useDialogScope(place.scope ?? place.id)
 
   const save = async (force = false): Promise<void> => {
     if (busy) return
@@ -703,6 +712,7 @@ function DocEditorBody({ place, opened, onSaved, onDone, readOnly }: { place: Do
           )}
         </div>
       )}
+      <SensitiveCover connId={place.connId} scope={scope}>
       <IssueNotice issues={at.o.issues} saving={!readOnly} />
       {!readOnly && plainNums && <NumberTypesHint />}
       <CodeEditor label="Document" value={text} onChange={(v) => (setText(v), setErr(null))} full readOnly={readOnly} minHeight={360} maxHeight={560} onSubmit={readOnly || conflict ? undefined : () => void save()} invalid={!!err} autoFocus />
@@ -711,6 +721,7 @@ function DocEditorBody({ place, opened, onSaved, onDone, readOnly }: { place: Do
           {err}
         </div>
       )}
+      </SensitiveCover>
     </Modal>
   )
 }
@@ -770,6 +781,7 @@ export async function editDocumentAt(place: DocPlace, id: unknown, done = 'Docum
 }
 
 export async function viewDocumentDialog(tab: QueryTab, docIndex: number): Promise<void> {
+  if (tab.valuesHidden) return
   const shown = tab.docs?.[docIndex]
   if (!shown) return
   // Results of a view, or without _id: there is no stored document to read, so the shown one has to do.
@@ -976,7 +988,7 @@ export async function copyValue(v: unknown, connId: string): Promise<void> {
 }
 
 export async function copyPath(path: string): Promise<void> {
-  await api.copyText(path)
+  await api.copyText(path, 'app')
   toast(`Copied ${path}`, 'success')
 }
 

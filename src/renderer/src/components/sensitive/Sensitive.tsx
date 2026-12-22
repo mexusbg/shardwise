@@ -1,10 +1,10 @@
-import { useMemo } from 'react'
+import { useCallback, useId, useMemo } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { create } from 'zustand'
-import { hideValues } from '@shared/sensitive'
+import { hideValues, withoutQuotedValues } from '@shared/sensitive'
 import type { DataOrigin } from '@shared/sensitive'
 import { setTextOrigin } from '../../lib/api'
-import { toast, useStore } from '../../state/store'
+import { setErrorFilter, toast, useStore } from '../../state/store'
 import type { AnyTab, QueryTab } from '../../state/store'
 import { Icon } from '../Icon'
 import './sensitive.css'
@@ -13,27 +13,70 @@ import './sensitive.css'
  * Sensitive-data mode in the window. Values stay hidden until the user shows them, per tab (`scope` = tab id) and only
  * until the app closes. This is about people looking at the screen; what may leave the app is decided in the main process.
  */
-const useRevealed = create<Record<string, boolean>>(() => ({}))
+export const useRevealed = create<Record<string, boolean>>(() => ({}))
 
-export const isConnSensitive = (connId: string): boolean => {
-  const { live, connections } = useStore.getState()
-  return !!connections.find((c) => c.id === live[connId]?.configId)?.sensitive
+type Stores = Pick<ReturnType<typeof useStore.getState>, 'live' | 'connections'>
+
+/** Mode of every connection opened so far: a tab can still show documents after its connection was lost. */
+const known = new Map<string, { configId: string; sensitive: boolean }>()
+
+/** `connId`: an open connection, or the id of a saved one (query library). */
+function isOn(s: Stores, connId: string): boolean {
+  const configId = s.live[connId]?.configId ?? known.get(connId)?.configId ?? connId
+  const c = s.connections.find((x) => x.id === configId)
+  return c ? !!c.sensitive : !!known.get(connId)?.sensitive
 }
 
-export function useSensitive(connId: string, scope: string): { sensitive: boolean; hidden: boolean } {
-  const sensitive = useStore((s) => !!s.connections.find((c) => c.id === s.live[connId]?.configId)?.sensitive)
+useStore.subscribe((s, before) => {
+  if (s.live === before.live && s.connections === before.connections) return
+  for (const l of Object.values(s.live)) known.set(l.connId, { configId: l.configId, sensitive: isOn(s, l.connId) })
+})
+
+/** One connection, or all whose values are shown together (comparisons): one with the mode is enough. */
+type ConnIds = string | readonly string[]
+const list = (c: ConnIds): readonly string[] => (typeof c === 'string' ? [c] : c)
+
+export const isConnSensitive = (connId: string): boolean => isOn(useStore.getState(), connId)
+
+export function useSensitive(connId: ConnIds, scope: string): { sensitive: boolean; hidden: boolean } {
+  const sensitive = useStore((s) => list(connId).some((c) => isOn(s, c)))
   const shown = useRevealed((s) => !!s[scope])
   return { sensitive, hidden: sensitive && !shown }
+}
+
+/** Scope of a dialog: that of the tab it belongs to, otherwise its own, so every opening starts covered. */
+export function useDialogScope(scope?: string): string {
+  const own = `dialog${useId()}`
+  return scope ?? own
 }
 
 /** The tab to hand to TableView, ListView and JsonView: while values are hidden, a locked copy without them. */
 export function useShownTab(tab: QueryTab, scope = tab.id): QueryTab {
   const { hidden } = useSensitive(tab.connId, scope)
-  return useMemo(() => (hidden ? { ...tab, docs: tab.docs && hideValues(tab.docs), readOnly: true } : tab), [tab, hidden])
+  return useMemo(() => (hidden ? { ...tab, docs: tab.docs && hideValues(tab.docs), issues: undefined, readOnly: true, valuesHidden: true } : tab), [tab, hidden])
+}
+
+/** For error messages: the server quotes values in them, so those are taken out while values are hidden. */
+export function useShownError(connId: ConnIds, scope: string): (text: string) => string {
+  const { hidden } = useSensitive(connId, scope)
+  return useCallback((text) => (hidden ? withoutQuotedValues(text) : text), [hidden])
+}
+
+/**
+ * For the panel of background jobs, which belongs to no tab: messages of jobs of a sensitive connection never show the
+ * values the server quotes. A job that does not name its connection counts as one while a sensitive connection is open.
+ */
+export function useJobText(): (connId: string | undefined, text: string) => string {
+  const live = useStore((s) => s.live)
+  const connections = useStore((s) => s.connections)
+  return useCallback(
+    (connId, text) => ((connId ? [connId] : Object.keys(live)).some((c) => isOn({ live, connections }, c)) ? withoutQuotedValues(text) : text),
+    [live, connections]
+  )
 }
 
 /** Line above results: says that values are hidden and shows or hides them. Nothing on other connections. */
-export function SensitiveBar({ connId, scope }: { connId: string; scope: string }): ReactElement | null {
+export function SensitiveBar({ connId, scope }: { connId: ConnIds; scope: string }): ReactElement | null {
   const { sensitive, hidden } = useSensitive(connId, scope)
   if (!sensitive) return null
   return (
@@ -48,7 +91,7 @@ export function SensitiveBar({ connId, scope }: { connId: string; scope: string 
 }
 
 /** For output that is not a list of documents (plans, charts, differences): nothing of it is rendered while hidden. */
-export function SensitiveCover({ connId, scope, children }: { connId: string; scope: string; children: ReactNode }): ReactElement {
+export function SensitiveCover({ connId, scope, children }: { connId: ConnIds; scope: string; children: ReactNode }): ReactElement {
   const { sensitive, hidden } = useSensitive(connId, scope)
   if (!sensitive) return <>{children}</>
   if (!hidden)
@@ -103,11 +146,16 @@ export function watchSensitive(): () => void {
   const onDrag = (e: DragEvent): void => {
     if (e.target instanceof Text && blocked() && !isAppText(e.target)) e.preventDefault()
   }
+  setErrorFilter((text) => {
+    const { activeTab } = useStore.getState()
+    return blocked() && !(activeTab && useRevealed.getState()[activeTab]) ? withoutQuotedValues(text) : text
+  })
   document.addEventListener('copy', onCopy, true)
   document.addEventListener('cut', onCopy, true)
   document.addEventListener('dragstart', onDrag, true)
   return () => {
     setTextOrigin(() => undefined)
+    setErrorFilter((text) => text)
     document.removeEventListener('copy', onCopy, true)
     document.removeEventListener('cut', onCopy, true)
     document.removeEventListener('dragstart', onDrag, true)

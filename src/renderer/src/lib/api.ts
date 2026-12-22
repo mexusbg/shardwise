@@ -20,7 +20,7 @@ let textOrigin: () => DataOrigin | undefined = () => undefined
 export const setTextOrigin = (fn: typeof textOrigin): void => void (textOrigin = fn)
 
 function withOrigin(method: string, args: unknown[]): unknown[] {
-  const at = method === 'copyText' ? 1 : method === 'writeTextFile' ? 2 : -1
+  const at = method === 'copyText' ? 1 : method === 'writeTextFile' || method === 'writeBinaryFile' ? 2 : -1
   if (at < 0 || args[at] !== undefined) return args
   const origin = textOrigin()
   return origin ? [...args.slice(0, at), origin] : args

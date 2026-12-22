@@ -531,7 +531,7 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
           cellMenu(e, row, c)
         }}
         draggable={!missing && !isEditing}
-        onDragStart={(e) => startFieldDrag(e, p, v)}
+        onDragStart={(e) => startFieldDrag(e, p, tab.valuesHidden ? undefined : v)}
         title={missing ? undefined : cellTitle(v)}
       >
         {isEditing ? <CellEditor initial={editText(v, uuids)} path={p} text={type === 'string'} onDone={(t) => finishEdit(row, c, t)} /> : <ValueText v={v} missing={missing} />}

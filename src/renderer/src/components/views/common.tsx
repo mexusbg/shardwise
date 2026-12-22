@@ -7,7 +7,7 @@ import type { BsonTypeName } from '@shared/bsonValue'
 import { getPath } from '@shared/docPaths'
 import type { MenuItem } from '../ContextMenu'
 import type { QueryTab } from '../../state/store'
-import { patchTab, toast, useStore } from '../../state/store'
+import { getTab, patchTab, toast, useStore } from '../../state/store'
 import { refreshPage, reloadDoc } from '../../state/queryActions'
 import {
   copyDocs,
@@ -121,7 +121,7 @@ export const isContainer = (v: unknown): boolean => {
 export const isLocked = (tab: QueryTab): boolean => tab.isView || tab.readOnly || !!useStore.getState().live[tab.connId]?.readOnly
 
 /** Whether “Edit as JSON” works: a result can be edited in the collection its documents come from. */
-export const canEditDoc = (tab: QueryTab): boolean => (tab.resultOf ? 'coll' in tab.resultOf && !useStore.getState().live[tab.connId]?.readOnly : !isLocked(tab))
+export const canEditDoc = (tab: QueryTab): boolean => !tab.valuesHidden && (tab.resultOf ? 'coll' in tab.resultOf && !useStore.getState().live[tab.connId]?.readOnly : !isLocked(tab))
 
 /** The creation time inside an ObjectId, as ISO text. */
 async function copyIdDate(id: ObjectId): Promise<void> {
@@ -132,6 +132,14 @@ async function copyIdDate(id: ObjectId): Promise<void> {
 
 /** Context menu for a value / field inside a document (Table and List views). `copies`: more ways to copy. */
 export function docMenu(tab: QueryTab, docIndex: number, path: string, extra: MenuItem[] = [], copies: MenuItem[] = []): MenuItem[] {
+  // Placeholders are nothing to copy, follow, filter by or edit.
+  if (tab.valuesHidden)
+    return [
+      ...extra,
+      ...(path ? [{ label: 'Copy Path', icon: 'copy', onClick: () => copyPath(path) }] : []),
+      ...(tab.resultOf ? [] : [{ label: 'Show as JSON…', icon: 'json', onClick: () => void viewDocumentDialog(getTab(tab.id) ?? tab, docIndex) }, { label: 'Reload Page', onClick: () => refreshPage(tab.id) }]),
+      { label: 'Show the values for more actions', disabled: true }
+    ]
   const doc = tab.docs![docIndex]
   const v = path ? getPath(doc, path) : doc
   const isField = !!path
