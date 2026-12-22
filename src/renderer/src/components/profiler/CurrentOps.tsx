@@ -11,6 +11,7 @@ import { Icon } from '../Icon'
 import { confirmDialog } from '../Modal'
 import { copyText, ErrorNotice, fmtMs, fmtNum, friendlyError, openEntryInTab, shellCommand, sortRows, Th, useInterval } from './ProfilerCommon'
 import type { SortState } from './ProfilerCommon'
+import { SensitiveCover, useSensitive } from '../sensitive/Sensitive'
 
 /** Running time in ms (microsecs_running is more precise than secs_running). */
 const runningMs = (o: Doc): number | undefined => {
@@ -64,7 +65,8 @@ function tone(ms: number | undefined): string {
   return ms > 60_000 ? 'pf-long-danger' : ms > 5000 ? 'pf-long-warn' : ''
 }
 
-export function CurrentOps({ connId, topology, active }: { connId: string; topology?: string; active: boolean }): ReactElement {
+export function CurrentOps({ connId, scope, topology, active }: { connId: string; scope: string; topology?: string; active: boolean }): ReactElement {
+  const { hidden } = useSensitive(connId, scope)
   const [ops, setOps] = useState<Doc[]>([])
   const [allUsers, setAllUsers] = useState(true)
   const [idle, setIdle] = useState(false)
@@ -140,7 +142,7 @@ export function CurrentOps({ connId, topology, active }: { connId: string; topol
     showMenu(e, [
       { label: 'Kill operation…', icon: 'close', danger: true, disabled: o.opid === undefined, onClick: () => void kill(o) },
       { separator: true },
-      { label: 'Open query in new tab', icon: 'play', disabled: !profileQueryParts(o)?.coll, onClick: () => openEntryInTab(connId, o) },
+      { label: 'Open query in new tab', icon: 'play', disabled: hidden || !profileQueryParts(o)?.coll, onClick: () => openEntryInTab(connId, o) },
       { label: 'Copy command', icon: 'copy', disabled: !o.command, onClick: () => void copyText(shellCommand(o)) },
       { label: 'Copy operation document', icon: 'json', onClick: () => void copyText(shellText(o, 2), 'Document') }
     ])
@@ -293,13 +295,14 @@ export function CurrentOps({ connId, topology, active }: { connId: string; topol
               <button className="btn small danger" disabled={!stillRunning || selected.opid === undefined} onClick={() => void kill(selected)}>
                 <Icon name="close" size={12} /> Kill operation
               </button>
-              <button className="btn small" disabled={!profileQueryParts(selected)?.coll} onClick={() => openEntryInTab(connId, selected)}>
+              <button className="btn small" disabled={hidden || !profileQueryParts(selected)?.coll} onClick={() => openEntryInTab(connId, selected)}>
                 <Icon name="play" size={11} /> Open query
               </button>
               <button className="btn small" disabled={!selected.command} onClick={() => void copyText(shellCommand(selected))}>
                 <Icon name="copy" size={13} /> Copy command
               </button>
             </div>
+            <SensitiveCover connId={connId} scope={scope}>
             {!!selected.command && (
               <div className="pf-d-section">
                 <div className="pf-d-label">Command</div>
@@ -310,6 +313,7 @@ export function CurrentOps({ connId, topology, active }: { connId: string; topol
               <div className="pf-d-label">Operation document</div>
               <CodeEditor value={shellText(selected, 2)} readOnly full className="pf-json" />
             </div>
+            </SensitiveCover>
           </div>
         )}
       </div>

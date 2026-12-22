@@ -8,6 +8,7 @@ import { JobNotice } from './JobNotice'
 import { count, fmt } from './parts'
 import { Results } from './Results'
 import { openSetSyncDialog } from './SyncDialog'
+import { useShownError } from '../sensitive/Sensitive'
 
 /** Which collections are compared with which. */
 export function PairPicker({ pairs, targets, onChange }: { pairs: PairChoice[]; targets: string[]; onChange: (p: PairChoice[]) => void }): ReactElement {
@@ -53,7 +54,10 @@ export function PairPicker({ pairs, targets, onChange }: { pairs: PairChoice[]; 
 }
 
 /** Overview of all pairs; one can be opened, ticked ones can be synced. */
-export function SetView({ set, onChanged, onAgain, onSync }: { set: CompareSetSummary; onChanged: () => void; onAgain: () => void; onSync: (jobId: string) => void }): ReactElement {
+export function SetView({ set, scope, onChanged, onAgain, onSync }: { set: CompareSetSummary; scope: string; onChanged: () => void; onAgain: () => void; onSync: (jobId: string) => void }): ReactElement {
+  const { source, target } = set.request
+  const connIds = useMemo(() => [source.connId, target.connId], [source.connId, target.connId])
+  const shownError = useShownError(connIds, scope)
   const [open, setOpen] = useState<string | null>(null)
   const [off, setOff] = useState<ReadonlySet<string>>(new Set())
   const [syncJob, setSyncJob] = useState<string | null>(null)
@@ -70,7 +74,7 @@ export function SetView({ set, onChanged, onAgain, onSync }: { set: CompareSetSu
     setOff(next)
   }
   const sync = async (): Promise<void> => {
-    const id = await openSetSyncDialog(set, chosen)
+    const id = await openSetSyncDialog(set, scope, chosen)
     if (!id) return
     setSyncJob(id)
     onSync(id)
@@ -95,7 +99,7 @@ export function SetView({ set, onChanged, onAgain, onSync }: { set: CompareSetSu
           </button>
           <b className="mono ellipsis">{row.source === row.target ? row.source : `${row.source} ⇄ ${row.target}`}</b>
         </div>
-        <Results key={row.jobId} summary={row.counts} onChanged={onChanged} onSync={onSync} />
+        <Results key={row.jobId} summary={row.counts} scope={scope} onChanged={onChanged} onSync={onSync} />
       </>
     )
 
@@ -115,9 +119,9 @@ export function SetView({ set, onChanged, onAgain, onSync }: { set: CompareSetSu
         </button>
       </div>
       <div className="cmp-notices">
-        {set.state === 'error' && <div className="notice error">Comparison failed: {set.error}</div>}
+        {set.state === 'error' && <div className="notice error">Comparison failed: {shownError(set.error ?? '')}</div>}
         {set.state === 'cancelled' && <div className="notice">Cancelled. Pairs that were finished can be opened and synced.</div>}
-        {syncJob && <JobNotice key={syncJob} jobId={syncJob} sync onEnd={onChanged} onAgain={onAgain} onClose={() => setSyncJob(null)} />}
+        {syncJob && <JobNotice key={syncJob} jobId={syncJob} connIds={connIds} scope={scope} sync onEnd={onChanged} onAgain={onAgain} onClose={() => setSyncJob(null)} />}
       </div>
       <div className="cmp-set" onKeyDown={onKey}>
         <table>
@@ -167,7 +171,7 @@ export function SetView({ set, onChanged, onAgain, onSync }: { set: CompareSetSu
                   <td className="cmp-n">{c ? fmt(c.identical) : ''}</td>
                   {r.state === 'done' ? num(r, (r.indexes ?? 0) + (r.options ?? 0)) : <td />}
                   <td className={r.state === 'error' ? 'error-text' : 'muted'}>
-                    {pairState(r)}
+                    {shownError(pairState(r))}
                   </td>
                 </tr>
               )

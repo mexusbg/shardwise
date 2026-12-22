@@ -218,6 +218,22 @@ describe('titles of scripts, which name their drafts', () => {
   })
 })
 
+it('a session that was not answered yet stays in the file behind the new tabs', async () => {
+  const stop = session.trackSession()
+  try {
+    store.useStore.setState({ pendingSession: { savedAt: new Date(), active: 0, tabs: [script('k1', 'Old', 'old work')] } })
+    store.openPlaygroundTab('c1', 'x', { code: 'new work' })
+    await after(1700)
+    expect(codes(saved.at(-1)?.tabs)).toEqual(['new work', 'old work'])
+    expect(saved.at(-1)!.active).toBe(0)
+    store.useStore.setState({ pendingSession: null })
+    await after(1700)
+    expect(codes(saved.at(-1)?.tabs)).toEqual(['new work'])
+  } finally {
+    stop()
+  }
+})
+
 it('a new try to connect takes the message of the failed one away', async () => {
   const p = await renderer<{ startAttempt: (id: string, name: string) => string; failAttempt: (id: string, error: string) => void; useConnectAttempts: { getState: () => { list: { id: string }[] } } }>('state/connectProgress.ts')
   const other = p.startAttempt('k1', 'Local')

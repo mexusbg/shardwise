@@ -86,12 +86,12 @@ export function ProfilerView({ tab }: { tab: ProfilerTab }): ReactElement {
       )}
       {profSeen && (
         <div className="pf-pane" style={{ display: view === 'profiler' ? 'flex' : 'none' }}>
-          <ProfilerPanel key={db} connId={tab.connId} db={db} topology={live.topology} active={active && view === 'profiler'} />
+          <ProfilerPanel key={db} connId={tab.connId} scope={tab.id} db={db} topology={live.topology} active={active && view === 'profiler'} />
         </div>
       )}
       {opsSeen && (
         <div className="pf-pane" style={{ display: view === 'ops' ? 'flex' : 'none' }}>
-          <CurrentOps connId={tab.connId} topology={live.topology} active={active && view === 'ops'} />
+          <CurrentOps connId={tab.connId} scope={tab.id} topology={live.topology} active={active && view === 'ops'} />
         </div>
       )}
     </div>

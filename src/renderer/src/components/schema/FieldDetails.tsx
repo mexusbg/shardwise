@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
+import { HIDDEN_VALUE } from '@shared/sensitive'
 import { bsonTypeOf, cellText } from '@shared/bsonValue'
 import type { FieldQuery, FieldReport, TypeStats } from '@shared/schema'
 import { Icon } from '../Icon'
@@ -92,6 +93,8 @@ function statPairs(t: TypeStats): [string, ReactNode][] {
 
 interface Props {
   field: FieldReport
+  /** Sensitive-data mode: types and shares are shown, values and their ranges are not. */
+  hidden: boolean
   sampled: number
   /** Missing for merged map keys (`perms.*`): they have no path to query. */
   onQuery?: (q: FieldQuery) => void
@@ -119,9 +122,10 @@ function Note({ path, note, onNote }: { path: string; note: string; onNote: (not
   )
 }
 
-export function FieldDetails({ field: f, sampled, onQuery, note, onNote }: Props): ReactElement {
+export function FieldDetails({ field: f, hidden, sampled, onQuery, note, onNote }: Props): ReactElement {
   const kinds = f.types.filter((t) => t.type !== 'null' && t.type !== 'undefined').map((t) => t.label)
-  const statTypes = f.types.filter((t) => statPairs(t).length)
+  // Lengths say little about a value; the smallest and largest number or date are values.
+  const statTypes = f.types.filter((t) => statPairs(t).length && (!hidden || t.string || t.array))
   const unique = !f.distinctCapped && f.distinct === f.count && f.count > 1
   const what = f.isElement ? 'contains an element of type' : 'is of type'
   return (
@@ -195,7 +199,7 @@ export function FieldDetails({ field: f, sampled, onQuery, note, onNote }: Props
             <Icon name="filter" size={13} /> Find where it is missing
           </button>
         )}
-        {f.topValues[0] && (
+        {f.topValues[0] && !hidden && (
           <button className="btn small" onClick={() => onQuery?.({ kind: 'equals', value: f.topValues[0].value })}>
             <Icon name="filter" size={13} /> Find where it equals top value
           </button>
@@ -237,15 +241,15 @@ export function FieldDetails({ field: f, sampled, onQuery, note, onNote }: Props
       )}
 
       {f.topValues.length > 0 ? (
-        <Section title="Top values" extra={onQuery && <span className="faint">click a value to query it</span>}>
+        <Section title="Top values" extra={onQuery && !hidden && <span className="faint">click a value to query it</span>}>
           {f.topValues.map((v, i) => (
             <BarRow
               key={i}
-              label={<ValueText v={v.value} />}
+              label={hidden ? HIDDEN_VALUE : <ValueText v={v.value} />}
               pct={v.pct}
               count={v.count}
               color={typeColor(v.type)}
-              onQuery={onQuery && (() => onQuery({ kind: 'equals', value: v.value }))}
+              onQuery={hidden ? undefined : onQuery && (() => onQuery({ kind: 'equals', value: v.value }))}
               queryTitle={`Find documents where ${f.queryPath} equals this value`}
             />
           ))}
@@ -261,7 +265,7 @@ export function FieldDetails({ field: f, sampled, onQuery, note, onNote }: Props
         )
       )}
 
-      {f.samples.length > 0 && (
+      {f.samples.length > 0 && !hidden && (
         <Section title="Sample values">
           <div className="sx-samples">
             {f.samples.map((v, i) => (

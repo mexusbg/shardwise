@@ -428,6 +428,8 @@ export function MaskingView({ tab }: { tab: ToolTab }): ReactElement {
 
         <section className="mk-right">
           <PairsPreview
+            connId={connId}
+            scope={tab.id}
             pairs={pairs}
             loading={loading}
             error={filter === undefined ? 'The filter is not valid shell syntax' : error}
@@ -442,7 +444,7 @@ export function MaskingView({ tab }: { tab: ToolTab }): ReactElement {
           />
         </section>
       </div>
-      <JobStrip job={job} onCancel={() => jobId && void maskingApi.maskingCancel(jobId)} onDismiss={() => setJobId(null)} />
+      <JobStrip job={job} connId={connId} scope={tab.id} onCancel={() => jobId && void maskingApi.maskingCancel(jobId)} onDismiss={() => setJobId(null)} />
     </div>
   )
 }

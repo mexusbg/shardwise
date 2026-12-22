@@ -14,6 +14,7 @@ import { DocsView, docsTab, ViewSwitch } from '../aggregation/AggResults'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
 import { confirmDialog, Modal, openModal } from '../Modal'
+import { SensitiveBar, useShownError } from '../sensitive/Sensitive'
 import { Empty, FormRow, Message, TargetFacts, ToolHead } from './parts'
 
 interface Form {
@@ -76,6 +77,7 @@ function ConversionBody({ c, close }: { c: Extract<MapReduceConversion, { pipeli
 /** Runs map-reduce on one collection, and turns common forms of it into a pipeline. */
 export function MapReduceView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
+  const shownError = useShownError(connId, tab.id)
   const coll = tab.coll ?? ''
   const connected = useStore((s) => !!s.live[connId])
   const readOnly = useStore((s) => !!s.live[connId]?.readOnly)
@@ -220,7 +222,7 @@ export function MapReduceView({ tab }: { tab: ToolTab }): ReactElement {
               {p}
             </Message>
           ))}
-          {message && <Message kind={message.kind}>{message.text}</Message>}
+          {message && <Message kind={message.kind}>{shownError(message.text)}</Message>}
         </div>
         {running && <div className="loading-bar" />}
         {result && shown && (
@@ -232,8 +234,9 @@ export function MapReduceView({ tab }: { tab: ToolTab }): ReactElement {
               <span className="spacer" />
               <ViewSwitch value={view} onChange={setView} />
             </div>
+            <SensitiveBar connId={connId} scope={tab.id} />
             <div className="result-area">
-              <DocsView key={`${result.ms}/${result.docs.length}`} tab={shown} />
+              <DocsView key={`${result.ms}/${result.docs.length}`} tab={shown} scope={tab.id} />
             </div>
           </section>
         )}

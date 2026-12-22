@@ -6,6 +6,7 @@ import { num, opLabel, profileQueryParts, profileWarnings } from '@shared/profil
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
 import { copyText, fmtMs, fmtNum, fmtTime, openEntryInTab, shellCommand } from './ProfilerCommon'
+import { SensitiveCover } from '../sensitive/Sensitive'
 
 function Metric({ label, value, tone }: { label: string; value: string; tone?: 'warn' | 'danger' }): ReactElement {
   return (
@@ -16,7 +17,7 @@ function Metric({ label, value, tone }: { label: string; value: string; tone?: '
   )
 }
 
-export function ProfilerDetails({ connId, entry, onClose }: { connId: string; entry: Doc; onClose: () => void }): ReactElement {
+export function ProfilerDetails({ connId, scope, entry, onClose }: { connId: string; scope: string; entry: Doc; onClose: () => void }): ReactElement {
   const warnings = useMemo(() => profileWarnings(entry), [entry])
   const shell = useMemo(() => shellCommand(entry), [entry])
   const json = useMemo(() => shellText(entry, 2), [entry])
@@ -39,6 +40,7 @@ export function ProfilerDetails({ connId, entry, onClose }: { connId: string; en
           <Icon name="close" size={13} />
         </button>
       </div>
+      <SensitiveCover connId={connId} scope={scope}>
       <div className="pf-d-sub muted">
         {fmtTime(entry.ts)}
         {app && <> · {app}</>}
@@ -102,6 +104,7 @@ export function ProfilerDetails({ connId, entry, onClose }: { connId: string; en
         </div>
         <CodeEditor value={json} readOnly full className="pf-json" />
       </div>
+      </SensitiveCover>
     </div>
   )
 }

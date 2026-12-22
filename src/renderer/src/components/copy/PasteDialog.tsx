@@ -15,6 +15,7 @@ import { Modal, openModal } from '../Modal'
 import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { CheckStatus, confirmDeletion, ConflictPicker, ConnDot, ImpactNotice, serverOf, serverText, useDatabases, useTargetCheck, watchCopy } from './common'
 import { copyApi } from './copyClient'
+import { useDialogScope, useShownError } from '../sensitive/Sensitive'
 import './copy.css'
 
 export interface PasteRequest {
@@ -161,6 +162,7 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
   const [secPlan, setSecPlan] = useState<{ key: string; plan: CopySecurityPlan | null; error: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const shownError = useShownError(src.connId, useDialogScope())
   const patchOpts = (p: Partial<CopyOptions>): void => setOpts((o) => ({ ...o, ...p }))
   const db = (targetDb ?? '').trim()
 
@@ -595,7 +597,7 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
         {problem && <div className="error-text cp-msg">{problem}</div>}
         {error && (
           <div className="notice error cp-msg selectable" role="alert">
-            {error}
+            {shownError(error)}
           </div>
         )}
       </div>

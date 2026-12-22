@@ -39,6 +39,9 @@ function placeholders(v: unknown, flags: boolean): unknown {
   return `<${TYPE_LABELS[bsonTypeOf(v)]}>`
 }
 
+/** A query or pipeline without its values, to show what it does: `{ name: <String>, age: { $gt: <Int32> } }`. */
+export const valuesAsTypes = (v: unknown): unknown => placeholders(v, true)
+
 /** A query or pipeline text without its values, or null when it cannot be read. */
 export function textWithoutValues(text: string, o: { flags: boolean }): string | null {
   if (!text.trim()) return ''
@@ -52,4 +55,15 @@ export function textWithoutValues(text: string, o: { flags: boolean }): string |
 /** Server messages quote the values of a duplicate key; task runs keep their log on disk. */
 export function withoutKeyValues(text: string): string {
   return text.replace(/(dup(?:licate)? key:?\s*)\{.*\}/gis, `$1{ ${HIDDEN_VALUE} }`)
+}
+
+/** A message of the server without the values it quotes: quoted text and everything in braces. For display only. */
+export function withoutQuotedValues(text: string): string {
+  // Our own refusal quotes a name and a setting, no value.
+  if (text.includes('keeps its data private')) return text
+  return text
+    .replace(/\{.*\}/gs, `{ ${HIDDEN_VALUE} }`)
+    .replace(/"(?:[^"\\]|\\.)*"/gs, `"${HIDDEN_VALUE}"`)
+    .replace(/(?<!\w)'(?:[^'\\]|\\.)*'(?!\w)/gs, `'${HIDDEN_VALUE}'`)
+    .replace(/\b[0-9a-f]{24}\b/gi, HIDDEN_VALUE)
 }

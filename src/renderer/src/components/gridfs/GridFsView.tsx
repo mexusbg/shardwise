@@ -11,6 +11,7 @@ import { confirmDialog, promptDialog } from '../Modal'
 import { jobMeta } from '../transfer/TransferDialogs'
 import { gridfsApi } from './gridfsClient'
 import { openMetadataDialog, openUploadDialog } from './GridFsDialogs'
+import { SensitiveCover } from '../sensitive/Sensitive'
 import './gridfs.css'
 import { fmtDateTime } from '../../lib/datetime'
 
@@ -449,6 +450,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
         )}
       </div>
 
+      <SensitiveCover connId={connId} scope={tab.id}>
       <div className={`gfs-body ${focused ? 'with-detail' : ''}`}>
         <div className="gfs-list">
           {error && <div className="notice error gfs-error selectable">{error}</div>}
@@ -576,6 +578,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
           </aside>
         )}
       </div>
+      </SensitiveCover>
 
       <div className="gfs-foot">
         <button className="btn ghost icon small" disabled={page === 0} title="First page" onClick={() => setPage(0)}>

@@ -38,9 +38,14 @@ function scheduleSave(): void {
   timer = setTimeout(() => {
     if (restoring) return
     const s = snapshot()
+    // Until the user decided whether to restore the last session, its tabs stay in the file behind the open ones.
+    const { pendingSession } = useStore.getState()
+    if (pendingSession) {
+      if (!s.tabs.length) return
+      s.tabs.push(...pendingSession.tabs)
+    }
     const json = JSON.stringify({ ...s, savedAt: 0 })
-    // Don't overwrite a saved session with an empty one before the user decided whether to restore it.
-    if (json === lastJson || (useStore.getState().pendingSession && !s.tabs.length)) return
+    if (json === lastJson) return
     lastJson = json
     void api.saveSession(s).catch(() => {})
   }, SAVE_DELAY_MS)
@@ -49,7 +54,7 @@ function scheduleSave(): void {
 /** Start persisting the tab list (call once after the initial load). */
 export function trackSession(): () => void {
   const unsub = useStore.subscribe((state, prev) => {
-    if (state.tabs !== prev.tabs || state.activeTab !== prev.activeTab || state.rightTabs !== prev.rightTabs || state.closedTabs !== prev.closedTabs) scheduleSave()
+    if (state.tabs !== prev.tabs || state.activeTab !== prev.activeTab || state.rightTabs !== prev.rightTabs || state.closedTabs !== prev.closedTabs || (state.pendingSession !== prev.pendingSession && state.tabs.length)) scheduleSave()
   })
   return unsub
 }

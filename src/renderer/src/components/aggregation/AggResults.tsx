@@ -11,6 +11,7 @@ import { Icon } from '../Icon'
 import { TableView } from '../views/TableView'
 import { ListView } from '../views/ListView'
 import { JsonView } from '../views/JsonView'
+import { useShownTab } from '../sensitive/Sensitive'
 import '../profiler/profiler.css'
 
 /** Read-only stand-in so the collection result views can render aggregation documents. */
@@ -45,7 +46,9 @@ export function docsTab(id: string, connId: string, db: string, docs: Doc[], vie
   }
 }
 
-export function DocsView({ tab }: { tab: QueryTab }): ReactElement {
+/** `scope`: the tab whose "Show values" counts for these documents. */
+export function DocsView({ tab: given, scope }: { tab: QueryTab; scope: string }): ReactElement {
+  const tab = useShownTab(given, scope)
   if (!tab.docs?.length) return <div className="result-empty">No documents</div>
   if (tab.view === 'list') return <ListView tab={tab} />
   if (tab.view === 'json') return <JsonView tab={tab} />

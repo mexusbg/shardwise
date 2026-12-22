@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactElement } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { bsonTypeOf, cellText, editText, isInlineType, shellText } from '@shared/bsonValue'
+import { HIDDEN_VALUE } from '@shared/sensitive'
 import { joinPath } from '@shared/docPaths'
 import { findInDocs, matchPath } from '@shared/findInDocs'
 import type { Doc } from '@shared/api'
@@ -30,7 +31,11 @@ interface EditState {
   text: string
 }
 
-const docKey = (d: Doc, i: number): string => (d._id !== undefined ? shellText(d._id) : `#${i}`)
+const docKey = (d: Doc, i: number): string => {
+  const id = d._id === undefined ? HIDDEN_VALUE : shellText(d._id)
+  // Hidden ids are all the same.
+  return id.includes(HIDDEN_VALUE) ? `#${i}` : id
+}
 
 function entries(v: unknown): [string, string | number, unknown][] {
   if (Array.isArray(v)) return v.map((x, i) => [String(i), i, x])
@@ -205,7 +210,7 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
                 className={`lv-field ${hitKeys.has(`${docIndex}|${p}`) ? 'find-hit' : ''} ${hit?.row === docIndex && matchPath(hit) === p ? 'find-at' : ''}`}
                 style={{ paddingLeft: depth * 18 }}
                 draggable={!editing}
-                onDragStart={(e) => startFieldDrag(e, p, x)}
+                onDragStart={(e) => startFieldDrag(e, p, tab.valuesHidden ? undefined : x)}
                 onDoubleClick={(e) => {
                   e.stopPropagation()
                   if (container) toggleIn(setFlipped, key)

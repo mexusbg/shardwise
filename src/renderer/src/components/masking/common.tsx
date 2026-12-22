@@ -12,6 +12,7 @@ import { tryParse } from '../../lib/queryText'
 import { errorText, useStore } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 
 export const fmt = (n: number): string => n.toLocaleString()
 export const plural = (n: number, w: string): string => `${fmt(n)} ${w}${n === 1 ? '' : 's'}`
@@ -128,6 +129,9 @@ type PreviewMode = 'table' | 'docs'
 
 /** Before / after preview of up to 20 documents: changed fields as a table, or one document side by side. */
 export function PairsPreview(p: {
+  connId: string
+  /** The tab whose "Show values" counts. */
+  scope: string
   pairs: PreviewPair[] | null
   loading: boolean
   error: string | null
@@ -136,6 +140,7 @@ export function PairsPreview(p: {
   title?: ReactNode
   actions?: ReactNode
 }): ReactElement {
+  const shownError = useShownError(p.connId, p.scope)
   const [mode, setMode] = useState<PreviewMode>('table')
   const [sel, setSel] = useState(0)
   const diffs = useMemo(() => (p.pairs ?? []).map(diffPair), [p.pairs])
@@ -154,7 +159,7 @@ export function PairsPreview(p: {
   }, [p.pairs])
 
   let body: ReactNode
-  if (p.error) body = <div className="notice error mk-preview-msg">{p.error}</div>
+  if (p.error) body = <div className="notice error mk-preview-msg">{shownError(p.error)}</div>
   else if (!p.pairs) body = <div className="mk-preview-empty">{p.loading ? <span className="mk-spinner" /> : p.empty}</div>
   else if (!p.pairs.length) body = <div className="mk-preview-empty">No documents match the filter.</div>
   else if (mode === 'table')
@@ -276,14 +281,22 @@ export function PairsPreview(p: {
         </div>
         {p.actions}
       </div>
-      {body}
+      {p.pairs?.length && !p.error ? (
+        <SensitiveCover connId={p.connId} scope={p.scope}>
+          {body}
+        </SensitiveCover>
+      ) : (
+        body
+      )}
     </section>
   )
 }
 
 /** Progress of the running job (or the outcome of the last one) with cancel / dismiss. */
-export function JobStrip({ job, onCancel, onDismiss }: { job: JobProgress | undefined; onCancel: () => void; onDismiss: () => void }): ReactElement | null {
+export function JobStrip({ job, connId, scope, onCancel, onDismiss }: { job: JobProgress | undefined; connId: string; scope: string; onCancel: () => void; onDismiss: () => void }): ReactElement | null {
+  const shownError = useShownError(connId, scope)
   if (!job) return null
+  const text = shownError(job.error ?? job.message ?? '')
   const running = job.state === 'running'
   const pct = job.total ? Math.min(100, (job.done / job.total) * 100) : 0
   const icon = job.state === 'done' ? 'check' : job.state === 'error' ? 'warn' : job.state === 'cancelled' ? 'close' : null
@@ -296,8 +309,8 @@ export function JobStrip({ job, onCancel, onDismiss }: { job: JobProgress | unde
       ) : (
         icon && <Icon name={icon} size={14} className="mk-job-icon" />
       )}
-      <span className="ellipsis grow mk-small" title={job.error ?? job.message}>
-        {job.error ?? job.message ?? job.title}
+      <span className="ellipsis grow mk-small" title={text || undefined}>
+        {text || job.title}
       </span>
       {running ? (
         <button className="btn small" onClick={onCancel}>

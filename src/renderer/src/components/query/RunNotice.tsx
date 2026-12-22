@@ -3,6 +3,7 @@ import { elapsedText } from '@shared/queryRuns'
 import { fixQueryWithAi } from '../ai/AiActions'
 import { runWithLimit } from '../../state/queryActions'
 import type { QueryTab } from '../../state/store'
+import { useShownError } from '../sensitive/Sensitive'
 import './query.css'
 
 /** Buttons that run again with more time. */
@@ -22,11 +23,12 @@ export function LimitButtons({ tabId, what }: { tabId: string; what: 'find' | 'e
 
 /** Above the results: why there are none, or that they are older than the query. */
 export function RunNotice({ tab }: { tab: QueryTab }): ReactElement | null {
+  const shownError = useShownError(tab.connId, tab.id)
   const error = tab.error?.part === 'run' ? tab.error : null
   if (error)
     return (
       <div className="notice error selectable q-notice" role="alert">
-        <span>{error.message}</span>{' '}
+        <span>{shownError(error.message)}</span>{' '}
         {error.timedOut ? (
           <LimitButtons tabId={tab.id} what="find" />
         ) : (

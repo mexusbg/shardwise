@@ -13,6 +13,7 @@ import { showMenu } from '../ContextMenu'
 import { ProfilerDetails } from './ProfilerDetails'
 import { copyText, ErrorNotice, fmtNum, fmtTime, friendlyError, openEntryInTab, shellCommand, sortRows, Th, useInterval } from './ProfilerCommon'
 import type { SortState } from './ProfilerCommon'
+import { useSensitive } from '../sensitive/Sensitive'
 
 const LEVELS = [
   { level: 0, label: 'Off' },
@@ -75,7 +76,7 @@ function PlanCell({ plan }: { plan: unknown }): ReactElement {
   return <span className={plan.includes('COLLSCAN') ? 'pf-bad' : ''}>{plan}</span>
 }
 
-export function ProfilerPanel({ connId, db, topology, active }: { connId: string; db: string; topology?: string; active: boolean }): ReactElement {
+export function ProfilerPanel({ connId, scope, db, topology, active }: { connId: string; scope: string; db: string; topology?: string; active: boolean }): ReactElement {
   const [status, setStatus] = useState<ProfilingStatus | null>(null)
   const [statusErr, setStatusErr] = useState<{ title: string; detail?: string } | null>(null)
   const [draft, setDraft] = useState({ level: 0, slowms: '100', sampleRate: '1' })
@@ -87,6 +88,7 @@ export function ProfilerPanel({ connId, db, topology, active }: { connId: string
   const [loadedAt, setLoadedAt] = useState<Date | null>(null)
   const [auto, setAuto] = useState(false)
   const [mode, setMode] = useState<'ops' | 'shapes' | 'advice'>('ops')
+  const { hidden } = useSensitive(connId, scope)
   const [shape, setShape] = useState<ShapeGroup | null>(null)
   const [sort, setSort] = useState<SortState>({ col: 'ts', dir: -1 })
   const [shapeSort, setShapeSort] = useState<SortState>({ col: 'totalMs', dir: -1 })
@@ -217,7 +219,7 @@ export function ProfilerPanel({ connId, db, topology, active }: { connId: string
     setSelected(entry)
     const parts = profileQueryParts(entry)
     showMenu(e, [
-      { label: 'Open query in new tab', icon: 'play', disabled: !parts?.coll, onClick: () => openEntryInTab(connId, entry) },
+      { label: 'Open query in new tab', icon: 'play', disabled: hidden || !parts?.coll, onClick: () => openEntryInTab(connId, entry) },
       { label: 'Copy command', icon: 'copy', onClick: () => void copyText(shellCommand(entry)) },
       { label: 'Copy profile document', icon: 'json', onClick: () => void copyText(shellText(entry, 2), 'Document') },
       { separator: true },
@@ -277,7 +279,7 @@ export function ProfilerPanel({ connId, db, topology, active }: { connId: string
               {status.level === 0 ? 'Off' : status.level === 1 ? `Recording ops > ${status.slowms} ms` : 'Recording all operations'}
               {status.level > 0 && status.sampleRate < 1 && ` · ${Math.round(status.sampleRate * 100)}% sampled`}
               {status.filter && (
-                <span className="badge" title={shellText(status.filter, 2)}>
+                <span className="badge" title={hidden ? 'Only operations that match a filter set on the server are recorded' : shellText(status.filter, 2)}>
                   server filter
                 </span>
               )}
@@ -544,7 +546,7 @@ export function ProfilerPanel({ connId, db, topology, active }: { connId: string
             </div>
           )}
         </div>
-        {selected && mode === 'ops' && <ProfilerDetails connId={connId} entry={selected} onClose={() => setSelected(null)} />}
+        {selected && mode === 'ops' && <ProfilerDetails connId={connId} scope={scope} entry={selected} onClose={() => setSelected(null)} />}
       </div>
 
       <div className="pf-foot faint">

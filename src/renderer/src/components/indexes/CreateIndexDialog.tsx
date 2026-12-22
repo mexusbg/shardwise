@@ -22,6 +22,7 @@ import { confirmDialog, Modal, openModal } from '../Modal'
 import { FormRow, Message, TargetFacts } from '../objects/parts'
 import { DuplicateList } from './DuplicateList'
 import { FieldInput } from './FieldInput'
+import { SensitiveCover, useDialogScope, useShownError } from '../sensitive/Sensitive'
 import './indexes.css'
 
 export interface CreateIndexOptions {
@@ -98,6 +99,8 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
   const [checking, setChecking] = useState(false)
   const [runError, setRunError] = useState<ReactNode>(null)
   const [duplicates, setDuplicates] = useState<DuplicateReport | null>(null)
+  const scope = useDialogScope()
+  const shownError = useShownError(o.connId, scope)
   const [ttlSample, setTtlSample] = useState<string | null>(null)
   const background = useRef(false)
 
@@ -534,7 +537,7 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
             <button
               className="btn ghost icon small"
               title="Copy command" aria-label="Copy command"
-              onClick={() => api.copyText(command).then(() => toast('Command copied', 'success'))}
+              onClick={() => api.copyText(command, wanted.options.partialFilterExpression ? undefined : 'app').then(() => toast('Command copied', 'success'))}
             >
               <Icon name="copy" size={13} />
             </button>
@@ -561,13 +564,17 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
           </Section>
         )}
 
-        {duplicates && <DuplicateList report={duplicates} />}
+        {duplicates && (
+          <SensitiveCover connId={o.connId} scope={scope}>
+            <DuplicateList report={duplicates} />
+          </SensitiveCover>
+        )}
 
         {(built.errors.length > 0 || built.warnings.length > 0 || ttlSample || runError) && (
           <div className="ixf-messages">
             {runError && (
               <Message kind="error">
-                <b>{o.edit ? 'The index was not changed:' : 'The server refused the index:'}</b> {runError}
+                <b>{o.edit ? 'The index was not changed:' : 'The server refused the index:'}</b> {typeof runError === 'string' ? shownError(runError) : runError}
               </Message>
             )}
             {built.errors.map((e) => (

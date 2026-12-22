@@ -13,7 +13,7 @@ function JsonSchemaDialog({ report, coll, onClose }: { report: SchemaReport; col
   const text = useMemo(() => JSON.stringify(schema, null, 2), [schema])
   const copy = (s: string, what: string): void => {
     api
-      .copyText(s)
+      .copyText(s, 'app') // names and types, no values
       .then(() => toast(`${what} copied`, 'success'))
       .catch((e) => toast(errorText(e), 'error'))
   }

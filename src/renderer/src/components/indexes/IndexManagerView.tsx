@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactElement } from 'react'
 import type { Doc, IndexDetail } from '@shared/api'
+import type { DataOrigin } from '@shared/sensitive'
 import { usageSource, usageVerdict, YOUNG_DAYS } from '@shared/indexAdvice'
 import type { IndexUsageReport, UsageVerdict } from '@shared/indexAdvice'
 import type { SavedIndex } from '@shared/indexEdit'
@@ -61,6 +62,9 @@ function KeyChips({ ix }: { ix: IndexDetail }): ReactElement {
     </span>
   )
 }
+
+/** Keys and options are the app's to give away; the condition of a partial index can hold values of documents. */
+const indexOrigin = (spec: Doc): DataOrigin | undefined => (spec.partialFilterExpression ? undefined : 'app')
 
 function PropChips({ ix }: { ix: IndexDetail }): ReactElement {
   const d = asDoc(ix)
@@ -174,7 +178,7 @@ function Dropped({ connId, db, coll, list, onChange }: { connId: string; db: str
             <button className="btn small primary" disabled={busy} onClick={() => void restore(s)}>
               Create it again
             </button>
-            <button className="btn small" onClick={() => void api.copyText(specCommand(coll, s.spec)).then(() => toast('createIndex command copied', 'success'))}>
+            <button className="btn small" onClick={() => void api.copyText(specCommand(coll, s.spec), indexOrigin(s.spec)).then(() => toast('createIndex command copied', 'success'))}>
               Copy command
             </button>
             <button className="btn small ghost" disabled={busy} onClick={() => void forget(s)}>
@@ -323,7 +327,7 @@ export function IndexManagerView({ tab }: { tab: ToolTab }): ReactElement {
   }
 
   const copy = async (ix: IndexDetail): Promise<void> => {
-    await api.copyText(specCommand(coll, asDoc(ix)))
+    await api.copyText(specCommand(coll, asDoc(ix)), indexOrigin(asDoc(ix)))
     toast('createIndex command copied', 'success')
   }
 
@@ -335,7 +339,7 @@ export function IndexManagerView({ tab }: { tab: ToolTab }): ReactElement {
       { label: 'Change index…', icon: 'edit', disabled: isId || readOnly || ix.building !== undefined, hint: isId ? 'The _id index cannot be changed' : roHint, onClick: () => void create(ix) },
       { separator: true },
       { label: 'Copy createIndex command', icon: 'copy', onClick: () => void copy(ix) },
-      { label: 'Copy name', icon: 'copy', onClick: () => void api.copyText(ix.name).then(() => toast('Name copied', 'success')) },
+      { label: 'Copy name', icon: 'copy', onClick: () => void api.copyText(ix.name, 'app').then(() => toast('Name copied', 'success')) },
       {
         label: 'Copy to another collection…',
         icon: 'paste',

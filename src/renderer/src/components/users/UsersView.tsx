@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { MouseEvent as ReactMouseEvent, ReactElement } from 'react'
 import type { RoleInfo, RoleRef, UserInfo } from '@shared/api'
 import { shellText } from '@shared/bsonValue'
+import { HIDDEN_VALUE } from '@shared/sensitive'
 import { api } from '../../lib/api'
 import { errorText, refreshDatabases, toast, useStore, useTabVisible } from '../../state/store'
 import type { ToolTab } from '../../state/store'
@@ -12,6 +13,7 @@ import { ErrorNotice, RoleChip, refKey, resourceLabel, typeToConfirm } from './c
 import { copyRolesDialog, showRoleHolders, showUserRights } from './RightsDialogs'
 import { userDialog } from './UserDialog'
 import { roleDialog } from './RoleDialog'
+import { SensitiveBar, useSensitive } from '../sensitive/Sensitive'
 import './users.css'
 
 type Section = 'users' | 'roles'
@@ -37,6 +39,7 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
 
   const connected = !!live
   const readOnly = !!live?.readOnly
+  const { hidden } = useSensitive(tab.connId, tab.id)
   const roTitle = readOnly ? 'Read-only connection' : undefined
   useEffect(() => {
     if (live && !live.databases && !live.loading) void refreshDatabases(tab.connId)
@@ -241,7 +244,7 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
                   </div>
                 </td>
                 <td className="ur-c-custom">
-                  {u.customData && Object.keys(u.customData).length ? <span className="mono muted ellipsis">{shellText(u.customData)}</span> : <span className="faint">—</span>}
+                  {u.customData && Object.keys(u.customData).length ? <span className="mono muted ellipsis">{hidden ? HIDDEN_VALUE : shellText(u.customData)}</span> : <span className="faint">—</span>}
                 </td>
                 <td className="ur-c-actions" onClick={(e) => e.stopPropagation()}>
                   <button className="btn ghost icon small" title={roTitle ?? 'Edit user'} aria-label={`Edit user ${u.user}`} disabled={readOnly} onClick={() => void editUser(u)}>
@@ -262,7 +265,7 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
                         {u.roles.length ? u.roles.map((r) => <RoleChip key={refKey(r)} r={r} />) : <span className="faint">none</span>}
                       </div>
                       <span className="faint">Custom data</span>
-                      <pre className="mono selectable ur-pre">{u.customData ? shellText(u.customData, 2) : '—'}</pre>
+                      <pre className="mono selectable ur-pre">{!u.customData ? '—' : hidden ? HIDDEN_VALUE : shellText(u.customData, 2)}</pre>
                       <span />
                       <div className="row">
                         <button className="btn small" onClick={() => void showUserRights(tab.connId, u, dbs)}>
@@ -462,7 +465,10 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
         ) : list === null ? null : (section === 'users' ? shownUsers.length : shownRoles.length) === 0 ? (
           empty()
         ) : section === 'users' ? (
-          renderUsers()
+          <>
+            {shownUsers.some((u) => u.customData) && <SensitiveBar connId={tab.connId} scope={tab.id} />}
+            {renderUsers()}
+          </>
         ) : (
           renderRoles()
         )}

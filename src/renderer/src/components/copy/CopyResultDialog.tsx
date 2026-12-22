@@ -11,6 +11,7 @@ import { Modal, openModal } from '../Modal'
 import { CheckStatus, confirmDeletion, ConflictPicker, defaultTarget, ImpactNotice, SourceLine, TargetFields, useTargetCheck, watchCopy } from './common'
 import type { TargetPlace } from './common'
 import { copyApi } from './copyClient'
+import { SensitiveCover, useDialogScope, useShownError } from '../sensitive/Sensitive'
 
 const HINTS: Partial<Record<CopyConflict, string>> = {
   drop: 'Deletes the target collection with all its documents and indexes, then creates it again without options.',
@@ -48,6 +49,8 @@ export function CopyResultDialog({ source, close }: CopyResultProps): ReactEleme
   const [conflict, setConflict] = useState<CopyConflict>('abort')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const scope = useDialogScope()
+  const shownError = useShownError(source.connId, scope)
 
   const db = target.db.trim()
   const coll = target.coll.trim()
@@ -116,9 +119,11 @@ export function CopyResultDialog({ source, close }: CopyResultProps): ReactEleme
             <div className="mono ellipsis">
               {source.db}.{source.coll}
             </div>
-            <pre className="cp-query mono selectable" tabIndex={0} aria-label={source.kind === 'find' ? 'Query' : 'Pipeline'}>
-              {sourceText(source)}
-            </pre>
+            <SensitiveCover connId={source.connId} scope={scope}>
+              <pre className="cp-query mono selectable" tabIndex={0} aria-label={source.kind === 'find' ? 'Query' : 'Pipeline'}>
+                {sourceText(source)}
+              </pre>
+            </SensitiveCover>
           </SourceLine>
           <div className="cp-hint">Every document of the result is copied, not only the ones loaded in the tab.</div>
         </section>
@@ -144,7 +149,7 @@ export function CopyResultDialog({ source, close }: CopyResultProps): ReactEleme
         {problem && <div className="error-text cp-msg">{problem}</div>}
         {error && (
           <div className="notice error cp-msg selectable" role="alert">
-            {error}
+            {shownError(error)}
           </div>
         )}
       </div>

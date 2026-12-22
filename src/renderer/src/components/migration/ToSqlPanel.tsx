@@ -14,6 +14,7 @@ import { confirmDialog } from '../Modal'
 import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { migrationApi } from './migrationClient'
 import { JobStatus, PreviewTable } from './common'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 
 const MODES: { id: ToSqlRunMode; label: string; hint: string }[] = [
   { id: 'create', label: 'Create tables', hint: 'Fails when a table already exists' },
@@ -149,6 +150,7 @@ export function ToSqlPanel({ tab, sqlConn, hidden, onFinished }: Props): ReactEl
   const { connId, db } = tab
   const init = tab.init as { direction?: string; collections?: string[] } | undefined
   const connected = !!useStore((s) => s.live[connId])
+  const shownError = useShownError(connId, tab.id)
   const [colls, setColls] = useState<string[] | null>(null)
   const [checked, setChecked] = useState<string[]>(init?.direction === 'fromSql' ? [] : (init?.collections ?? []))
   const [maps, setMaps] = useState<Record<string, ToSqlCollection>>({})
@@ -464,20 +466,20 @@ export function ToSqlPanel({ tab, sqlConn, hidden, onFinished }: Props): ReactEl
                     </select>
                   )}
                   {pane === 'ddl' && preview.value && (
-                    <button className="btn ghost small" onClick={() => void api.copyText(preview.value!.ddl).then(() => toast('DDL copied', 'success'))}>
+                    <button className="btn ghost small" onClick={() => void api.copyText(preview.value!.ddl, 'app').then(() => toast('DDL copied', 'success'))}>
                       <Icon name="copy" size={12} /> Copy
                     </button>
                   )}
                 </div>
                 <div className="mig-preview-body">
-                  {preview.error && <div className="notice error mig-m">{preview.error}</div>}
+                  {preview.error && <div className="notice error mig-m">{shownError(preview.error)}</div>}
                   {!preview.error && pane === 'ddl' && <pre className="mig-ddl selectable">{preview.value?.ddl ?? ''}</pre>}
-                  {!preview.error && pane === 'data' && (shownRows ? <PreviewTable columns={shownRows.columns} rows={shownRows.rows} /> : <div className="faint mig-pad">No rows</div>)}
+                  {!preview.error && pane === 'data' && (shownRows ? <SensitiveCover connId={connId} scope={tab.id}><PreviewTable columns={shownRows.columns} rows={shownRows.rows} /></SensitiveCover> : <div className="faint mig-pad">No rows</div>)}
                   {!preview.error && pane === 'warnings' && (
                     <div className="mig-warnings">
                       {warnings.length ? warnings.map((w, i) => (
                         <div key={i} className="mig-warning">
-                          <Icon name="warn" size={12} /> <span className="selectable">{w}</span>
+                          <Icon name="warn" size={12} /> <span className="selectable">{shownError(w)}</span>
                         </div>
                       )) : <div className="faint">No conversion warnings in the sample</div>}
                     </div>

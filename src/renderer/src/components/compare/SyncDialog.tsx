@@ -11,6 +11,7 @@ import { Modal, openModal } from '../Modal'
 import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { compareApi } from './compareClient'
 import { Choice, confirmWrite, count, fmt, keyText, Ns, valueText } from './parts'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 
 /** What is synced: one comparison (with ticked documents, if any) or chosen pairs of a set. */
 type Job = { kind: 'one'; summary: CompareSummary; ticked: Selections; /** Ticks that a change of the filter took away. */ dropped: number } | { kind: 'set'; set: CompareSetSummary; rows: ComparePairRow[] }
@@ -81,7 +82,7 @@ function ConfirmText({ plans, overwrite, bypass }: { plans: SyncPlan[]; overwrit
 
 type Request = { kind: 'one'; sync: SyncRequest } | { kind: 'set'; sync: SetSyncRequest }
 
-function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => void }): ReactElement {
+function SyncBody({ job, scope: tabId, close }: { job: Job; scope: string; close: (jobId: string | null) => void }): ReactElement {
   const ticked = job.kind === 'one' ? totalTicked(job.ticked) : 0
   const [scope, setScope] = useState<'all' | 'ticked'>(ticked ? 'ticked' : 'all')
   const sides = job.kind === 'one' ? job.summary.request : { source: { ...job.set.request.source, coll: '' }, target: { ...job.set.request.target, coll: '' } }
@@ -105,6 +106,8 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
   const [held, setHeld] = useState<HeldPlan<Request> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const connIds = [sides.source.connId, sides.target.connId]
+  const shownError = useShownError(connIds, tabId)
 
   const [from, into] = s2t ? [sides.source, sides.target] : [sides.target, sides.source]
   const readOnly = isConnReadOnly(into.connId)
@@ -280,7 +283,7 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
 
         {options.overwrite === 'set' && <div className="muted">Fields that are ignored or not chosen stay as they are, also inside objects and lists that are missing on the other side.</div>}
         {options.overwrite === 'replace' && <div className="muted">Ignored fields are overwritten too. Every document keeps its _id.</div>}
-        {error && <div className="notice error">{error}</div>}
+        {error && <div className="notice error">{shownError(error)}</div>}
 
         {plans && (
           <div className="cmp-plan" role="status">
@@ -296,6 +299,7 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
               )}
             </div>
             {sample.length > 0 && (
+              <SensitiveCover connId={connIds} scope={tabId}>
               <div className="cmp-plan-ops selectable" tabIndex={0} role="group" aria-label="First operations">
                 {sample.map((o, i) => (
                   <div key={i} className={`cmp-op op-${o.op}`}>
@@ -306,6 +310,7 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
                 ))}
                 {total(plans, 'inserts') + total(plans, 'updates') + total(plans, 'deletes') > sample.length && <div className="muted">The first {sample.length} operations</div>}
               </div>
+              </SensitiveCover>
             )}
           </div>
         )}
@@ -315,5 +320,5 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
 }
 
 /** Choose direction and actions, look at a dry run, confirm, start. Resolves with the sync job id. */
-export const openSyncDialog = (summary: CompareSummary, ticked: Selections = {}, dropped = 0): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'one', summary, ticked, dropped }} close={close} />)
-export const openSetSyncDialog = (set: CompareSetSummary, rows: ComparePairRow[]): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'set', set, rows }} close={close} />)
+export const openSyncDialog = (summary: CompareSummary, scope: string, ticked: Selections = {}, dropped = 0): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'one', summary, ticked, dropped }} scope={scope} close={close} />)
+export const openSetSyncDialog = (set: CompareSetSummary, scope: string, rows: ComparePairRow[]): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'set', set, rows }} scope={scope} close={close} />)
