@@ -41,7 +41,7 @@ const NOTES: Record<LossCode, { problem: boolean; text: (n: number) => string }>
   emptyCells: { problem: false, text: (n) => `${s(n, 'null value or empty text', 'null values and empty texts')} written as an empty cell, like a missing field. Set a text for null, or quote empty texts, to tell them apart` },
   dottedNames: { problem: false, text: (n) => `${s(n, 'field name')} containing a dot: an import turns them into nested documents` },
   noQualifier: { problem: true, text: (n) => `${s(n, 'text')} containing the delimiter or a line break, written without a text qualifier: the rows cannot be read back correctly` },
-  formulaGuard: { problem: true, text: (n) => `${s(n, 'text')} starting with =, +, - or @ got a leading apostrophe, so a spreadsheet does not run them as formulas` },
+  formulaGuard: { problem: true, text: (n) => `${s(n, 'text or column name', 'texts or column names')} starting with =, +, - or @ got a leading apostrophe, so a spreadsheet does not run them as formulas` },
   xlsxCut: { problem: true, text: (n) => `${s(n, 'value')} longer than an Excel cell can hold: cut after 32,767 characters` },
   xlsxLongNumber: { problem: false, text: (n) => `${s(n, 'number')} with more than 15 digits written as text: Excel would round them` },
   xlsxDateText: { problem: false, text: (n) => `${s(n, 'date')} outside the years 1900 to 9999 written as text: Excel has no such dates` },
