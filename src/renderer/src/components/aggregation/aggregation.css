@@ -703,4 +703,7 @@
   .agg-results:has(> .result-area > .result-empty) {
     flex: 0 0 84px;
   }
+  .agg-results > .result-area > .result-empty {
+    padding: 8px;
+  }
 }
