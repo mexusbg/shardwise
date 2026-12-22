@@ -146,7 +146,7 @@
   color: var(--text-2);
 }
 .ur-c-expand {
-  width: 22px;
+  width: 30px;
   padding-right: 0 !important;
   color: var(--text-3);
 }
@@ -155,11 +155,10 @@
   text-align: right;
   white-space: nowrap;
 }
-.ur-c-actions .btn {
-  opacity: 0.55;
-}
-.ur-table tr:hover .ur-c-actions .btn {
-  opacity: 1;
+.ur-table td.ur-c-actions {
+  position: sticky;
+  right: 0;
+  background: var(--bg);
 }
 .ur-danger:hover:not(:disabled) {
   color: var(--danger);
@@ -216,7 +215,7 @@
   border-radius: 8px;
 }
 .ur-you {
-  color: var(--ok);
+  color: var(--text);
   background: color-mix(in srgb, var(--ok) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
 }
@@ -605,4 +604,9 @@
 .ur-priv-head .segmented button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.ur-rights {
+  max-height: 260px;
+  overflow: auto;
 }

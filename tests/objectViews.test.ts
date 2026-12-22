@@ -43,7 +43,7 @@ beforeAll(async () => {
 beforeEach(() => reset())
 
 describe('views', () => {
-  it.each([['openIndexesTab'], ['openSchemaTab'], ['openCollstatsTab'], ['openSearchindexesTab']])('%s: every control has a name', (open) => {
+  it.each([['openIndexesTab'], ['openSchemaTab'], ['openCollstatsTab'], ['openSearchindexesTab'], ['openUsersTab'], ['openServerStatusTab'], ['openValidationTab']])('%s: every control has a name', (open) => {
     ;(store[open] as Fn)(...(['c1', 'shop', 'orders'] as never[]))
     expect(unnamedControls(page())).toEqual([])
   })
@@ -80,6 +80,16 @@ describe('dialogs', () => {
     const view = dialog(() => openCreateViewDialog({ ...target, source: 'orders' }))
     expect(unnamedControls(view)).toEqual([])
     expect(view).toContain('orders_view')
+  })
+  it('users: rights, holders and copying roles', async () => {
+    const d = await renderer<Record<string, Fn>>('components/users/RightsDialogs.tsx')
+    const user = { user: 'ann', db: 'shop', roles: [{ role: 'read', db: 'shop' }] }
+    const copy = dialog(() => d.copyRolesDialog(...([{ connId: 'c1', from: user, local: [user, { user: 'cid', db: 'shop', roles: [] }], me: null }] as never[])))
+    expect(unnamedControls(copy)).toEqual([])
+    expect(copy).toContain('cid @ shop')
+    expect(button(copy, 'Add roles')).toContain('disabled')
+    expect(dialog(() => d.showRoleHolders(...(['c1', { role: 'read', db: 'shop' }] as never[])))).toContain('Who has read@shop')
+    expect(dialog(() => d.showUserRights(...(['c1', user, ['shop']] as never[])))).toContain('Rights of ann')
   })
   it('delete all documents: names the target and does not focus the delete button', async () => {
     const { emptyCollectionsDialog } = await renderer<{ emptyCollectionsDialog: (c: string, d: string, l: string[]) => unknown }>('components/tree/emptyDialog.tsx')

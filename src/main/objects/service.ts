@@ -7,6 +7,7 @@ import { indexUsageReport } from '../mongo/indexes'
 import { IndexSafety } from '../mongo/indexSafety'
 import { memberReader } from '../mongo/members'
 import * as search from '../mongo/searchIndexes'
+import * as users from '../mongo/users'
 import { Schemas } from './schemas'
 
 type Handlers = { [K in keyof ObjectsApi]: (...args: Parameters<ObjectsApi[K]>) => Promise<ReturnType<ObjectsApi[K]>> | ReturnType<ObjectsApi[K]> }
@@ -48,6 +49,10 @@ export class Objects {
       schemaDeleteSnapshot: (connId, db, coll, id) => this.schemas.deleteSnapshot(mgr.config(connId).id, db, coll, id),
       fieldNotes: (connId, db, coll) => this.schemas.notes(mgr.config(connId).id, db, coll),
       setFieldNote: (connId, db, coll, path, note) => this.schemas.setNote(mgr.config(connId).id, db, coll, path, note),
+      allUsers: (connId) => users.listAllUsers(mgr.get(connId)),
+      roleHolders: (connId, role) => users.whoHasRole(mgr.get(connId), role),
+      userRights: (connId, db, user) => users.userRights(mgr.get(connId), db, user),
+      copyRoles: (connId, from, to, mode) => users.copyRoles(mgr.get(connId), from, to, mode),
       searchIndexes: (connId, db, coll) => search.listSearchIndexes(mgr.get(connId), db, coll),
       searchIndexCreate: (connId, db, coll, name, type, definition) => search.createSearchIndex(mgr.get(connId), db, coll, name, type, definition),
       searchIndexUpdate: (connId, db, coll, name, definition) => search.updateSearchIndex(mgr.get(connId), db, coll, name, definition),

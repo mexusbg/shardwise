@@ -1,7 +1,8 @@
-import type { Doc } from './api'
+import type { Doc, RoleRef, UserInfo } from './api'
 import type { CollStats } from './collStats'
 import type { IndexUsageReport } from './indexAdvice'
 import type { DuplicateReport, IndexEditRequest, IndexEditResult, KeyPairs, SavedIndex, WantedIndex } from './indexEdit'
+import type { CopyMode, RoleHolders, UserRef, UserRights } from './roleGraph'
 import type { SchemaReport } from './schema'
 import type { SchemaRequest, SchemaRunResult, SchemaSnapshot } from './schemaRun'
 import type { SearchIndexList, SearchIndexType } from './searchIndexes'
@@ -25,6 +26,13 @@ export interface ObjectsApi {
   /** Notes of the user by field path, kept in the app. */
   fieldNotes(connId: string, db: string, coll: string): Record<string, string>
   setFieldNote(connId: string, db: string, coll: string, path: string, note: string): void
+
+  // --- Users and roles ---
+  allUsers(connId: string): UserInfo[]
+  roleHolders(connId: string, role: RoleRef): RoleHolders
+  userRights(connId: string, db: string, user: string): UserRights
+  /** Resolves with the roles the other user has now. */
+  copyRoles(connId: string, from: UserRef, to: UserRef, mode: CopyMode): RoleRef[]
 
   // --- Search indexes (Atlas, or a server with the search process) ---
   searchIndexes(connId: string, db: string, coll: string): SearchIndexList

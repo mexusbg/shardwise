@@ -1,5 +1,8 @@
 import type { Document, MongoClient } from 'mongodb'
 import type { Doc, Privilege, RoleInfo, RoleRef, UserInfo } from '@shared/api'
+import { eachLimited } from '@shared/listLoader'
+import { copiedRoles, mergePrivileges, roleHolders } from '@shared/roleGraph'
+import type { CopyMode, RoleHolders, UserRef, UserRights } from '@shared/roleGraph'
 
 const roleRefs = (v: unknown): RoleRef[] =>
   Array.isArray(v) ? v.map((r) => ({ role: String((r as Doc).role), db: String((r as Doc).db) })) : []
@@ -81,4 +84,82 @@ export async function updateRole(client: MongoClient, db: string, role: string, 
 
 export async function dropRole(client: MongoClient, db: string, role: string): Promise<void> {
   await run(client, db, { dropRole: role })
+}
+
+const userOf = (u: Doc): UserInfo => ({ user: String(u.user), db: String(u.db), roles: roleRefs(u.roles) })
+
+/** Users of every database, also of `$external`. */
+export async function listAllUsers(client: MongoClient): Promise<UserInfo[]> {
+  const r = await run(client, 'admin', { usersInfo: { forAllDBs: true }, showCredentials: false })
+  return ((r.users ?? []) as Doc[]).map(userOf).sort((a, b) => a.db.localeCompare(b.db) || a.user.localeCompare(b.user))
+}
+
+/** Who has a role. Reads all users and roles the connected user may see, and says what it could not read. */
+export async function whoHasRole(client: MongoClient, target: RoleRef): Promise<RoleHolders> {
+  const missing: string[] = []
+  let users: UserInfo[] = []
+  try {
+    users = await listAllUsers(client)
+  } catch {
+    missing.push(`Only users of ${target.db} are listed: your user may not see those of other databases.`)
+    users = await listUsers(client, target.db)
+  }
+  const known = new Map<string, RoleInfo>()
+  const keyOf = (r: RoleRef): string => JSON.stringify([r.db, r.role])
+  const infoOf = (x: Doc): RoleInfo => ({ role: String(x.role), db: String(x.db), isBuiltin: !!x.isBuiltin, roles: roleRefs(x.roles) })
+  // Roles nobody has yet are found per database, the others by following the roles of the users.
+  const dbs = await client
+    .db('admin')
+    .admin()
+    .listDatabases({ nameOnly: true })
+    .then((l) => l.databases.map((d) => d.name), () => [])
+  const hidden: string[] = []
+  await eachLimited([...new Set(['admin', target.db, ...dbs])].filter((d) => d !== '$external'), 4, async (db) => {
+    try {
+      const r = await client.db(db).command({ rolesInfo: 1 })
+      for (const x of (r.roles ?? []) as Doc[]) known.set(keyOf(infoOf(x)), infoOf(x))
+    } catch {
+      hidden.push(db)
+    }
+  })
+  if (hidden.length) missing.push(`Roles defined in ${hidden.sort().join(', ')} could not be read.`)
+  const asked = new Set<string>()
+  for (;;) {
+    const open = [...users.flatMap((u) => u.roles), ...[...known.values()].flatMap((r) => r.roles)].filter((r) => !known.has(keyOf(r)) && !asked.has(keyOf(r)))
+    const list = [...new Map(open.map((r) => [keyOf(r), r])).values()]
+    if (!list.length) break
+    for (const r of list) asked.add(keyOf(r))
+    try {
+      const r = await client.db('admin').command({ rolesInfo: list.map(({ role, db }) => ({ role, db })) })
+      for (const x of (r.roles ?? []) as Doc[]) known.set(keyOf(infoOf(x)), infoOf(x))
+    } catch {
+      missing.push('Some roles could not be read, so users who have the role through them may be missing.')
+      break
+    }
+  }
+  return { ...roleHolders(target, users, [...known.values()]), missing }
+}
+
+/** Everything a user may do, resolved by the server. */
+export async function userRights(client: MongoClient, db: string, user: string): Promise<UserRights> {
+  const r = await run(client, db, { usersInfo: { user, db }, showPrivileges: true })
+  const u = ((r.users ?? []) as Doc[])[0]
+  if (!u) throw new Error(`User ${user} was not found in ${db}`)
+  return { user, db, roles: roleRefs(u.roles), inheritedRoles: roleRefs(u.inheritedRoles), privileges: mergePrivileges(privileges(u.inheritedPrivileges)) }
+}
+
+/** Gives the roles of one user to another, as they are on the server now. */
+export async function copyRoles(client: MongoClient, from: UserRef, to: UserRef, mode: CopyMode): Promise<RoleRef[]> {
+  const rolesOf = async (u: UserRef): Promise<RoleRef[]> => {
+    const r = await run(client, u.db, { usersInfo: { user: u.user, db: u.db } })
+    const found = ((r.users ?? []) as Doc[])[0]
+    if (!found) throw new Error(`User ${u.user} was not found in ${u.db}`)
+    return roleRefs(found.roles)
+  }
+  const { result, added, removed } = copiedRoles(await rolesOf(from), await rolesOf(to), mode)
+  if (mode === 'add') {
+    // Only adds: a role granted by someone else in the meantime stays.
+    if (added.length) await run(client, to.db, { grantRolesToUser: to.user, roles: added })
+  } else if (added.length || removed.length) await run(client, to.db, { updateUser: to.user, roles: result })
+  return result
 }

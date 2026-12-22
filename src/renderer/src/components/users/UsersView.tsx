@@ -1,13 +1,15 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactElement } from 'react'
 import type { RoleInfo, RoleRef, UserInfo } from '@shared/api'
 import { shellText } from '@shared/bsonValue'
 import { api } from '../../lib/api'
 import { errorText, refreshDatabases, toast, useStore, useTabVisible } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
+import { showMenu } from '../ContextMenu'
 import { confirmDialog, promptDialog } from '../Modal'
 import { ErrorNotice, RoleChip, refKey, resourceLabel, typeToConfirm } from './common'
+import { copyRolesDialog, showRoleHolders, showUserRights } from './RightsDialogs'
 import { userDialog } from './UserDialog'
 import { roleDialog } from './RoleDialog'
 import './users.css'
@@ -34,6 +36,8 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
   const loadSeq = useRef(0)
 
   const connected = !!live
+  const readOnly = !!live?.readOnly
+  const roTitle = readOnly ? 'Read-only connection' : undefined
   useEffect(() => {
     if (live && !live.databases && !live.loading) void refreshDatabases(tab.connId)
   }, [live, tab.connId])
@@ -95,6 +99,24 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
     if (!name) return
     setExtraDbs((x) => [...new Set([...x, name.trim()])])
     setDb(name.trim())
+  }
+
+  const userMenu = (e: ReactMouseEvent, u: UserInfo): void =>
+    showMenu(e, [
+      { label: 'Show rights…', icon: 'shield', onClick: () => void showUserRights(tab.connId, u, dbs) },
+      { label: 'Copy roles to another user…', icon: 'copy', disabled: readOnly, hint: roTitle, onClick: () => void copyRolesDialog({ connId: tab.connId, from: u, local: users ?? [], me }).then((ok) => (ok ? load() : undefined)) },
+      { separator: true },
+      { label: 'Edit user…', icon: 'edit', disabled: readOnly, hint: roTitle, onClick: () => void editUser(u) },
+      { label: 'Drop user…', icon: 'trash', danger: true, disabled: readOnly, hint: roTitle, onClick: () => void dropUser(u) }
+    ])
+  const roleMenu = (e: ReactMouseEvent, x: RoleInfo): void => {
+    const hint = x.isBuiltin ? 'Built-in roles cannot be changed' : roTitle
+    showMenu(e, [
+      { label: 'Who has this role…', icon: 'users', onClick: () => void showRoleHolders(tab.connId, { role: x.role, db: x.db }) },
+      { separator: true },
+      { label: 'Edit role…', icon: 'edit', disabled: x.isBuiltin || readOnly, hint, onClick: () => void editRole(x) },
+      { label: 'Drop role…', icon: 'trash', danger: true, disabled: x.isBuiltin || readOnly, hint, onClick: () => void dropRole(x) }
+    ])
   }
 
   const addUser = async (): Promise<void> => {
@@ -171,13 +193,13 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
     <table className="ur-table">
       <thead>
         <tr>
-          <th className="ur-c-expand" />
+          <th className="ur-c-expand" aria-label="Details" />
           <th>User</th>
           <th>Database</th>
           <th>Roles</th>
           <th>Mechanisms</th>
           <th>Custom data</th>
-          <th className="ur-c-actions" />
+          <th className="ur-c-actions" aria-label="Actions" />
         </tr>
       </thead>
       <tbody>
@@ -186,9 +208,11 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
           const expanded = open === k
           return (
             <Fragment key={k}>
-              <tr className={expanded ? 'open' : ''} onClick={() => toggleOpen(k)} onDoubleClick={() => void editUser(u)}>
-                <td className="ur-c-expand">
-                  <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
+              <tr className={expanded ? 'open' : ''} onClick={() => toggleOpen(k)} onContextMenu={(e) => userMenu(e, u)} onDoubleClick={() => !readOnly && void editUser(u)}>
+                <td className="ur-c-expand" onClick={(e) => e.stopPropagation()}>
+                  <button className="btn ghost icon small" aria-expanded={expanded} aria-label={`Details of ${u.user}`} onClick={() => toggleOpen(k)}>
+                    <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
+                  </button>
                 </td>
                 <td>
                   <div className="ur-name">
@@ -220,11 +244,11 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
                   {u.customData && Object.keys(u.customData).length ? <span className="mono muted ellipsis">{shellText(u.customData)}</span> : <span className="faint">—</span>}
                 </td>
                 <td className="ur-c-actions" onClick={(e) => e.stopPropagation()}>
-                  <button className="btn ghost icon small" title="Edit user" onClick={() => void editUser(u)}>
+                  <button className="btn ghost icon small" title={roTitle ?? 'Edit user'} aria-label={`Edit user ${u.user}`} disabled={readOnly} onClick={() => void editUser(u)}>
                     <Icon name="edit" size={13} />
                   </button>
-                  <button className="btn ghost icon small ur-danger" title="Drop user" onClick={() => void dropUser(u)}>
-                    <Icon name="trash" size={13} />
+                  <button className="btn ghost icon small" title="More" aria-label={`More for user ${u.user}`} aria-haspopup="menu" onClick={(e) => userMenu(e, u)}>
+                    <Icon name="more" size={13} />
                   </button>
                 </td>
               </tr>
@@ -239,6 +263,12 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
                       </div>
                       <span className="faint">Custom data</span>
                       <pre className="mono selectable ur-pre">{u.customData ? shellText(u.customData, 2) : '—'}</pre>
+                      <span />
+                      <div className="row">
+                        <button className="btn small" onClick={() => void showUserRights(tab.connId, u, dbs)}>
+                          Show rights…
+                        </button>
+                      </div>
                     </div>
                   </td>
                 </tr>
@@ -254,12 +284,12 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
     <table className="ur-table">
       <thead>
         <tr>
-          <th className="ur-c-expand" />
+          <th className="ur-c-expand" aria-label="Details" />
           <th>Role</th>
           <th>Database</th>
           <th>Inherits</th>
           <th className="ur-c-num">Privileges</th>
-          <th className="ur-c-actions" />
+          <th className="ur-c-actions" aria-label="Actions" />
         </tr>
       </thead>
       <tbody>
@@ -268,9 +298,11 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
           const expanded = open === k
           return (
             <Fragment key={k}>
-              <tr className={`${expanded ? 'open' : ''} ${r.isBuiltin ? 'builtin' : ''}`} onClick={() => toggleOpen(k)} onDoubleClick={() => !r.isBuiltin && void editRole(r)}>
-                <td className="ur-c-expand">
-                  <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
+              <tr className={`${expanded ? 'open' : ''} ${r.isBuiltin ? 'builtin' : ''}`} onClick={() => toggleOpen(k)} onContextMenu={(e) => roleMenu(e, r)} onDoubleClick={() => !r.isBuiltin && !readOnly && void editRole(r)}>
+                <td className="ur-c-expand" onClick={(e) => e.stopPropagation()}>
+                  <button className="btn ghost icon small" aria-expanded={expanded} aria-label={`Details of ${r.role}`} onClick={() => toggleOpen(k)}>
+                    <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
+                  </button>
                 </td>
                 <td>
                   <div className="ur-name">
@@ -286,15 +318,13 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
                 <td className="ur-c-num">{r.privileges?.length ?? 0}</td>
                 <td className="ur-c-actions" onClick={(e) => e.stopPropagation()}>
                   {!r.isBuiltin && (
-                    <>
-                      <button className="btn ghost icon small" title="Edit role" onClick={() => void editRole(r)}>
-                        <Icon name="edit" size={13} />
-                      </button>
-                      <button className="btn ghost icon small ur-danger" title="Drop role" onClick={() => void dropRole(r)}>
-                        <Icon name="trash" size={13} />
-                      </button>
-                    </>
+                    <button className="btn ghost icon small" title={roTitle ?? 'Edit role'} aria-label={`Edit role ${r.role}`} disabled={readOnly} onClick={() => void editRole(r)}>
+                      <Icon name="edit" size={13} />
+                    </button>
                   )}
+                  <button className="btn ghost icon small" title="More" aria-label={`More for role ${r.role}`} aria-haspopup="menu" onClick={(e) => roleMenu(e, r)}>
+                    <Icon name="more" size={13} />
+                  </button>
                 </td>
               </tr>
               {expanded && (
@@ -331,6 +361,12 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
                       ) : (
                         <span className="faint">No direct privileges</span>
                       )}
+                      <span />
+                      <div className="row">
+                        <button className="btn small" onClick={() => void showRoleHolders(tab.connId, { role: r.role, db: r.db })}>
+                          Who has this role…
+                        </button>
+                      </div>
                     </div>
                   </td>
                 </tr>
@@ -349,7 +385,7 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
         <b>{q ? 'No matching users' : `No users in ${db}`}</b>
         {!q && <span className="faint">Users belong to the database they authenticate against — most deployments keep them in admin.</span>}
         {!q && (
-          <button className="btn primary" onClick={() => void addUser()}>
+          <button className="btn primary" disabled={readOnly} title={roTitle} onClick={() => void addUser()}>
             <Icon name="plus" size={13} /> Add user
           </button>
         )}
@@ -360,7 +396,7 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
         <b>{q ? 'No matching roles' : `No custom roles in ${db}`}</b>
         {!q && <span className="faint">Custom roles bundle privileges and other roles; turn on “Show built-in” to browse MongoDB's own roles.</span>}
         {!q && (
-          <button className="btn primary" onClick={() => void addRole()}>
+          <button className="btn primary" disabled={readOnly} title={roTitle} onClick={() => void addRole()}>
             <Icon name="plus" size={13} /> Add role
           </button>
         )}
@@ -376,7 +412,7 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
         <span className="ur-title">Users &amp; Roles</span>
         <label className="ur-db">
           <Icon name="database" size={13} />
-          <select className="select small" value={db} onChange={(e) => void chooseDb(e.target.value)}>
+          <select className="select small" aria-label="Database" value={db} onChange={(e) => void chooseDb(e.target.value)}>
             {dbs.map((d) => (
               <option key={d} value={d}>
                 {d}
@@ -386,17 +422,17 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
           </select>
         </label>
         <div className="segmented">
-          <button className={section === 'users' ? 'on' : ''} onClick={() => (setSection('users'), setOpen(null))}>
+          <button className={section === 'users' ? 'on' : ''} aria-pressed={section === 'users'} onClick={() => (setSection('users'), setOpen(null))}>
             <Icon name="users" size={13} /> Users <span className="ur-count">{users?.length ?? ''}</span>
           </button>
-          <button className={section === 'roles' ? 'on' : ''} onClick={() => (setSection('roles'), setOpen(null))}>
+          <button className={section === 'roles' ? 'on' : ''} aria-pressed={section === 'roles'} onClick={() => (setSection('roles'), setOpen(null))}>
             <Icon name="key" size={13} /> Roles <span className="ur-count">{customCount ?? ''}</span>
           </button>
         </div>
         <span className="spacer" />
         <div className="ur-search">
           <Icon name="search" size={13} />
-          <input className="input small" value={filter} placeholder={section === 'users' ? 'Filter users or roles…' : 'Filter roles…'} onChange={(e) => setFilter(e.target.value)} />
+          <input className="input small" aria-label="Filter" value={filter} placeholder={section === 'users' ? 'Filter users or roles…' : 'Filter roles…'} onChange={(e) => setFilter(e.target.value)} />
         </div>
         {section === 'roles' && (
           <label className="check ur-builtin-toggle">
@@ -404,10 +440,10 @@ export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
             Show built-in
           </label>
         )}
-        <button className="btn ghost icon small" title="Refresh" onClick={() => void load()} disabled={!connected}>
+        <button className="btn ghost icon small" title="Refresh" aria-label="Refresh" onClick={() => void load()} disabled={!connected}>
           <Icon name="refresh" size={14} className={loading ? 'ur-spin' : undefined} />
         </button>
-        <button className="btn small primary" disabled={!connected} onClick={() => void (section === 'users' ? addUser() : addRole())}>
+        <button className="btn small primary" disabled={!connected || readOnly} title={roTitle} onClick={() => void (section === 'users' ? addUser() : addRole())}>
           <Icon name="plus" size={13} /> {section === 'users' ? 'Add user' : 'Add role'}
         </button>
         {loading && <div className="loading-bar" />}
