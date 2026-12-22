@@ -1,6 +1,6 @@
 import type { CollationOptions, Collection, Document, Filter } from 'mongodb'
 import { EJSON, serialize } from 'bson'
-import { decodeDoc } from '../mongo/rawDoc'
+import { decodeDoc, docVersion } from '../mongo/rawDoc'
 import type { Doc, UndoInfo } from '@shared/api'
 import { HISTORY_CAP_CODE } from '@shared/changeHistoryApi'
 import type { ChangeOp, ChangeSource, WriteOptions } from '@shared/changeHistoryApi'
@@ -12,6 +12,8 @@ export interface ChangeEntry {
   docId?: unknown
   before?: Doc | null
   after?: Doc | null
+  /** Of the document after the change (see docHash), where `after` is not kept. */
+  afterHash?: string
 }
 
 /** Records of one operation. Methods never throw: capture failures are logged and kept as the last error. */
@@ -57,6 +59,9 @@ export function readExact(bytes: Uint8Array): Doc {
 /** BSON of an image: the stored bytes when the document was read here. */
 export const imageBytes = (d: Doc): Uint8Array => bytesOf.get(d) ?? serialize(d)
 
+/** Tells whether a document is still the same, without keeping all of it. */
+export const docHash = (d: Doc): string => docVersion(imageBytes(d))
+
 /** The stored bytes when writing the object would not give the same ones, else undefined. */
 export function exactBytes(d: Doc): Uint8Array | undefined {
   const raw = bytesOf.get(d)
@@ -80,7 +85,7 @@ export function trackUndo(rec: ConnRecorder | undefined): { rec?: ConnRecorder; 
   }
 }
 
-/** After images of multi-document updates are read back only up to this many documents. */
+/** After images of multi-document updates are kept only up to this many documents; of more, a hash of each. */
 export const AFTER_IMAGE_LIMIT = 1000
 
 export const docIdText = (id: unknown): string => EJSON.stringify({ v: id } as Doc, { relaxed: false }).slice(5, -1)
@@ -128,16 +133,20 @@ export async function readByIds(coll: Collection<Document>, ids: unknown[]): Pro
   return out
 }
 
-/** Records before images (plus after images read back when few) of an update that already ran. */
+/** Records an update that already ran: before images, and the state after it (a hash of each document when there are many). */
 export async function recordUpdated(coll: Collection<Document>, batch: ChangeBatch | null, before: Doc[] | null, op: 'update' | 'replace' = 'update'): Promise<void> {
   if (!batch || !before?.length) return
-  let after = new Map<string, Doc>()
-  if (before.length <= AFTER_IMAGE_LIMIT) after = await readByIds(coll, before.map((d) => d._id)).catch(() => after)
+  const keep = before.length <= AFTER_IMAGE_LIMIT
   const entries: ChangeEntry[] = []
-  for (const d of before) {
-    const a = after.get(docIdText(d._id)) ?? null
-    if (a && sameDoc(a, d)) continue
-    entries.push({ op, before: d, after: a })
+  for (let i = 0; i < before.length; i += 1000) {
+    const chunk = before.slice(i, i + 1000)
+    // Without the state after it, a record says that it cannot be checked (see conflictOf).
+    const after = await readByIds(coll, chunk.map((d) => d._id)).catch(() => new Map<string, Doc>())
+    for (const d of chunk) {
+      const a = after.get(docIdText(d._id)) ?? null
+      if (a && sameDoc(a, d)) continue
+      entries.push(keep || !a ? { op, before: d, after: a } : { op, before: d, afterHash: docHash(a) })
+    }
   }
   batch.add(entries)
 }

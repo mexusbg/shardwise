@@ -1,10 +1,11 @@
 import { MongoBulkWriteError } from 'mongodb'
 import type { AnyBulkWriteOperation, Collection, Document, Filter } from 'mongodb'
 import type { Doc } from '@shared/api'
-import type { ChangePathDiff, ChangeRecordDetail, ChangeRecordInfo,RestoreAction, RestoreIssue, RestorePlan, RestoreResult, RestoreSelection } from '@shared/changeHistoryApi'
+import type { ChangePathDiff, ChangeRecordDetail, ChangeRecordInfo, RestoreAction, RestoreIssue, RestorePlan, RestoreResult, RestoreSelection } from '@shared/changeHistoryApi'
 import { diffDocs } from '../compare/diff'
-import { docIdText, exactBytes, parseDocId, readByIds, readExact } from './recorder'
+import { docHash, docIdText, exactBytes, imageBytes, parseDocId, readByIds, readExact, sameDoc } from './recorder'
 import { asBuffer, writeRaw } from '../mongo/rawBson'
+import { EXACT, MAX_GUARDED_BYTES, refusesGuard, unchangedFilter } from '../mongo/unchanged'
 import type { ChangeEntry } from './recorder'
 import { ownerOf } from './store'
 import type { ChangeHistory, ChangeRow, Owner } from './store'
@@ -21,14 +22,22 @@ function pathDiffs(a: Doc | null | undefined, b: Doc | null | undefined): Change
   return diffDocs(a, b, 500).diffs.map((d) => ({ path: d.segs.join('.'), kind: d.kind }))
 }
 
-/** Why restoring `newest` (the latest selected record of a document) over `current` would lose a later change. */
-export function conflictOf(newest: ChangeRow, current: Doc | null): string | undefined {
-  if (newest.op === 'delete') return current ? 'The document exists again' : undefined
-  if (!newest.after) return undefined
-  if (!current) return newest.op === 'insert' ? undefined : 'Deleted since this change'
-  if (same(current, newest.after)) return undefined
-  const n = diffDocs(newest.after, current).total
-  return `Changed since this change (${fmt(n)} field${n === 1 ? '' : 's'} differ)`
+type Conflict = Pick<RestoreIssue, 'reason' | 'unchecked'>
+
+/**
+ * Why restoring `newest` (the latest selected record of a document) over `current` would lose a later change. When the
+ * state after the change is not known, that is a conflict too: it must not look like "nothing changed".
+ */
+export function conflictOf(newest: ChangeRow, current: Doc | null): Conflict | undefined {
+  if (newest.op === 'delete') return current ? { reason: 'The document exists again' } : undefined
+  if (!current) return newest.op === 'insert' ? undefined : { reason: 'Deleted since this change' }
+  if (newest.after) {
+    if (same(current, newest.after)) return undefined
+    const n = diffDocs(newest.after, current).total
+    return { reason: `Changed since this change (${fmt(n)} field${n === 1 ? '' : 's'} differ)` }
+  }
+  if (newest.afterHash) return docHash(current) === newest.afterHash ? undefined : { reason: 'Changed since this change' }
+  return { reason: 'Cannot be checked: its state after this change was not recorded', unchecked: true }
 }
 
 interface Planned {
@@ -38,7 +47,7 @@ interface Planned {
   target: Doc | null
   current: Doc | null
   action: RestoreAction
-  conflict?: string
+  conflict?: Conflict
 }
 
 interface NsPlan {
@@ -47,7 +56,12 @@ interface NsPlan {
   items: Planned[]
 }
 
-const issue = (r: ChangeRow, reason: string): RestoreIssue => ({ id: r.id, coll: `${r.db}.${r.coll}`, docId: r.docId, reason })
+const issue = (r: ChangeRow, why: string | Conflict): RestoreIssue => ({ id: r.id, coll: `${r.db}.${r.coll}`, docId: r.docId, ...(typeof why === 'string' ? { reason: why } : why) })
+
+const DUPLICATE_KEY = 11000
+const JUST_NOW: Conflict = { reason: 'Changed while it was being restored' }
+/** A guarded write carries both states of the document; together they must fit into one message. */
+const MAX_WITH_TARGET = 8 * 1024 * 1024
 
 /** Restore planning and execution over a ChangeHistory, for the connection `connId`. */
 export class Restorer {
@@ -87,7 +101,9 @@ export class Restorer {
       detail.current = current
       detail.since = pathDiffs(after, current)
       detail.revert = row.op === 'insert' ? [] : pathDiffs(current, before)
-      detail.conflict = conflictOf(row, current)
+      const conflict = conflictOf(row, current)
+      detail.conflict = conflict?.reason
+      detail.unchecked = conflict?.unchecked
     } catch (e) {
       detail.currentError = (e as Error).message
     }
@@ -168,42 +184,17 @@ export class Restorer {
       })
       if (!items.length) continue
       const coll = this.coll(connId, p.db, p.coll)
+      // With a default collation the comparison could not use the index on _id; those are compared before the write only.
+      const guarded = !(await coll.options().catch(() => ({}) as Document)).collation
       const batch = rec.begin(p.db, p.coll, 'restore', `Restore of ${fmt(items.length)} document${items.length === 1 ? '' : 's'}`)
       if (batch) result.batchIds.push(batch.id)
       for (let i = 0; i < items.length; i += BATCH) {
         const chunk = items.slice(i, i + BATCH)
-        const failed = new Set<number>()
-        // Images a JavaScript object cannot hold go back as the bytes they were.
-        const exact = new Set<number>()
-        for (const [k, it] of chunk.entries()) {
-          const bytes = it.target && exactBytes(it.target)
-          if (!bytes) continue
-          exact.add(k)
-          try {
-            await writeRaw(coll, [asBuffer(bytes)], { mode: 'upsert', bypassDocumentValidation: false })
-          } catch (e) {
-            failed.add(k)
-            result.failed.push(issue(it.newest, (e as Error).message))
-          }
-        }
-        const rest = chunk.flatMap((it, k) => (exact.has(k) ? [] : [{ it, k }]))
-        const ops: AnyBulkWriteOperation<Document>[] = rest.map(({ it }) =>
-          it.target
-            ? { replaceOne: { filter: { _id: it.id } as Filter<Document>, replacement: it.target, upsert: true } }
-            : { deleteOne: { filter: { _id: it.id } as Filter<Document> } }
-        )
-        try {
-          if (ops.length) await coll.bulkWrite(ops, { ordered: false })
-        } catch (e) {
-          if (!(e instanceof MongoBulkWriteError)) throw e
-          for (const w of Array.isArray(e.writeErrors) ? e.writeErrors : [e.writeErrors]) {
-            failed.add(rest[w.index].k)
-            result.failed.push(issue(rest[w.index].it.newest, w.errmsg ?? 'write error'))
-          }
-        }
+        const left = await writeBack(coll, chunk, guarded)
+        for (const [it, why] of left) (why.conflict ? result.conflicts : result.failed).push(issue(it.newest, why.conflict ?? why.error ?? 'write error'))
         const entries: ChangeEntry[] = []
-        chunk.forEach((it, k) => {
-          if (failed.has(k)) return
+        chunk.forEach((it) => {
+          if (left.has(it)) return
           result.restored++
           if (!it.target) entries.push({ op: 'delete', docId: it.id, before: it.current })
           else if (!it.current) entries.push({ op: 'insert', docId: it.id, after: it.target })
@@ -214,4 +205,97 @@ export class Restorer {
     }
     return result
   }
+}
+
+interface Left {
+  conflict?: Conflict
+  error?: string
+}
+
+/**
+ * Puts documents back, each only while it still is what was read (`current`): somebody may have changed it since.
+ * Returns the ones that were not written.
+ */
+async function writeBack(coll: Collection<Document>, items: Planned[], guarded: boolean): Promise<Map<Planned, Left>> {
+  const left = new Map<Planned, Left>()
+  const read = (list: Planned[]): Promise<Map<string, Doc>> => readByIds(coll, list.map((it) => it.id))
+  /** Runs one operation per document; `onError` may take a refusal over. */
+  const run = async (list: Planned[], op: (it: Planned) => AnyBulkWriteOperation<Document>, onError: (it: Planned, code: unknown) => boolean): Promise<number> => {
+    if (!list.length) return 0
+    const count = (r: { matchedCount: number; deletedCount: number; insertedCount: number }): number => r.matchedCount + r.deletedCount + r.insertedCount
+    try {
+      return count(await coll.bulkWrite(list.map(op), { ordered: false }))
+    } catch (e) {
+      if (!(e instanceof MongoBulkWriteError)) throw e
+      const errors = Array.isArray(e.writeErrors) ? e.writeErrors : [e.writeErrors]
+      if (!errors.length) throw e
+      for (const w of errors) if (!onError(list[w.index], w.code)) left.set(list[w.index], { error: w.errmsg ?? 'write error' })
+      return count(e) + errors.length
+    }
+  }
+  const existsAgain = (it: Planned, code: unknown): boolean => code === DUPLICATE_KEY && !it.current && !!left.set(it, { conflict: { reason: 'The document exists again' } })
+
+  const canGuard = (it: Planned): boolean => {
+    if (it.target && exactBytes(it.target)) return false
+    if (!it.current) return true
+    const size = imageBytes(it.current).length
+    return guarded && !exactBytes(it.current) && size <= MAX_GUARDED_BYTES && size + (it.target ? imageBytes(it.target).length : 0) <= MAX_WITH_TARGET
+  }
+  const first = items.filter(canGuard)
+  // Not comparable in the write itself: compared right before it.
+  const second = items.filter((it) => !first.includes(it))
+  const done = await run(
+    first,
+    ({ id, target, current }) =>
+      !target
+        ? { deleteOne: { filter: unchangedFilter(id, current!), collation: EXACT } }
+        : current
+          ? { replaceOne: { filter: unchangedFilter(id, current), replacement: target, collation: EXACT } }
+          : { insertOne: { document: target } },
+    (it, code) => existsAgain(it, code) || (!!it.current && refusesGuard(code) && !!second.push(it))
+  )
+  if (done < first.length) {
+    const now = await read(first)
+    for (const it of first) {
+      if (left.has(it) || second.includes(it)) continue
+      const d = now.get(docIdText(it.id)) ?? null
+      if (it.target ? d && same(d, it.target) : !d) continue
+      // Still what was read: the server compares more strictly than we do.
+      if (d && it.current && sameDoc(d, it.current)) second.push(it)
+      else left.set(it, { conflict: d ? JUST_NOW : { reason: 'Deleted while it was being restored' } })
+    }
+  }
+
+  if (second.length) {
+    const now = await read(second)
+    const plain: Planned[] = []
+    for (const it of second) {
+      const d = now.get(docIdText(it.id)) ?? null
+      if (d && it.current ? !sameDoc(d, it.current) : d !== it.current) {
+        left.set(it, { conflict: d ? JUST_NOW : { reason: 'Deleted while it was being restored' } })
+        continue
+      }
+      const bytes = it.target && exactBytes(it.target)
+      if (!bytes) {
+        plain.push(it)
+        continue
+      }
+      // Images a JavaScript object cannot hold go back as the bytes they were.
+      try {
+        await writeRaw(coll, [asBuffer(bytes)], { mode: it.current ? 'upsert' : 'insert', bypassDocumentValidation: false })
+      } catch (e) {
+        if (!existsAgain(it, (e as { code?: unknown }).code)) left.set(it, { error: (e as Error).message })
+      }
+    }
+    const written = await run(
+      plain,
+      ({ id, target }) => (target ? { replaceOne: { filter: { _id: id } as Filter<Document>, replacement: target } } : { deleteOne: { filter: { _id: id } as Filter<Document> } }),
+      existsAgain
+    )
+    if (written < plain.length) {
+      const after = await read(plain)
+      for (const it of plain) if (it.target && !left.has(it) && !after.has(docIdText(it.id))) left.set(it, { conflict: { reason: 'Deleted while it was being restored' } })
+    }
+  }
+  return left
 }

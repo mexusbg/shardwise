@@ -1,11 +1,14 @@
 import type { UndoInfo } from '@shared/api'
-import { errorText, toast, useStore } from '../../state/store'
+import { connName, errorText, toast, useStore } from '../../state/store'
 import type { QueryTab } from '../../state/store'
 import { refreshPage } from '../../state/queryActions'
 import { changesApi } from '../changes/changesClient'
 import { confirmDialog } from '../Modal'
 
 const plural = (n: number): string => `${n.toLocaleString()} document${n === 1 ? '' : 's'}`
+
+/** Not from dialogs.tsx, which uses this file. */
+const targetName = (p: Place): string => `${connName(p.connId)} · ${p.db}.${p.coll}`
 
 /** Where the write happened. With the id of a tab, its page is read again after an undo. */
 type Place = Pick<QueryTab, 'connId' | 'db' | 'coll'> & { id?: string }
@@ -30,11 +33,15 @@ async function undoWrite(tab: Place, batchId: string): Promise<void> {
     if (!plan.documents) return toast('Nothing to undo: the documents are already as they were.', 'info')
     let force = false
     if (plan.conflicts.length) {
+      const unknown = plan.conflicts.filter((c) => c.unchecked).length
+      const newer = plan.conflicts.length - unknown
       force = await confirmDialog({
-        title: 'Undo over newer changes?',
+        title: newer ? 'Undo over newer changes?' : 'Undo without a check?',
         message: (
           <>
-            {plural(plan.conflicts.length)} of <b>{tab.db}.{tab.coll}</b> {plan.conflicts.length === 1 ? 'was' : 'were'} changed again since. Undo puts the older state back and drops the newer changes.
+            Undo puts {plural(plan.documents)} of <b>{targetName(tab)}</b> back to the older state.
+            {newer > 0 && <div style={{ marginTop: 8 }}>{plural(newer)} {newer === 1 ? 'was' : 'were'} changed again or deleted since. The newer changes are dropped.</div>}
+            {unknown > 0 && <div style={{ marginTop: 8 }}>{plural(unknown)} cannot be checked: the state after this change was not recorded. Newer changes in {unknown === 1 ? 'it' : 'them'} would be dropped.</div>}
           </>
         ),
         confirmLabel: 'Undo anyway',
@@ -44,6 +51,7 @@ async function undoWrite(tab: Place, batchId: string): Promise<void> {
     }
     const r = await changesApi.changesRestore(tab.connId, { batchIds: [batchId] }, force)
     if (tab.id && useStore.getState().tabs.some((t) => t.id === tab.id)) await refreshPage(tab.id)
+    if (r.conflicts.length) toast(`Not undone for ${plural(r.conflicts.length)}, because somebody changed ${r.conflicts.length === 1 ? 'it' : 'them'} just now`, 'error')
     if (r.failed.length) toast(`Undo failed for ${plural(r.failed.length)}: ${r.failed[0].reason}`, 'error')
     if (r.restored) toast(`Undone: ${plural(r.restored)} restored`, 'success')
   } catch (e) {
