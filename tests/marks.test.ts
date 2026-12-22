@@ -60,6 +60,11 @@ describe('service', () => {
       expect(await mgr.get(one.connId).db('shop').collection('x').countDocuments()).toBe(0)
       await expect(mgr.get(one.connId).db('shop').collection('x').insertOne({})).rejects.toThrow(/read-only/)
     }
+    // Tasks and other callers that look for the saved connection never get a single member.
+    expect(mgr.liveConnections()).toEqual([{ connId, configId: 'saved' }])
+    mgr.applySaved({ ...mgr.config(connId), name: 'New name' })
+    const one = await h.connectMember(connId, members[0])
+    expect(mgr.config(one.connId)).toMatchObject({ name: `New name · ${members[0]}`, directConnection: true })
     expect([...seen].sort()).toEqual([...members].sort())
     await expect(h.connectMember(connId, 'elsewhere.example:27017')).rejects.toThrow(/not a member/)
   }, 60_000)

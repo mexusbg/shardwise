@@ -424,10 +424,13 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
                     </div>
                     {failures.map((d, i) => (
                       <div key={i} className={`vl-fail ${d === sel ? 'sel' : ''}`} onClick={() => setSelected(i)} onDoubleClick={() => openDoc(d)} title="Double-click to open in a query tab">
-                        <span className="mono">{cellText(d._id)}</span>
+                        <button className="obj-link mono" aria-pressed={d === sel} aria-label={`Show document ${cellText(d._id)}`} onClick={() => setSelected(i)}>
+                          {cellText(d._id)}
+                        </button>
                         <span className="vl-fail-text">{summary(d)}</span>
                         <button
                           className="btn ghost small"
+                          aria-label={`Open ${cellText(d._id)} in a query tab`}
                           onClick={(e) => {
                             e.stopPropagation()
                             openDoc(d)
@@ -439,7 +442,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
                     ))}
                     {sel && (
                       <div className="vl-doc">
-                        <CodeEditor key={shellText(sel._id)} value={shellText(sel, 2)} readOnly full />
+                        <CodeEditor key={shellText(sel._id)} label="Failing document" value={shellText(sel, 2)} readOnly full />
                       </div>
                     )}
                   </div>

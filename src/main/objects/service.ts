@@ -65,7 +65,7 @@ export class Objects {
         const cfg = mgr.config(connId)
         // Only servers the set itself names: the user's password goes there.
         if (!dataMembers(await hello(mgr.get(connId))).includes(member)) throw new Error(`${member} is not a member of this replica set`)
-        return mgr.connect({ ...memberConfig(cfg, member), name: `${cfg.name} · ${member}` })
+        return mgr.connect({ ...memberConfig(cfg, member), name: `${cfg.name} · ${member}` }, { member })
       },
       cancelRun: (runId) => this.runs.cancel(runId),
       storedFunctions: (connId, db) => code.storedFunctions(mgr.get(connId), db),

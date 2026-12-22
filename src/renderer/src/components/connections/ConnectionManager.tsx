@@ -88,7 +88,7 @@ function Manager({ close }: { close: () => void }): ReactElement {
   }
 
   const edit = async (c: ConnectionConfig): Promise<void> => {
-    const isLive = Object.values(live).some((l) => l.configId === c.id)
+    const isLive = Object.values(live).some((l) => l.configId === c.id && !l.member)
     if (await editConnection(c, isLive ? undefined : (n) => void saveAndConnect(n))) await reloadConnections()
   }
 
@@ -218,7 +218,7 @@ function Manager({ close }: { close: () => void }): ReactElement {
               </div>
             )}
             {g.items.map((c) => {
-              const isLive = Object.values(live).some((l) => l.configId === c.id)
+              const isLive = Object.values(live).some((l) => l.configId === c.id && !l.member)
               return (
                 <div
                   key={c.id}
