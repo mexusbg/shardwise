@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
+import { useFieldLabel } from '../lib/fieldLabel'
 import type { AppSettings } from '@shared/api'
 import { formatPattern, isoInZone, isValidZone, resolveZone, systemZone, timeZoneNames } from '@shared/dateFormat'
 import { getSystemDateFormat, systemPatterns } from '../lib/datetime'
@@ -53,6 +54,20 @@ function PatternPicker({
   )
 }
 
+function Row({ label, children }: { label: string; children: ReactNode }): ReactElement {
+  const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
+  return (
+    <div className="field">
+      <label id={labelId} onClick={onLabelClick}>
+        {label}
+      </label>
+      <div style={{ minWidth: 0 }} ref={box}>
+        {children}
+      </div>
+    </div>
+  )
+}
+
 export function DateSettings({ s, setS }: { s: AppSettings; setS: (s: AppSettings) => void }): ReactElement {
   const sys = getSystemDateFormat()
   const sysPatterns = systemPatterns(sys)
@@ -72,14 +87,12 @@ export function DateSettings({ s, setS }: { s: AppSettings; setS: (s: AppSetting
   return (
     <>
       <div className="section-title">Interface</div>
-      <div className="field">
-        <label>Date format</label>
+      <Row label="Date format">
         <PatternPicker value={s.dateFormat} presets={DATE_PRESETS.map((p) => [p, p])} systemPattern={sysPatterns.date} sample={sampleLocal} onChange={(v) => setS({ ...s, dateFormat: v || 'system' })} />
-      </div>
-      <div className="field">
-        <label>Time format</label>
+      </Row>
+      <Row label="Time format">
         <PatternPicker value={s.timeFormat} presets={TIME_PRESETS} systemPattern={sysPatterns.time} sample={sampleLocal} onChange={(v) => setS({ ...s, timeFormat: v || 'system' })} />
-      </div>
+      </Row>
       <div className="field">
         <label />
         <div className="muted" style={{ fontSize: 12, lineHeight: 1.5 }}>
@@ -90,8 +103,7 @@ export function DateSettings({ s, setS }: { s: AppSettings; setS: (s: AppSetting
       </div>
 
       <div className="section-title">Dates stored in the database</div>
-      <div className="field">
-        <label>Time zone</label>
+      <Row label="Time zone">
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <div className="segmented">
             <button className={zoneMode === 'UTC' ? 'on' : ''} onClick={() => setS({ ...s, dataTimeZone: 'UTC' })}>
@@ -126,15 +138,14 @@ export function DateSettings({ s, setS }: { s: AppSettings; setS: (s: AppSetting
             </>
           )}
         </div>
-      </div>
+      </Row>
       {zoneBad && (
         <div className="field">
           <label />
           <span className="error-text">Unknown time zone; UTC is used until it is fixed.</span>
         </div>
       )}
-      <div className="field">
-        <label>Show as</label>
+      <Row label="Show as">
         <div className="segmented">
           <button className={s.dataDateStyle === 'iso' ? 'on' : ''} onClick={() => setS({ ...s, dataDateStyle: 'iso' })}>
             ISO 8601
@@ -143,11 +154,10 @@ export function DateSettings({ s, setS }: { s: AppSettings; setS: (s: AppSetting
             Interface format
           </button>
         </div>
-      </div>
-      <div className="field">
-        <label>Preview</label>
+      </Row>
+      <Row label="Preview">
         <span className="mono">{dataSample}</span>
-      </div>
+      </Row>
       <div className="field">
         <label />
         <div className="muted" style={{ fontSize: 12, lineHeight: 1.5 }}>

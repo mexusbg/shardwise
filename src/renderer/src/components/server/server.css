@@ -61,7 +61,7 @@
   background: var(--bg-2);
 }
 .sv-head-icon {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .sv-title {
   display: flex;
@@ -459,7 +459,7 @@
   padding: 0 6px;
   border-radius: 8px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .sv-state {
   display: inline-flex;
@@ -484,7 +484,7 @@
   background: color-mix(in srgb, var(--ok) 14%, transparent);
 }
 .sv-state.info {
-  color: var(--accent);
+  color: var(--accent-2);
   background: var(--accent-soft);
 }
 .sv-state.warn {
@@ -549,7 +549,7 @@
   background: var(--bg-2);
 }
 .vl-head-icon {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .vl-title {
   font-weight: 600;

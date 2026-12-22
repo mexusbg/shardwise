@@ -1,8 +1,9 @@
+// First, so that the style sheet of a view wins over the general rules it refines.
+import './styles.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import './styles.css'
 
 // One-time move of UI preferences, drafts and shell history saved under the old app name.
 try {

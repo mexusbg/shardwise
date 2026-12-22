@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
+import { useFieldLabel } from '../../lib/fieldLabel'
 import { DEFAULT_PROXY_PORTS, PROXY_TYPE_LABELS } from '@shared/proxy'
 import type { ProxyType } from '@shared/proxy'
 
@@ -11,10 +12,13 @@ export interface ProxyServerValue {
 
 /** One labelled row; `pref` lets the Settings search scroll to it. */
 export function ProxyField({ label, pref, hint, top, children }: { label: ReactNode; pref?: string; hint?: ReactNode; top?: boolean; children: ReactNode }): ReactElement {
+  const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
   return (
     <div className={`field ${top ? 'top' : ''}`} data-pref={pref}>
-      <label>{label}</label>
-      <div style={{ minWidth: 0 }}>
+      <label id={labelId} onClick={onLabelClick}>
+        {label}
+      </label>
+      <div style={{ minWidth: 0 }} ref={box}>
         <div className="row">{children}</div>
         {hint && <div className="pref-hint">{hint}</div>}
       </div>

@@ -16,6 +16,7 @@ import {
 } from '@shared/shellOptions'
 import { clampInt } from '@shared/settings'
 import { api } from '../../lib/api'
+import { useFieldLabel } from '../../lib/fieldLabel'
 import { errorText, toast } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
 import { confirmDialog } from '../Modal'
@@ -24,10 +25,13 @@ import { clearShellHistory, shellHistoryCount } from './shellHistory'
 type SetS = (s: AppSettings) => void
 
 function Field({ id, label, hint, top, children }: { id: string; label: ReactNode; hint?: ReactNode; top?: boolean; children: ReactNode }): ReactElement {
+  const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
   return (
     <div className={`field ${top ? 'top' : ''}`} data-pref={id}>
-      <label>{label}</label>
-      <div style={{ minWidth: 0 }}>
+      <label id={labelId} onClick={onLabelClick}>
+        {label}
+      </label>
+      <div style={{ minWidth: 0 }} ref={box}>
         {children}
         {hint && <div className="pref-hint">{hint}</div>}
       </div>

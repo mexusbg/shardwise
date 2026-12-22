@@ -52,7 +52,7 @@
 }
 .sql-kind.aggregate {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 
 .sql-split {

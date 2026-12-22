@@ -12,6 +12,8 @@ import { api } from '../../lib/api'
 import { useCommandHandlers, useShortcut, withShortcuts } from '../../lib/commands'
 import { formatQuery } from '../../lib/queryText'
 import { runQuery } from '../../state/queryActions'
+import { splitterProps } from '../../lib/splitter'
+import { useKeepInit } from '../../state/keepInit'
 import { connName, dbKey, emptyVqb, errorText, openAggregationTab, openCollectionTab, patchTab, patchToolTab, toast, useStore } from '../../state/store'
 import type { QueryTab, ToolTab, ViewMode } from '../../state/store'
 import { CodeView } from '../codegen/CodeView'
@@ -168,6 +170,7 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
   const [fetched, setFetched] = useState<Record<string, CollectionInfo[]>>({})
   const [sql, setSql] = useState(() => initialSql(tab))
   const [cursor, setCursor] = useState<{ pos: number; sel: { from: number; to: number } | null }>({ pos: sql.length, sel: null })
+  useKeepInit(tab.id, { sql })
   const [result, setResult] = useState<RunResult | null>(null)
   const [error, setError] = useState<RunError | null>(null)
   const [running, setRunning] = useState(false)
@@ -386,7 +389,12 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
             </button>
           </div>
         )}
-        <div className="sql-resizer" onMouseDown={startDrag} title="Drag to resize" />
+        <div
+          className="sql-resizer"
+          onMouseDown={startDrag}
+          title="Drag to resize"
+          {...splitterProps({ label: 'Height of the SQL editor', value: split, min: 0.12, max: 0.8, step: 0.03, between: 'rows', onChange: (v) => (setSplit(v), lsSet(LS_SPLIT, String(v))) })}
+        />
 
         <div className="sql-bottom">
           <div className="sql-results">

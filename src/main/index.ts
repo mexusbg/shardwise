@@ -1,8 +1,9 @@
 import { existsSync } from 'fs'
 import { join } from 'path'
-import { app, BrowserWindow, ipcMain, Menu, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
 import type { ApiEvents, ApiMethod, ApiResponse, JobProgress } from '@shared/api'
+import { ISSUES_URL, README_URL } from '@shared/links'
 import { createApi } from './api'
 import { ConnectionManager } from './mongo/manager'
 import { Store } from './store'
@@ -149,6 +150,26 @@ function appIcon(): string | undefined {
   return existsSync(file) ? file : undefined
 }
 
+/** Web pages open in the browser, never in the app; anything but http(s) is refused. */
+function openExternal(url: string): void {
+  if (/^https?:/.test(url)) void shell.openExternal(url)
+}
+
+/** The renderer has scripts with unsaved edits and holds the window open: ask. Cancel is what Enter and Escape do. */
+function closeAnyway(win: BrowserWindow): boolean {
+  const answer = dialog.showMessageBoxSync(win, {
+    type: 'warning',
+    title: 'Unsaved scripts',
+    message: 'Close with unsaved scripts?',
+    detail: 'At least one playground script has changes that are not saved to a file.',
+    buttons: ['Keep open', 'Close without saving'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  })
+  return answer === 1
+}
+
 function createWindow(): void {
   const state = loadWindowState(app.getPath('userData'))
   mainWindow = new BrowserWindow({
@@ -173,8 +194,12 @@ function createWindow(): void {
   mainWindow.on('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => (mainWindow = null))
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) void shell.openExternal(url)
+    openExternal(url)
     return { action: 'deny' }
+  })
+  mainWindow.webContents.on('will-prevent-unload', (e) => {
+    // preventDefault() here means: close although the page objects.
+    if (mainWindow && closeAnyway(mainWindow)) e.preventDefault()
   })
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
@@ -202,7 +227,17 @@ function buildMenu(): void {
         { role: 'togglefullscreen' }
       ]
     },
-    { role: 'windowMenu' }
+    { role: 'windowMenu' },
+    {
+      role: 'help',
+      label: 'Help',
+      submenu: [
+        { label: 'Keyboard Shortcuts', click: () => send('menu:command', { id: 'app.shortcuts' }) },
+        { type: 'separator' },
+        { label: 'Read Me', click: () => openExternal(README_URL) },
+        { label: 'Report a Problem', click: () => openExternal(ISSUES_URL) }
+      ]
+    }
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
@@ -231,7 +266,8 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
-app.on('before-quit', () => {
+// Not in 'before-quit': closing can still be called off there (unsaved scripts), and the app then goes on working.
+app.on('will-quit', () => {
   void manager.closeAll()
   transfers.cleanupSync()
   playground.cancelAll()
@@ -248,4 +284,3 @@ app.on('before-quit', () => {
   flushHistory()
   changes.close()
 })
-app.on('will-quit', () => transfers.cleanupSync())

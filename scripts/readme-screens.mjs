@@ -177,9 +177,22 @@ const setEditor = async (locator, text) => {
   await win.keyboard.press('Control+A')
   await win.keyboard.insertText(text)
 }
+/**
+ * An entry of the open context menu, also one inside a submenu: those open when the mouse is over them.
+ */
+const menuItem = async (text) => {
+  await win.waitForSelector('.ctx .ctx-item')
+  const item = win.locator('.ctx-item', { hasText: text }).first()
+  const parents = win.locator('.ctx-item[aria-haspopup]:not(.disabled)')
+  for (let i = 0; !(await item.count()) && i < (await parents.count()); i++) {
+    await parents.nth(i).hover()
+    await win.waitForTimeout(350)
+  }
+  return item
+}
 const menu = async (row, item) => {
   await win.locator('.tree-row', { hasText: row }).first().click({ button: 'right' })
-  await win.locator('.ctx-item', { hasText: item }).first().click()
+  await (await menuItem(item)).click()
   await win.waitForTimeout(1500)
 }
 const dismissJobs = async () => {
@@ -190,12 +203,19 @@ const closeTabs = async () => {
   while (await win.locator('.tab .close').count()) {
     await win.locator('.tab .close').first().click()
     await win.waitForTimeout(100)
+    const discard = win.locator('.modal[data-modal="unsaved-scripts"] .btn.danger')
+    if (await discard.count()) await discard.click()
   }
 }
 const openColl = async (coll) => {
   await win.locator('.tree-row', { hasText: new RegExp(`^${coll}`) }).first().dblclick()
   await win.waitForSelector('.qtab:visible .grid tbody tr td, .qtab:visible .lv-card')
 }
+
+// Closing with unsaved playground scripts asks in a system dialog, which would block this script.
+await app.evaluate(({ dialog }) => {
+  dialog.showMessageBoxSync = () => 1
+})
 
 try {
   await win.waitForSelector('.app')
@@ -280,7 +300,7 @@ try {
 
   await step('schema', async () => {
     await closeTabs()
-    await menu('customers', 'Schema Analysis')
+    await menu('customers', 'Schema')
     await win.waitForSelector('.sx-row')
     await win.locator('.sx-row', { hasText: /^\s*orders/ }).first().click()
     await win.waitForTimeout(500)
@@ -342,13 +362,13 @@ try {
 
   await step('indexes', async () => {
     await closeTabs()
-    await menu('orders', 'Manage Indexes')
+    await menu('orders', 'Indexes')
     await win.waitForTimeout(800)
   })
 
   await step('compare', async () => {
     await closeTabs()
-    await menu('customers', 'Diff & Sync')
+    await menu('customers', 'Compare & Sync')
     const selects = win.locator('.cmp-target-pick select')
     await selects.nth(1).selectOption('staging')
     await win.waitForTimeout(600)

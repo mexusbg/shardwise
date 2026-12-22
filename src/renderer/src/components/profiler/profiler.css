@@ -329,7 +329,7 @@
   white-space: nowrap;
 }
 .xp-card.ixscan .xp-stage {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .xp-card.collscan .xp-stage {
   color: var(--danger);

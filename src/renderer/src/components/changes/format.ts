@@ -1,3 +1,4 @@
+import { TOOL_NAMES } from '@shared/toolNames'
 import type { ChangeOp, ChangeSource } from '@shared/changeHistoryApi'
 import { fmtDate, fmtDateTime } from '../../lib/datetime'
 
@@ -31,9 +32,9 @@ export const SOURCE_LABEL: Record<ChangeSource, string> = {
   edit: 'Edit',
   bulk: 'Bulk edit',
   delete: 'Delete',
-  sync: 'Diff & Sync',
-  reschema: 'Restructure Fields',
-  mask: 'Masking',
+  sync: TOOL_NAMES.compare,
+  reschema: TOOL_NAMES.reschema,
+  mask: TOOL_NAMES.masking,
   mcp: 'MCP client',
   import: 'Import',
   restore: 'Restore'

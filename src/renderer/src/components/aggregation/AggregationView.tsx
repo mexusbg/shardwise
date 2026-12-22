@@ -26,6 +26,9 @@ import {
 import type { FindTexts, Stage } from '@shared/pipeline'
 import type { AggregateOptions, AggregateResult, Doc } from '@shared/api'
 import { pipelineKey, stagesFromDocs, viewPipelineError } from '@shared/viewEdit'
+import { splitterProps } from '../../lib/splitter'
+import { useKeepInit } from '../../state/keepInit'
+import { TOOL_NAMES } from '@shared/toolNames'
 import { connName, dbKey, errorText, patchToolTab, refreshCollections, toast, useStore } from '../../state/store'
 import type { ToolTab, ViewMode } from '../../state/store'
 import { serverApi } from '../server/serverClient'
@@ -96,10 +99,20 @@ function viewNameOf(init: unknown): string | undefined {
   return typeof v === 'string' && v ? v : undefined
 }
 
+/** Stages as they were when the tab was saved or closed (`init.stages`, see useKeepInit). */
+function keptStages(init: unknown): Stage[] | null {
+  const v = (init as { stages?: unknown } | null | undefined)?.stages
+  if (!Array.isArray(v)) return null
+  const out = (v as Partial<Stage>[]).filter((s) => typeof s?.op === 'string' && typeof s.body === 'string').map((s) => newStage(s.op, s.body, s.enabled !== false))
+  return out.length ? out : null
+}
+
 function initialStages(init: unknown): { stages: Stage[]; error?: string } {
   const i = (init ?? {}) as { pipeline?: unknown; query?: FindTexts }
   // The view's stages arrive once its definition is loaded.
   if (viewNameOf(init)) return { stages: [] }
+  const kept = keptStages(init)
+  if (kept) return { stages: kept }
   if (typeof i.pipeline === 'string') {
     try {
       const s = stagesFromText(i.pipeline)
@@ -172,6 +185,8 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
   const [viewDef, setViewDef] = useState<{ viewOn: string; key: string | null } | null>(null)
   const [viewError, setViewError] = useState<string | null>(null)
   const [viewGen, setViewGen] = useState(0)
+  /** Edits of the view from before the tab was closed; used once, over the definition loaded first. */
+  const viewEdits = useRef(viewName ? keptStages(tab.init) : null)
   // A view's previews and runs go to its source collection with the edited pipeline.
   const coll = viewName ? (viewDef?.viewOn ?? '') : (tab.coll ?? '')
   const ready = !viewName || !!viewDef
@@ -217,6 +232,8 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
     if (viewName) patchToolTab(tab.id, { title: `${viewName} · Edit View`, icon: 'view' })
   }, [viewName, tab.id])
 
+  useKeepInit(tab.id, ready ? { stages: stages.map(({ op, body, enabled }) => ({ op, body, enabled })), collation: opts.collation } : null)
+
   const connected = !!live
   useEffect(() => {
     if (!viewName || !connected) return
@@ -231,13 +248,16 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
           setViewError(errorText(e))
           return
         }
+        const saved = pipelineKey(st)
+        st = viewEdits.current ?? st
+        viewEdits.current = null
         cache.current.clear()
         setCounts({})
         setStages(st)
         setSelectedId(st[0]?.id ?? '')
         setTextSrc(pipelineText(st, true))
         setTextError(null)
-        setViewDef({ viewOn: def.viewOn, key: pipelineKey(st) })
+        setViewDef({ viewOn: def.viewOn, key: saved })
         setViewError(null)
       },
       (e) => !off && setViewError(errorText(e))
@@ -686,7 +706,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
         <span>{viewName ?? coll}</span>
         <Icon name="chevronRight" size={11} />
         <Icon name="aggregate" size={13} />
-        <b>{viewName ? 'Edit View' : 'Aggregation'}</b>
+        <b>{viewName ? 'Edit View' : TOOL_NAMES.aggregation}</b>
       </div>
 
       {viewName && (
@@ -904,7 +924,12 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
             </div>
           </div>
         </div>
-        <div className="agg-resizer" onMouseDown={startDrag} title="Drag to resize" />
+        <div
+          className="agg-resizer"
+          onMouseDown={startDrag}
+          title="Drag to resize"
+          {...splitterProps({ label: 'Height of the stages', value: split, min: 0.25, max: 0.88, step: 0.03, between: 'rows', onChange: (v) => (setSplit(v), lsSet('agg.split', String(v))) })}
+        />
         <div className="agg-results">
           <div className="result-toolbar agg-results-bar">
             <div className="agg-tabs">

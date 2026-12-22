@@ -1,4 +1,5 @@
 import type { CommandDef } from './keymap'
+import { TOOL_NAMES } from './toolNames'
 
 /**
  * Every command that has (or can be given) a keyboard shortcut. The order is the order of the
@@ -19,6 +20,27 @@ const DEFS = [
   { id: 'app.toggleSidebar', label: 'Fold or unfold the connections sidebar', category: 'Application', scope: 'global', keys: ['Mod-Shift-b'], keywords: 'collapse hide show panel tree' },
   { id: 'app.toggleAssistant', label: 'Show or hide the AI assistant', category: 'Application', scope: 'global', keys: [], keywords: 'claude ai chat' },
 
+  { id: 'app.shortcuts', label: 'Show the keyboard shortcuts', category: 'Application', scope: 'global', keys: ['F1'], keywords: 'help keys' },
+  { id: 'app.focusTree', label: 'Go to the connection tree', category: 'Application', scope: 'global', keys: ['Shift-F6'], keywords: 'sidebar focus keyboard' },
+  { id: 'app.filterTree', label: 'Filter the connection tree', category: 'Application', scope: 'global', keys: [], keywords: 'sidebar search collections' },
+
+  // --- Tools ---
+  { id: 'tool.menu', label: 'Tools for the current collection…', category: 'Tools', scope: 'global', keys: ['Mod-Shift-m'], keywords: 'menu' },
+  { id: 'tool.aggregation', label: TOOL_NAMES.aggregation, category: 'Tools', scope: 'global', keys: [], keywords: 'aggregate aggregation' },
+  { id: 'tool.indexes', label: TOOL_NAMES.indexes, category: 'Tools', scope: 'global', keys: [] },
+  { id: 'tool.schema', label: TOOL_NAMES.schema, category: 'Tools', scope: 'global', keys: [], keywords: 'analysis fields types' },
+  { id: 'tool.validation', label: TOOL_NAMES.validation, category: 'Tools', scope: 'global', keys: [], keywords: 'rules json schema' },
+  { id: 'tool.compare', label: TOOL_NAMES.compare, category: 'Tools', scope: 'global', keys: [], keywords: 'diff difference' },
+  { id: 'tool.masking', label: TOOL_NAMES.masking, category: 'Tools', scope: 'global', keys: [], keywords: 'anonymize' },
+  { id: 'tool.reschema', label: TOOL_NAMES.reschema, category: 'Tools', scope: 'global', keys: [], keywords: 'rename move fields reschema' },
+  { id: 'tool.history', label: TOOL_NAMES.history, category: 'Tools', scope: 'global', keys: [], keywords: 'undo restore' },
+  { id: 'tool.gridfs', label: TOOL_NAMES.gridfs, category: 'Tools', scope: 'global', keys: [] },
+  { id: 'tool.queries', label: TOOL_NAMES.queries, category: 'Tools', scope: 'global', keys: [], keywords: 'saved history' },
+  { id: 'tool.profiler', label: TOOL_NAMES.profiler, category: 'Tools', scope: 'global', keys: [], keywords: 'slow current operations' },
+  { id: 'tool.users', label: TOOL_NAMES.users, category: 'Tools', scope: 'global', keys: [] },
+  { id: 'tool.server', label: TOOL_NAMES.server, category: 'Tools', scope: 'global', keys: [], keywords: 'monitor' },
+  { id: 'tool.tasks', label: TOOL_NAMES.tasks, category: 'Tools', scope: 'global', keys: [], keywords: 'schedule' },
+
   // --- Tabs ---
   { id: 'tab.close', label: 'Close tab', category: 'Tabs', scope: 'global', keys: ['Mod-w'] },
   { id: 'tab.next', label: 'Next tab', category: 'Tabs', scope: 'global', keys: ['Ctrl-Tab', 'Ctrl-PageDown'], keywords: 'switch' },
@@ -26,6 +48,11 @@ const DEFS = [
   { id: 'tab.duplicate', label: 'Duplicate tab', category: 'Tabs', scope: 'global', keys: ['Mod-Shift-d'], keywords: 'clone copy' },
   { id: 'tab.closeOthers', label: 'Close other tabs', category: 'Tabs', scope: 'global', keys: [] },
   { id: 'tab.closeAll', label: 'Close all tabs', category: 'Tabs', scope: 'global', keys: [] },
+  { id: 'tab.reopenClosed', label: 'Reopen closed tab', category: 'Tabs', scope: 'global', keys: ['Mod-Shift-t'], keywords: 'undo close restore' },
+  { id: 'tab.rename', label: 'Rename tab…', category: 'Tabs', scope: 'global', keys: [], keywords: 'name label' },
+  { id: 'tab.split', label: 'Split right, or move the tab to the other side', category: 'Tabs', scope: 'global', keys: ['Mod-\\'], keywords: 'two groups side by side' },
+  { id: 'tab.otherSide', label: 'Go to the other tab group', category: 'Tabs', scope: 'global', keys: ['F6'], keywords: 'split focus' },
+  { id: 'tab.join', label: 'Join the tab groups', category: 'Tabs', scope: 'global', keys: [], keywords: 'split unsplit' },
 
   // --- Collection tab ---
   { id: 'query.run', label: 'Run query', category: 'Collection tab', scope: 'query', keys: ['Mod-Enter', 'Mod-r', 'F5'], keywords: 'execute find' },

@@ -22,7 +22,7 @@
   color: var(--text-2);
 }
 .sx-toolbar > svg {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .sx-title {
   font-weight: 600;
@@ -368,7 +368,7 @@
 }
 .sx-bar-row:hover .sx-bar-go {
   opacity: 1;
-  color: var(--accent);
+  color: var(--accent-2);
 }
 
 .sx-stat-cards {

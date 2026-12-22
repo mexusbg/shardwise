@@ -48,7 +48,7 @@ function UploadBody(props: { paths: string[]; bucket: string; db: string; done: 
             Cancel
           </button>
           <button className="btn primary" disabled={!ok} onClick={submit}>
-            <Icon name="import" size={13} /> Upload
+            <Icon name="export" size={13} /> Upload
           </button>
         </>
       }

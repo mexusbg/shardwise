@@ -7,6 +7,7 @@ import type { Doc } from '@shared/api'
 import type { ValidationAction, ValidationLevel, ValidationState, ValidationTestResult } from '@shared/serverApi'
 import { api } from '../../lib/api'
 import { shortcutLabel } from '../../lib/commands'
+import { TOOL_NAMES } from '@shared/toolNames'
 import { connName, errorText, openCollectionTab, patchTab, toast, useStore } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { runQuery } from '../../state/queryActions'
@@ -253,7 +254,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
     <div className="vl">
       <div className="vl-head">
         <Icon name="shield" size={16} className="vl-head-icon" />
-        <span className="vl-title">Validation rules</span>
+        <span className="vl-title">{TOOL_NAMES.validation}</span>
         <span className="vl-saved">
           <span className="faint ellipsis">
             {connName(connId)} · {db}.<b>{coll}</b>

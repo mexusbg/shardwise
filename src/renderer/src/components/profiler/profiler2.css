@@ -19,7 +19,7 @@
   background: var(--bg-2);
 }
 .pf-head-icon {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .pf-title {
   font-weight: 600;
@@ -153,7 +153,7 @@
   height: 26px;
   border-radius: 13px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   font-size: 12px;
 }
@@ -473,7 +473,7 @@
   text-align: center;
 }
 .pf-empty > svg {
-  color: var(--accent);
+  color: var(--accent-2);
   opacity: 0.85;
 }
 .pf-empty h3 {
