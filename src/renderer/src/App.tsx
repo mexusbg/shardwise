@@ -284,6 +284,7 @@ function StatusBar(): ReactElement {
   const open = Object.keys(live).length
   return (
     <div className="statusbar">
+      <JobsPanel />
       <span>{open === 0 ? 'Not connected' : open === 1 ? '1 connection' : `${open} connections`}</span>
       {/* With two groups on screen it has to be said which tab the rest is about. */}
       {split && tab && <span className="ellipsis">{tabLabel(tab)}</span>}
@@ -453,7 +454,6 @@ export function App(): ReactElement {
       </div>
       <StatusBar />
       <Toasts />
-      <JobsPanel />
       <ConnectProgressHost />
       <ModalHost />
       <McpApprovalHost />

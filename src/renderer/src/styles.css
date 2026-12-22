@@ -2062,10 +2062,11 @@ textarea.conn-comment {
   max-height: calc(100vh - 80px);
   overflow-y: auto;
 }
-/* A dialog has its buttons at the bottom right: messages must not lie over them. */
+/* A dialog has buttons at the bottom and its close button at the top right: messages lie over the title at most. */
 body:has(.modal) .toasts {
-  bottom: auto;
-  top: 12px;
+  inset: 12px auto auto 50%;
+  transform: translateX(-50%);
+  max-width: min(440px, calc(100vw - 240px));
 }
 .toast {
   display: flex;
@@ -2120,7 +2121,8 @@ body:has(.modal) .toasts {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  z-index: 250;
+  /* Below dialogs and menus. */
+  z-index: 90;
 }
 .job {
   background: var(--bg);

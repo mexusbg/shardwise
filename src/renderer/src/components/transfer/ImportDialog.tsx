@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { TEXT_ENCODING_LABELS } from '@shared/api'
 import type { CsvColumnType, FilePreview, ImportMode, ImportTargetInfo, PreviewOptions, TextEncoding, TransferFormat } from '@shared/api'
 import { cellText, shellText } from '@shared/bsonValue'
+import { idColumns } from '@shared/columnTypes'
 import { lookupPath } from '@shared/orderedDoc'
 import { collectionFor, columnOptions, detectFormat, IMPORT_DEFAULTS, importRequest, isDump, isTabular, readOptions } from '@shared/transferForm'
 import type { Existing, ImportForm } from '@shared/transferForm'
@@ -282,6 +283,8 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
   const [together, setTogether] = useState(false)
   const [preview, setPreview] = useState<FilePreview | null>(null)
   const [typed, setTyped] = useState<FilePreview | null>(null)
+  /** Columns that look like ids, with the type set for them. */
+  const [guessed, setGuessed] = useState<Record<string, CsvColumnType>>({})
   const [previewErr, setPreviewErr] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [nsSel, setNsSel] = useState<string[] | null>(null)
@@ -354,6 +357,10 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
           (p) => {
             if (id !== seq.current) return
             setPreview(p)
+            // Ids would arrive as texts otherwise. What the user chose stays.
+            const ids = tabular ? idColumns(p.columns, p.sample) : {}
+            setGuessed(ids)
+            setForm((x) => (Object.keys(x.types).length ? x : { ...x, types: ids }))
             const found = [...new Set((p.namespaces ?? []).map((n) => n.slice(0, n.indexOf('.'))))]
             if (found.length) {
               setOwnNames(found.length > 1 && !o.db)
@@ -373,6 +380,7 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
 
   const fileColumns = preview?.columns ?? []
   const canName = tabular && (!several || !f.header)
+  const guessedNow = Object.keys(guessed).filter((c) => f.types[c] === guessed[c])
   const chosenColumns = columnOptions(canName ? f : { ...f, names: {} }, fileColumns)
   const columnKey = JSON.stringify([chosenColumns, fileColumns])
   useEffect(() => {
@@ -622,6 +630,14 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
           ) : tabular ? (
             <>
               <SampleTable columns={fileColumns} preview={shown} f={f} set={set} names={canName} />
+              {guessedNow.length > 0 && (
+                <div className="trd-hint tr-gap" role="status">
+                  Read as ids because of their form: <span className="mono">{guessedNow.join(', ')}</span>.{' '}
+                  <button type="button" className="link" onClick={() => set({ types: { ...f.types, ...Object.fromEntries(guessedNow.map((c) => [c, 'string' as const])) } })}>
+                    Keep as text
+                  </button>
+                </div>
+              )}
               <div className="trd-hint tr-gap">
                 {count(fileColumns.length, 'column')}, first {Math.min(PREVIEW_ROWS, shown.sample.length)} rows as they will be stored.
                 {several && ' The types are used for every file, by column name.'}
