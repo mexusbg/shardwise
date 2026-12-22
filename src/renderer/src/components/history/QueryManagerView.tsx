@@ -19,6 +19,7 @@ import {
   matches,
   openFindInNewTab,
   openInAggregation,
+  payloadWithoutValues,
   previewOf,
   relativeTime,
   saveAsNew,
@@ -28,6 +29,7 @@ import {
 import type { AnyEntry } from './historyActions'
 import { SharedView } from './SharedView'
 import { shareItem } from './sharing'
+import { SensitiveBar, useSensitive } from '../sensitive/Sensitive'
 import './history.css'
 
 type Section = 'history' | 'saved' | 'shared'
@@ -89,6 +91,10 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
     }
     return [...m.entries()].sort(([a], [b]) => (a === NO_FOLDER ? -1 : b === NO_FOLDER ? 1 : a.localeCompare(b)))
   }, [savedRows])
+  // Entries keep the id of their saved connection; one tab lists several of them.
+  const configIds = useMemo(() => [...new Set(rows.flatMap((e) => e.configId ?? []))], [rows])
+  const { hidden } = useSensitive(configIds, tab.id)
+  const shownPayload = (e: AnyEntry): QueryPayload => (hidden && connections.find((c) => c.id === e.configId)?.sensitive ? payloadWithoutValues(e.payload) : e.payload)
   const visible: AnyEntry[] = section === 'history' ? historyRows : groups.flatMap(([k, list]) => (collapsed.has(k) ? [] : list))
 
   const currentEntry = rows.find((r) => r.id === current) ?? null
@@ -289,7 +295,7 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
         <KindBadge kind={e.payload.kind} />
       </td>
       <td className="qm-preview">
-        <div className="ellipsis">{previewOf(e.payload)}</div>
+        <div className="ellipsis">{previewOf(shownPayload(e))}</div>
       </td>
       {isSaved(e) ? (
         <td className="qm-num faint" title={fullTime(e.updatedAt)}>
@@ -401,6 +407,7 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
         )}
       </div>
 
+      <SensitiveBar connId={configIds} scope={tab.id} />
       <div className="qm-body">
         <div className="qm-listwrap">
           <div className={`qm-selbar ${selected.size ? 'on' : ''}`}>
@@ -484,6 +491,7 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
         </div>
         <Detail
           entry={currentEntry}
+          payload={currentEntry && shownPayload(currentEntry)}
           connLabel={currentEntry ? nameOf(currentEntry) : ''}
           onOpen={open}
           onAggregate={(e) => void openInAggregation(e, tab.connId)}
@@ -524,6 +532,8 @@ function FolderGroup(p: { name: string | null; count: number; collapsed: boolean
 
 function Detail(p: {
   entry: AnyEntry | null
+  /** What is shown of it: without values while those are hidden. */
+  payload: QueryPayload | null
   connLabel: string
   onOpen: (e: AnyEntry) => void
   onAggregate: (e: AnyEntry) => void
@@ -545,7 +555,7 @@ function Detail(p: {
       </div>
     )
   }
-  const code = shellText(e.db, e.coll, e.payload)
+  const code = shellText(e.db, e.coll, p.payload ?? e.payload)
   const find = e.payload.kind === 'find'
   return (
     <div className="qm-detail">
@@ -608,7 +618,7 @@ function Detail(p: {
             <Icon name="aggregate" size={12} /> Aggregate
           </button>
         )}
-        <button className="btn small" onClick={() => void copyText(code)} title="Copy as mongosh code">
+        <button className="btn small" onClick={() => void copyText(shellText(e.db, e.coll, e.payload))} title="Copy as mongosh code">
           <Icon name="copy" size={12} /> Copy
         </button>
         <span className="spacer" />

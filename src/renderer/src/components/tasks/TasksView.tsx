@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import type { ExportMark, JobProgress } from '@shared/api'
+import { HIDDEN_VALUE, withoutQuotedValues } from '@shared/sensitive'
 import { deletesText } from '@shared/taskRules'
 import { scheduleText } from '@shared/taskSchedule'
 import { TASK_KIND_LABELS } from '@shared/tasksApi'
@@ -15,6 +16,7 @@ import { describe } from './describeTask'
 import { exportTasks, importTasks } from './TaskImportDialog'
 import { formatWhen, openEditTaskDialog, TASK_KIND_ICONS } from './SaveTaskDialog'
 import { onTasksChanged, tasksApi } from './tasksClient'
+import { SensitiveBar, useSensitive } from '../sensitive/Sensitive'
 import './tasks.css'
 import { fmtDateTime } from '../../lib/datetime'
 
@@ -88,7 +90,7 @@ function Progress({ job, step }: { job?: JobProgress; step: string }): ReactElem
 }
 
 /** Where an incremental export goes on, with a way to start again. */
-function ExportPosition({ taskId, runs, busy }: { taskId: string; runs: number; busy: boolean }): ReactElement {
+function ExportPosition({ taskId, hidden, runs, busy }: { taskId: string; hidden: boolean; runs: number; busy: boolean }): ReactElement {
   const [marks, setMarks] = useState<ExportMark[] | null>(null)
   useEffect(() => {
     let live = true
@@ -114,7 +116,7 @@ function ExportPosition({ taskId, runs, busy }: { taskId: string; runs: number; 
     <>
       <dt>Exported up to</dt>
       <dd className="selectable">
-        {!marks?.length ? 'Nothing yet: the next run exports everything' : marks.map((m) => <div key={m.ns}>{`${m.ns}: ${m.field} ${m.value} (${fmtDateTime(m.at, false)})`}</div>)}
+        {!marks?.length ? 'Nothing yet: the next run exports everything' : marks.map((m) => <div key={m.ns}>{`${m.ns}: ${m.field} ${hidden ? HIDDEN_VALUE : m.value} (${fmtDateTime(m.at, false)})`}</div>)}
         {!!marks?.length && (
           <button className="btn ghost small" disabled={busy} onClick={() => void reset()}>
             Start again…
@@ -215,6 +217,8 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
   const queued = (tasks ?? []).filter((t) => t.queued).length
 
   const selected = shown.find((t) => t.id === selectedId) ?? null
+  const { hidden } = useSensitive(selected?.configIds ?? [], tab.id)
+  const shownText = (text: string): string => (hidden ? withoutQuotedValues(text) : text)
 
   const act = async (fn: () => Promise<unknown>, ok?: string): Promise<void> => {
     try {
@@ -568,10 +572,11 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
               </div>
             )}
 
+            <SensitiveBar connId={selected.configIds} scope={tab.id} />
             <dl className="tk-facts">
               <dt>Job</dt>
               <dd className="selectable">{describe(selected)}</dd>
-              {selected.kind === 'export' && selected.request.incremental && <ExportPosition key={selected.id} taskId={selected.id} runs={runs.length} busy={!!selected.running} />}
+              {selected.kind === 'export' && selected.request.incremental && <ExportPosition key={selected.id} taskId={selected.id} hidden={hidden} runs={runs.length} busy={!!selected.running} />}
               <dt>Connections</dt>
               <dd>{connLabel(selected.configIds)}</dd>
               {selected.agreement && selected.agreement !== 'given' && (
@@ -642,14 +647,14 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
                       </span>
                       <span className="faint tk-small tk-run-trig">{TRIGGER_LABEL[r.trigger]}</span>
                       <span className="faint tk-small tk-run-dur">{duration(r)}</span>
-                      <span className="ellipsis tk-run-sum" title={r.summary}>
-                        {r.summary}
+                      <span className="ellipsis tk-run-sum" title={shownText(r.summary ?? '')}>
+                        {shownText(r.summary ?? '')}
                       </span>
                     </button>
                     {open && (
                       <div className="tk-log selectable">
-                        {r.summary && <div className={`tk-log-sum tks-${r.status}`}>{r.summary}</div>}
-                        {r.log.length ? r.log.join('\n') : <span className="faint">No log lines.</span>}
+                        {r.summary && <div className={`tk-log-sum tks-${r.status}`}>{shownText(r.summary)}</div>}
+                        {r.log.length ? shownText(r.log.join('\n')) : <span className="faint">No log lines.</span>}
                       </div>
                     )}
                   </div>

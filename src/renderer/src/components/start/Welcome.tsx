@@ -13,7 +13,7 @@ import { reopenClosedTabs } from '../../state/tabs'
 import { editConnection } from '../connections/ConnectionEditor'
 import { openConnectionManager } from '../connections/ConnectionManager'
 import { openImportConnections } from '../connections/ConnectionTransfer'
-import { openFindInNewTab, openInAggregation, previewOf, relativeTime } from '../history/historyActions'
+import { openFindInNewTab, openInAggregation, payloadWithoutValues, previewOf, relativeTime } from '../history/historyActions'
 import { Icon } from '../Icon'
 import { openQuickOpen } from '../QuickOpen'
 import { openTool } from '../tools/collectionTools'
@@ -111,6 +111,7 @@ export function Welcome(): ReactElement {
   const recents = useMemo(() => recentCollections().filter((r) => known.has(r.configId)).slice(0, RECENT_SHOWN), [known])
   const queries = useRecentQueries(known)
   const name = (configId: string): string => connections.find((c) => c.id === configId)?.name ?? ''
+  const preview = (e: HistoryEntry): string => previewOf(connections.find((c) => c.id === e.configId)?.sensitive ? payloadWithoutValues(e.payload) : e.payload)
   const color = (configId: string): string => connections.find((c) => c.id === configId)?.color ?? 'var(--leaf)'
 
   return (
@@ -173,10 +174,10 @@ export function Welcome(): ReactElement {
                     key={e.id}
                     className="start-recent"
                     onClick={() => void (e.payload.kind === 'find' ? openFindInNewTab(e) : openInAggregation(e))}
-                    title={`${previewOf(e.payload)}\n${name(e.configId)} › ${e.db}.${e.coll}, ${relativeTime(e.at)}`}
+                    title={`${preview(e)}\n${name(e.configId)} › ${e.db}.${e.coll}, ${relativeTime(e.at)}`}
                   >
                     <span className="conn-dot" style={{ background: color(e.configId) }} />
-                    <span className="mono ellipsis">{previewOf(e.payload)}</span>
+                    <span className="mono ellipsis">{preview(e)}</span>
                     <span className="start-where ellipsis">{e.coll}</span>
                   </button>
                 ))}

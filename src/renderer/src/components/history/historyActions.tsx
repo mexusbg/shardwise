@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ReactElement } from 'react'
 import type { HistoryEntry, HistoryFilter, QueryPayload, SavedQueryEntry } from '@shared/api'
 import { hintLabel } from '@shared/hint'
+import { HIDDEN_VALUE, textWithoutValues } from '@shared/sensitive'
 import { api } from '../../lib/api'
 import { connect, dbKey, errorText, liveOf, openAggregationTab, openCollectionTab, patchTab, toast, useStore } from '../../state/store'
 import { runQuery, syncTextToVqb } from '../../state/queryActions'
@@ -103,6 +104,12 @@ export async function openInAggregation(e: AnyEntry, fallbackConnId?: string): P
 }
 
 export const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim()
+
+/** The stored query with types in place of values, for lists on a connection whose values are hidden. */
+export function payloadWithoutValues<P extends QueryPayload>(p: P): P {
+  const t = (text: string | undefined, flags: boolean): string => (text ? (textWithoutValues(text, { flags }) ?? HIDDEN_VALUE) : '')
+  return p.kind === 'aggregate' ? { ...p, pipeline: t(p.pipeline, true) } : { ...p, query: t(p.query, false), projection: t(p.projection, true), sort: t(p.sort, true) }
+}
 
 /** Compact single-line summary of a payload. */
 export function previewOf(p: QueryPayload): string {

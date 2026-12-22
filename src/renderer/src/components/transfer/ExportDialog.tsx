@@ -16,6 +16,7 @@ import { Modal } from '../Modal'
 import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { ALL_FILES, AllNone, Check, CheckList, DelimiterField, Field, FILE_FILTERS, Footer, FormatCards, FORMATS, More, PathField, Section, Segmented, SelectField, Spinner, TextField, ToolsNotice, useTools } from './dialogParts'
 import { registerJob } from './jobMeta'
+import { SensitiveCover, useDialogScope } from '../sensitive/Sensitive'
 
 export interface ExportOpts {
   connId: string
@@ -31,7 +32,8 @@ export interface ExportOpts {
 
 const hasKeys = (d: unknown): boolean => !!d && typeof d === 'object' && Object.keys(d).length > 0
 
-function QueryBox({ q, pipeline }: { q?: ExportRequest['query']; pipeline?: ExportPipeline }): ReactElement {
+function QueryBox({ connId, q, pipeline }: { connId: string; q?: ExportRequest['query']; pipeline?: ExportPipeline }): ReactElement {
+  const scope = useDialogScope()
   const rows: [string, string][] = []
   if (pipeline) rows.push(['pipeline', shellText(pipeline.stages)])
   if (q) rows.push(['filter', shellText(q.filter ?? {})])
@@ -43,13 +45,15 @@ function QueryBox({ q, pipeline }: { q?: ExportRequest['query']; pipeline?: Expo
   const collation = q?.collation ?? pipeline?.collation
   if (hasKeys(collation)) rows.push(['collation', shellText(collation)])
   return (
-    <div className="tr-query mono selectable">
-      {rows.map(([k, v]) => (
-        <div key={k}>
-          <span className="faint">{k}:</span> {v}
-        </div>
-      ))}
-    </div>
+    <SensitiveCover connId={connId} scope={scope}>
+      <div className="tr-query mono selectable">
+        {rows.map(([k, v]) => (
+          <div key={k}>
+            <span className="faint">{k}:</span> {v}
+          </div>
+        ))}
+      </div>
+    </SensitiveCover>
   )
 }
 
@@ -468,7 +472,7 @@ export function ExportDialog({ o, close }: { o: ExportOpts; close: () => void })
       <Section n={2} title="Source" aside={o.result || whole ? undefined : <AllNone what="collections" items={visible} selected={sel} onChange={setSel} />}>
         {o.result ? (
           <>
-            <QueryBox q={q} pipeline={pipeline} />
+            <QueryBox connId={o.connId} q={q} pipeline={pipeline} />
             <div className="trd-hint tr-gap">Runs again on the server and exports every document, also those the result view does not show.</div>
           </>
         ) : whole ? (
@@ -515,7 +519,7 @@ export function ExportDialog({ o, close }: { o: ExportOpts; close: () => void })
                     }))}
                   />
                 </Field>
-                {q && scope?.id === 'query' && <QueryBox q={q} />}
+                {q && scope?.id === 'query' && <QueryBox connId={o.connId} q={q} />}
                 {dumpDrops && <div className="faint tr-small">mongodump uses only the filter: projection, sort, skip and limit are not applied. The “BSON file” format applies them.</div>}
               </div>
             )}

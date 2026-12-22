@@ -7,6 +7,7 @@ import type { JobOutcome, JobTrack } from '@shared/jobProgress'
 import { dismissJob, errorText, refreshCollections, refreshDatabases, toast, useStore } from '../../state/store'
 import { Icon } from '../Icon'
 import { jobMeta, Spinner } from './TransferDialogs'
+import { useJobText } from '../sensitive/Sensitive'
 import './transfer.css'
 
 const refreshed = new Set<string>()
@@ -66,7 +67,8 @@ function Job({ j, track, now }: { j: JobProgress; track: JobTrack; now: number }
   const cancel = (): void => {
     api.cancelJob(j.jobId).catch((e) => toast(`Could not cancel: ${errorText(e)}`, 'error'))
   }
-  const text = jobText(j)
+  const shownText = useJobText()
+  const text = shownText(m?.connId, jobText(j))
 
   if (!full)
     return (
@@ -122,7 +124,7 @@ function Job({ j, track, now }: { j: JobProgress; track: JobTrack; now: number }
       {failed ? (
         <>
           <div className={`selectable tr-small tr-job-errmsg ${outcome === 'error' ? 'error-text' : ''}`}>{text}</div>
-          {outcome === 'problems' && j.message && j.problem && <div className="muted selectable tr-small tr-job-result">{j.message}</div>}
+          {outcome === 'problems' && j.message && j.problem && <div className="muted selectable tr-small tr-job-result">{shownText(m?.connId, j.message)}</div>}
         </>
       ) : (
         <div className={`muted tr-small ${running ? 'ellipsis' : 'selectable tr-job-result'}`} title={text}>
@@ -147,7 +149,8 @@ function Job({ j, track, now }: { j: JobProgress; track: JobTrack; now: number }
               title="Copy the title, result and every log line"
               onClick={() => {
                 const head = [j.title, text, ...(outcome === 'problems' && j.message ? [j.message] : [])]
-                void api.copyText([...head, '', ...(j.log ?? [])].join('\n')).then(() => toast('Log copied', 'success'))
+                const connIds = m ? [m.connId] : Object.keys(useStore.getState().live)
+                void api.copyText([...head, '', ...(j.log ?? [])].join('\n'), { connIds }).then(() => toast('Log copied', 'success'), (e) => toast(errorText(e), 'error'))
               }}
             >
               <Icon name="copy" size={12} />
@@ -165,7 +168,7 @@ function Job({ j, track, now }: { j: JobProgress; track: JobTrack; now: number }
       )}
       {open && logCount > 0 && (
         <div className="job-log" ref={logRef} tabIndex={0} role="log" aria-live="off" aria-label={`Log of ${j.title}`}>
-          {j.log!.join('\n')}
+          {shownText(m?.connId, j.log!.join('\n'))}
         </div>
       )}
     </div>
@@ -174,13 +177,15 @@ function Job({ j, track, now }: { j: JobProgress; track: JobTrack; now: number }
 
 /** Says to screen readers what the panel shows: start, quarters and end of each job. */
 function useAnnouncements(jobs: Record<string, JobProgress>): { polite: string; urgent: string } {
+  const shownText = useJobText()
   const seen = useRef<Record<string, JobProgress>>({})
   const [said, setSaid] = useState({ polite: '', urgent: '' })
   useEffect(() => {
     const polite: string[] = []
     const urgent: string[] = []
     for (const j of Object.values(jobs)) {
-      const text = announcement(seen.current[j.jobId], j)
+      const said = announcement(seen.current[j.jobId], j)
+      const text = said && shownText(jobMeta.get(j.jobId)?.connId, said)
       if (text) (['error', 'problems'].includes(jobOutcome(j)) ? urgent : polite).push(text)
     }
     seen.current = jobs

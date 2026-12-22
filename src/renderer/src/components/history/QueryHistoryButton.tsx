@@ -7,7 +7,8 @@ import { errorText, openQueryManagerTab, toast, useStore } from '../../state/sto
 import type { QueryTab } from '../../state/store'
 import { Icon } from '../Icon'
 import { findPayload } from '../../state/queryActions'
-import { applyFind, configIdOf, matches, previewOf, relativeTime, saveAsNew } from './historyActions'
+import { applyFind, configIdOf, matches, payloadWithoutValues, previewOf, relativeTime, saveAsNew } from './historyActions'
+import { SensitiveBar, useSensitive } from '../sensitive/Sensitive'
 import './history.css'
 import { fmtDateTime } from '../../lib/datetime'
 
@@ -48,6 +49,8 @@ export function QueryHistoryButton({ tab }: { tab: QueryTab }): ReactElement {
 }
 
 function HistoryPopover({ tab, anchor, close }: { tab: QueryTab; anchor: React.RefObject<HTMLButtonElement | null>; close: () => void }): ReactElement {
+  const { hidden } = useSensitive(tab.connId, tab.id)
+  const preview = (p: HistoryEntry['payload']): string => previewOf(hidden ? payloadWithoutValues(p) : p)
   const [section, setSection] = useState<Section>('history')
   const [text, setText] = useState('')
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
@@ -170,6 +173,7 @@ function HistoryPopover({ tab, anchor, close }: { tab: QueryTab; anchor: React.R
           </>
         )}
       </div>
+      {!empty && <SensitiveBar connId={tab.connId} scope={tab.id} />}
       <div className="qh-pop-list">
         {error && <div className="notice error qh-pop-msg">{error}</div>}
         {!error && loading && <div className="qh-pop-msg faint">Loading…</div>}
@@ -183,7 +187,7 @@ function HistoryPopover({ tab, anchor, close }: { tab: QueryTab; anchor: React.R
           historyRows.map((e) => (
             <div key={e.id} className="qh-item" onClick={() => pick(e.payload)} title="Load into the query bar and run">
               <div className="qh-item-main">
-                <div className="qh-code ellipsis">{previewOf(e.payload)}</div>
+                <div className="qh-code ellipsis">{preview(e.payload)}</div>
                 <div className="qh-meta">
                   <span title={fmtDateTime(e.at)}>{relativeTime(e.at)}</span>
                   {e.ms !== undefined && <span>{e.ms.toLocaleString()} ms</span>}
@@ -239,7 +243,7 @@ function HistoryPopover({ tab, anchor, close }: { tab: QueryTab; anchor: React.R
                       </span>
                     )}
                   </div>
-                  <div className="qh-code small ellipsis">{previewOf(q.payload)}</div>
+                  <div className="qh-code small ellipsis">{preview(q.payload)}</div>
                 </div>
               </div>
             )
