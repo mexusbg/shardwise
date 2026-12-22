@@ -139,6 +139,8 @@ export interface RestorePlan {
   actions: Record<RestoreAction, number>
   conflicts: RestoreIssue[]
   skipped: RestoreIssue[]
+  /** Stands for the documents behind `conflicts` as they are now; goes back with the user's answer. */
+  state: string
 }
 
 export interface RestoreResult {
@@ -148,6 +150,8 @@ export interface RestoreResult {
   failed: RestoreIssue[]
   /** Batches recording the restore itself (undo the restore from there). */
   batchIds: string[]
+  /** Nothing was written: the conflicts are not the ones that the user agreed to overwrite any more. The new plan. */
+  changed?: RestorePlan
 }
 
 export type PurgeRequest =
@@ -167,7 +171,8 @@ export interface ChangeHistoryApi {
   changesRecords(connId: string, batchId: string, q: ChangeQuery): ChangeRecordInfo[]
   changesDetail(connId: string, id: number): ChangeRecordDetail
   changesRestorePlan(connId: string, sel: RestoreSelection): RestorePlan
-  changesRestore(connId: string, sel: RestoreSelection, force: boolean): RestoreResult
+  /** `force`: overwrite the conflicts of the plan with this `state`; without one, all that are found. */
+  changesRestore(connId: string, sel: RestoreSelection, force: boolean, state?: string): RestoreResult
   /** Removes records of the connection's saved config; returns how many. */
   changesPurge(connId: string, req: PurgeRequest): number
 }

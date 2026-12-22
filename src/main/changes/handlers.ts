@@ -16,7 +16,7 @@ export function changeHistoryHandlers(h: ChangeHistory): Handlers {
     changesRecords: (connId, batchId, q) => h.records(configId(connId), batchId, q),
     changesDetail: (connId, id) => restorer.detail(connId, id),
     changesRestorePlan: (connId, sel) => restorer.plan(connId, sel),
-    changesRestore: (connId, sel, force) => restorer.restore(connId, sel, force),
+    changesRestore: (connId, sel, force, state) => restorer.restore(connId, sel, force, state),
     changesPurge: (connId, req) => h.purge(configId(connId), req)
   }
 }
