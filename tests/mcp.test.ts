@@ -427,6 +427,16 @@ describe('MCP bridge: write tools', () => {
       expect(row(await call(c, 'delete_documents', { ...at, filter: { state: 'free' } }))).toEqual({ deletedCount: 1 })
     })
 
+    it('record what an update of many changed before it failed', async () => {
+      await seats().insertMany([{ _id: 3, state: 1 }, { _id: 4, state: 'text' }])
+      await seats().updateMany({ _id: { $lt: 3 } }, { $set: { state: 1 } })
+      const r = await call(c, 'update_documents', { ...at, filter: {}, update: { $inc: { state: 1 } }, many: true })
+      expect(r.isError).toBe(true)
+      const changed = (await seats().find({ state: 2 }).sort({ _id: 1 }).toArray()).map((d) => Number(d._id))
+      expect(changed.length).toBeGreaterThan(0)
+      expect(recorded.map((e) => [e.op, Number(e.before!._id)])).toEqual(changed.map((id) => ['update', id]))
+    })
+
     it('do not give a new document the _id of one deleted just now', async () => {
       await seats().deleteOne({ _id: 2 })
       meanwhile(() => seats().deleteOne({ _id: 1 }))

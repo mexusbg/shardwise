@@ -30,6 +30,18 @@ const DB = 'safety'
 const finals = new Map<string, JobProgress>()
 const waiters = new Map<string, (p: JobProgress) => void>()
 let onProgress: ((p: JobProgress) => void) | null = null
+/** Called when a restore starts to check its dump: a small one is checked before its first progress message is sent. */
+const check = vi.hoisted(() => ({ started: null as (() => void) | null }))
+vi.mock('../src/main/transfer/dumpCheck', async (original) => {
+  const real = await original<typeof import('../src/main/transfer/dumpCheck')>()
+  return {
+    ...real,
+    checkDump: (o: Parameters<typeof real.checkDump>[0]) => {
+      check.started?.()
+      return real.checkDump(o)
+    }
+  }
+})
 
 const wait = (id: string): Promise<JobProgress> => new Promise((res) => (finals.has(id) ? res(finals.get(id)!) : waiters.set(id, res)))
 const exp = (r: Partial<ExportRequest>, taskId?: string): Promise<JobProgress> => wait(transfers.startExport({ connId, db: DB, collections: ['c'], format: 'json', target: '', ...r }, taskId))
@@ -214,11 +226,9 @@ describe.skipIf(!toolsFound)('restoring over existing collections', () => {
   }, 60_000)
 
   it('cancelling during the check changes nothing', async () => {
-    onProgress = (p) => {
-      if (p.state === 'running' && /^Checking/.test(p.message ?? '')) transfers.cancel(p.jobId)
-    }
+    check.started = () => transfers.cancel([...transfers['jobs'].keys()].at(-1)!)
     const p = await restore({ source: plain(), clearFirst: true })
-    onProgress = null
+    check.started = null
     expect(p.state, `${p.error}\n${logOf(p)}`).toBe('cancelled')
     expect(await coll('a', SRC).countDocuments()).toBe(200)
   })

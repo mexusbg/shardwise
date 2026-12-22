@@ -424,7 +424,11 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
       const batch = history(config, a.database, a.collection, 'update_documents')
       const before = a.many ? await captureBefore(c, f, batch, { allowWithoutHistory: true }) : null
       const r = a.many
-        ? await c.updateMany(f, u as Document, o)
+        ? await c.updateMany(f, u as Document, o).catch(async (e: unknown) => {
+            // It may have changed some documents before it failed: those belong in the history too.
+            await recordUpdated(c, batch, before).catch(() => {})
+            throw e
+          })
         : ((batch && (await ops.updateFirst(c, f, u as Document | Document[], batch))) ?? (await c.updateOne(f, u as Document, o)))
       await recordUpdated(c, batch, before).catch(() => {})
       if (batch && r.upsertedId != null) batch.add([{ op: 'insert', docId: r.upsertedId }])
@@ -473,8 +477,11 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
         return ejson({ deletedCount: r.deletedCount, ...unrecorded(batch, r.deletedCount, unread(batch)) })
       }
       const before = await captureBefore(c, f, batch, { allowWithoutHistory: true })
-      const r = await c.deleteMany(f)
-      if (r.deletedCount) record(before)
+      let ok = false
+      const r = await c
+        .deleteMany(f)
+        .then((x) => ((ok = true), x))
+        .finally(() => ops.recordDeleted(c, batch, before, ok))
       return ejson({ deletedCount: r.deletedCount, ...unrecorded(batch, r.deletedCount, tooMany(before)) })
     }
   )

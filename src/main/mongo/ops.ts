@@ -469,12 +469,15 @@ export async function deleteDocuments(client: MongoClient, db: string, coll: str
     ok = true
     return r.deletedCount
   } finally {
-    if (batch && before?.length) {
-      // After a failure only the documents that are really gone are recorded.
-      const left = ok ? new Map<string, Doc>() : await readByIds(c, before.map((d) => d._id)).catch(() => new Map<string, Doc>())
-      batch.add(before.filter((d) => !left.has(docIdText(d._id))).map((d) => ({ op: 'delete' as const, before: d })))
-    }
+    await recordDeleted(c, batch, before, ok)
   }
+}
+
+/** Records deleted documents. After a failure (`ok` is false) only those that are really gone. */
+export async function recordDeleted(c: Collection, batch: ChangeBatch | null, before: Doc[] | null, ok: boolean): Promise<void> {
+  if (!batch || !before?.length) return
+  const left = ok ? new Map<string, Doc>() : await readByIds(c, before.map((d) => d._id)).catch(() => new Map<string, Doc>())
+  batch.add(before.filter((d) => !left.has(docIdText(d._id))).map((d) => ({ op: 'delete' as const, before: d })))
 }
 
 export async function createCollection(client: MongoClient, db: string, coll: string, options: Doc = {}): Promise<void> {
