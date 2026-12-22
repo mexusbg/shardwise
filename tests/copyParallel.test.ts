@@ -49,6 +49,8 @@ describe('pump', () => {
     let peak = 0
     let atOnce = 0
     let most = 0
+    let all = (): void => {}
+    const three = new Promise<void>((r) => (all = r))
     const run = (sizes: number[]): Promise<void> =>
       pump({
         cursor: fakeCursor(sizes),
@@ -59,6 +61,9 @@ describe('pump', () => {
           const n = batch[0].length
           peak = Math.max(peak, (held += n))
           most = Math.max(most, ++atOnce)
+          // The first writes wait for the third one, however slow the reads between them are.
+          if (most === 3) all()
+          await three
           await tick(5)
           held -= n
           atOnce--
