@@ -90,6 +90,10 @@ export interface AppSettings {
   connectionManagerOnStart: boolean
   /** Offer to add a MongoDB connection string found on the clipboard (when the window gets focus). */
   clipboardConnections: boolean
+  /** Closing the window leaves Shardwise running with an icon in the tray, so scheduled tasks go on. */
+  keepInTray: boolean
+  /** Start Shardwise when the user signs in to the computer (in the tray when `keepInTray` is on). */
+  startAtSignIn: boolean
 
   // --- Network (Settings → Network & tools) ---
   /** Outbound proxy for MongoDB, SSH, SQL and HTTPS traffic; a connection can override it. */
