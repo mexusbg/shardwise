@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { DragEvent, ReactElement } from 'react'
+import type { DragEvent, KeyboardEvent, ReactElement } from 'react'
 import { OUTPUT_STAGES, STAGE_TEMPLATES, stageSummary } from '@shared/pipeline'
 import type { Stage } from '@shared/pipeline'
 import { showMenu } from '../ContextMenu'
@@ -40,7 +40,7 @@ export function operatorMenu(onPick: (op: string) => void): MenuItem[] {
 function OperatorSelect({ value, onChange }: { value: string; onChange: (op: string) => void }): ReactElement {
   const known = STAGE_TEMPLATES.some((t) => t.op === value)
   return (
-    <select className="select small agg-op" value={value} onChange={(e) => onChange(e.target.value)} onClick={(e) => e.stopPropagation()} title="Stage operator">
+    <select className="select small agg-op" value={value} onChange={(e) => onChange(e.target.value)} onClick={(e) => e.stopPropagation()} title="Stage operator" aria-label="Stage operator">
       {!known && <option value={value}>{value}</option>}
       {GROUPS.map(([g, label]) => (
         <optgroup key={g} label={label}>
@@ -86,6 +86,14 @@ export function StageList(p: {
     }
     setDrag(null)
     setDrop(null)
+  }
+
+  /** The button keeps the focus while its card moves. */
+  const moveKey = (e: KeyboardEvent, i: number): void => {
+    const to = e.altKey && e.key === 'ArrowUp' ? i - 1 : e.altKey && e.key === 'ArrowDown' ? i + 1 : null
+    if (to === null) return
+    e.preventDefault()
+    if (to >= 0 && to < stages.length) a.move(i, to)
   }
 
   const cardMenu = (i: number, s: Stage): MenuItem[] => [
@@ -147,36 +155,24 @@ export function StageList(p: {
               >
                 <Icon name="grip" size={14} />
               </span>
-              <span className="agg-card-num">{i + 1}</span>
+              <button className="agg-card-num" aria-label={`Edit stage ${i + 1}, ${s.op}`} aria-current={s.id === p.selectedId || undefined} title={i || stages.length > 1 ? 'Edit this stage. Alt + Up or Down moves it.' : undefined} onKeyDown={(e) => moveKey(e, i)}>
+                {i + 1}
+              </button>
               <OperatorSelect value={s.op} onChange={(op) => a.setOp(s.id, op)} />
-              {count && s.enabled && (
-                <span className="agg-count" title={`Documents leaving this stage in the preview (sample of ${p.sampleSize} input documents)`}>
-                  {count.n.toLocaleString()}
-                  {count.capped ? '+' : ''}
-                </span>
-              )}
               <span className="spacer" />
               <span className="agg-card-actions">
                 <input
                   type="checkbox"
                   checked={s.enabled}
+                  aria-label={`Stage ${i + 1} enabled`}
                   title={s.enabled ? 'Enabled — click to skip this stage' : 'Disabled — click to enable'}
                   onClick={(e) => e.stopPropagation()}
                   onChange={() => a.toggle(s.id)}
                 />
                 <button
                   className="btn ghost icon small"
-                  title="Duplicate stage"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    a.duplicate(s.id)
-                  }}
-                >
-                  <Icon name="duplicate" size={13} />
-                </button>
-                <button
-                  className="btn ghost icon small"
                   title="Delete stage"
+                  aria-label={`Delete stage ${i + 1}`}
                   onClick={(e) => {
                     e.stopPropagation()
                     a.remove(s.id)
@@ -186,19 +182,27 @@ export function StageList(p: {
                 </button>
                 <button
                   className="btn ghost icon small"
-                  title="Insert a stage after this one"
+                  title="More"
+                  aria-label={`More for stage ${i + 1}`}
+                  aria-haspopup="menu"
                   onClick={(e) => {
                     e.stopPropagation()
-                    showMenu(e, operatorMenu((op) => a.insert(i + 1, op)))
+                    showMenu(e, cardMenu(i, s))
                   }}
                 >
-                  <Icon name="plus" size={13} />
+                  <Icon name="more" size={13} />
                 </button>
               </span>
             </div>
             <div className="agg-card-summary" title={err ?? undefined}>
               {err && <Icon name="warn" size={12} className="agg-card-err" />}
               <code>{stageSummary(s) || '{}'}</code>
+              {count && s.enabled && (
+                <span className="agg-count" title={`Documents leaving this stage in the preview (sample of ${p.sampleSize} input documents)`}>
+                  {count.n.toLocaleString()}
+                  {count.capped ? '+' : ''}
+                </span>
+              )}
             </div>
           </div>
         )

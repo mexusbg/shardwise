@@ -1,4 +1,5 @@
 .agg {
+  container: agg / inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -16,7 +17,7 @@
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
-.agg-toolbar .btn.primary {
+.agg-toolbar .agg-run {
   min-width: 72px;
   justify-content: center;
 }
@@ -117,7 +118,6 @@
 .agg-card {
   position: relative;
   border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg);
   padding: 5px 6px 6px 4px;
@@ -132,15 +132,14 @@
 }
 .agg-card.selected {
   border-color: var(--accent);
-  border-left-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 5%, var(--bg));
 }
-.agg-card.output {
-  border-left-color: var(--warn);
+.agg-card.output:not(.selected) {
+  border-color: var(--warn);
 }
 .agg-card.invalid {
-  border-left-color: var(--danger);
+  border-color: var(--danger);
 }
 .agg-card.disabled .agg-card-summary,
 .agg-card.disabled .agg-card-num,
@@ -176,10 +175,12 @@
   min-width: 0;
 }
 .agg-card-num {
-  min-width: 18px;
-  height: 18px;
+  min-width: 24px;
+  height: 24px;
   padding: 0 4px;
-  border-radius: 9px;
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
   background: var(--bg-3);
   color: var(--text-2);
   font-size: 11px;
@@ -196,10 +197,13 @@
 .agg-op {
   font-family: var(--mono);
   font-weight: 600;
-  max-width: 132px;
+  max-width: 150px;
+  min-width: 0;
   color: var(--text);
 }
 .agg-count {
+  flex: none;
+  margin-left: auto;
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 10px;
@@ -219,21 +223,21 @@
   cursor: pointer;
 }
 .agg-card-actions .btn.icon.small {
-  width: 22px;
-  height: 22px;
-  color: var(--text-3);
+  width: 24px;
+  height: 24px;
+  color: var(--text-2);
 }
 .agg-card-actions .btn.icon.small:hover {
   color: var(--text);
 }
-.agg-card:not(:hover):not(.selected) .agg-card-actions .btn {
-  visibility: hidden;
+.agg-card:not(:hover):not(.selected):not(:focus-within) .agg-card-actions .btn {
+  opacity: 0;
 }
 .agg-card-summary {
   display: flex;
   align-items: flex-start;
   gap: 5px;
-  margin: 4px 0 0 22px;
+  margin: 4px 0 0 28px;
   min-width: 0;
 }
 .agg-card-summary code {
@@ -540,18 +544,17 @@
 }
 .agg-plan-step {
   border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg-2);
 }
 .agg-plan-step.ok {
-  border-left-color: var(--ok);
+  border-color: var(--ok);
 }
 .agg-plan-step.warn {
-  border-left-color: var(--warn);
+  border-color: var(--warn);
 }
 .agg-plan-step.danger {
-  border-left-color: var(--danger);
+  border-color: var(--danger);
 }
 .agg-plan-head {
   display: flex;
@@ -660,4 +663,26 @@
 }
 .agg-hint {
   width: 110px;
+}
+
+/* ---------- Narrow windows ---------- */
+
+@container agg (max-width: 860px) {
+  .agg-left {
+    width: 236px;
+  }
+  /* One above the other, each as wide as the pane. */
+  .agg-previews {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: minmax(150px, 1fr);
+    overflow-y: auto;
+  }
+  .agg-preview + .agg-preview {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .agg-editor-head .faint,
+  .agg-preview-bar > .ellipsis {
+    min-width: 0;
+  }
 }

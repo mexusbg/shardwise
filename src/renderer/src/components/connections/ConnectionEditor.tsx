@@ -17,20 +17,10 @@ import { CollationForm } from '../collation/CollationPicker'
 import { UUID_ORDERS } from '@shared/uuid'
 import type { UuidOrder } from '@shared/uuid'
 import { collationLabel } from '@shared/collation'
+import { MARK_COLORS } from '@shared/marks'
 import './connections.css'
 
 type TabId = 'server' | 'auth' | 'tls' | 'ssh' | 'proxy' | 'driver' | 'behavior' | 'advanced'
-
-const COLORS: [string, string][] = [
-  ['', 'No colour'],
-  ['#13aa52', 'Green'],
-  ['#1f6feb', 'Blue'],
-  ['#8a3ffc', 'Purple'],
-  ['#d1242f', 'Red'],
-  ['#e36209', 'Orange'],
-  ['#bf8700', 'Yellow'],
-  ['#0aa198', 'Teal']
-]
 
 /** '' → undefined, otherwise a non-negative number (undefined for invalid input). */
 const numIn = (v: string): number | undefined => {
@@ -278,7 +268,7 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
         <div className="row">
           <input id="conn-name" className="input grow" value={c.name} onChange={(e) => patch({ name: e.target.value })} autoFocus />
           <div className="row conn-colors" role="group" aria-label="Colour">
-            {COLORS.map(([col, colName]) => (
+            {MARK_COLORS.map(([col, colName]) => (
               <button
                 key={col || 'none'}
                 title={colName}

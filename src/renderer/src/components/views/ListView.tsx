@@ -11,7 +11,7 @@ import { showMenu } from '../ContextMenu'
 import type { MenuItem } from '../ContextMenu'
 import { Icon } from '../Icon'
 import { canWrite, copyDocs, deleteSelected, duplicateDocument, editDocumentDialog, editValueDialog, saveInPlace } from '../editing/dialogs'
-import { docMenu, FieldValue, isContainer, isLocked, sameResultTab, selectRow, startFieldDrag, typeLabel } from './common'
+import { canEditDoc, docMenu, FieldValue, isContainer, isLocked, sameResultTab, selectRow, startFieldDrag, typeLabel } from './common'
 import { CellEditor } from './CellEditor'
 import { NestedBar, useNestedCollapsed } from './NestedBar'
 import { FindBar } from './FindBar'
@@ -275,18 +275,22 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
                           <Icon name={keys.every(isOpen) ? 'chevronUp' : 'chevronDown'} size={13} />
                         </button>
                       )}
-                      <button className="btn ghost icon small" aria-label="Edit as JSON" title="Edit as JSON" disabled={locked} onClick={() => void editDocumentDialog(only(i), i)}>
+                      <button className="btn ghost icon small" aria-label="Edit as JSON" title="Edit as JSON" disabled={!canEditDoc(tab)} onClick={() => void editDocumentDialog(only(i), i)}>
                         <Icon name="edit" size={13} />
                       </button>
                       <button className="btn ghost icon small" aria-label="Copy document" title="Copy document" onClick={() => void copyDocs([d], tab.connId)}>
                         <Icon name="copy" size={13} />
                       </button>
-                      <button className="btn ghost icon small" aria-label="Duplicate…" title="Duplicate…" disabled={locked} onClick={() => void duplicateDocument(only(i), i)}>
-                        <Icon name="duplicate" size={13} />
-                      </button>
-                      <button className="btn ghost icon small" aria-label="Delete document…" title="Delete document…" disabled={locked} onClick={() => void deleteSelected(only(i), i)}>
-                        <Icon name="trash" size={13} />
-                      </button>
+                      {!tab.resultOf && (
+                        <>
+                          <button className="btn ghost icon small" aria-label="Duplicate…" title="Duplicate…" disabled={locked} onClick={() => void duplicateDocument(only(i), i)}>
+                            <Icon name="duplicate" size={13} />
+                          </button>
+                          <button className="btn ghost icon small" aria-label="Delete document…" title="Delete document…" disabled={locked} onClick={() => void deleteSelected(only(i), i)}>
+                            <Icon name="trash" size={13} />
+                          </button>
+                        </>
+                      )}
                     </div>
                     {fields(i, base, '', d, 0)}
                   </div>

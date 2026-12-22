@@ -63,6 +63,8 @@ interface Props {
   enterSubmits?: boolean
   onBlur?: () => void
   placeholder?: string
+  /** Name for screen readers when no label is tied to the editor. */
+  label?: string
   readOnly?: boolean
   /** Field names for autocomplete. */
   fields?: string[]
@@ -73,8 +75,6 @@ interface Props {
   invalid?: boolean
   className?: string
   autoFocus?: boolean
-  /** Name for screen readers. */
-  label?: string
   /** Autocomplete preference that applies (default: query editors). */
   area?: EditorArea
   /** Show only the first line, cut with an ellipsis, until the editor gets focus (query bar). */

@@ -69,6 +69,7 @@ export function sameResultTab(a: { tab: QueryTab }, b: { tab: QueryTab }): boole
       x.coll === y.coll &&
       x.isView === y.isView &&
       x.readOnly === y.readOnly &&
+      x.resultOf === y.resultOf &&
       x.docs === y.docs &&
       x.issues === y.issues &&
       x.rev === y.rev &&
@@ -119,6 +120,9 @@ export const isContainer = (v: unknown): boolean => {
 /** No edits here: a view, a locked tab or a read-only connection. The main process refuses them as well. */
 export const isLocked = (tab: QueryTab): boolean => tab.isView || tab.readOnly || !!useStore.getState().live[tab.connId]?.readOnly
 
+/** Whether “Edit as JSON” works: a result can be edited in the collection its documents come from. */
+export const canEditDoc = (tab: QueryTab): boolean => (tab.resultOf ? 'coll' in tab.resultOf && !useStore.getState().live[tab.connId]?.readOnly : !isLocked(tab))
+
 /** The creation time inside an ObjectId, as ISO text. */
 async function copyIdDate(id: ObjectId): Promise<void> {
   const text = id.getTimestamp().toISOString().replace('.000Z', 'Z')
@@ -137,6 +141,37 @@ export function docMenu(tab: QueryTab, docIndex: number, path: string, extra: Me
   const isId = path === '_id' || path.startsWith('_id.')
   // Keyboard shortcuts of the table grid (the List view has its own fixed keys).
   const key = (id: 'table.copyValue' | 'table.delete'): string | undefined => (tab.view === 'table' ? shortcutLabel(id) || undefined : undefined)
+  const copy: MenuItem = {
+    label: 'Copy',
+    icon: 'copy',
+    submenu: [
+      ...(isField
+        ? ([
+            { label: 'Copy Value', shortcut: key('table.copyValue'), onClick: () => copyValue(v, tab.connId) },
+            { label: 'Copy Path', onClick: () => copyPath(path) },
+            ...(bsonTypeOf(v) === 'objectId' ? [{ label: 'Copy ObjectId Date', hint: 'When the id was made', onClick: () => copyIdDate(v as ObjectId) }] : [])
+          ] as MenuItem[])
+        : []),
+      { label: many ? `Copy Selected Documents (${selectedDocs.length})` : 'Copy Document', onClick: () => copyDocs(selectedDocs, tab.connId) },
+      ...(copies.length ? ([{ separator: true }, ...copies] as MenuItem[]) : [])
+    ]
+  }
+  const from = tab.resultOf
+  if (from)
+    return [
+      ...extra,
+      copy,
+      // The _id of a computed document is no document of a collection, but its fields may still refer to some.
+      ...(doc ? ('coll' in from ? referenceMenu({ ...tab, coll: from.coll }, doc, path, v) : referenceMenu(tab, {}, path, v)) : []),
+      { label: 'Show as JSON…', icon: 'json', onClick: () => viewDocumentDialog(tab, docIndex) },
+      {
+        label: 'coll' in from ? `Edit in ${from.coll}…` : 'Edit as JSON…',
+        icon: 'edit',
+        disabled: !canEditDoc(tab),
+        hint: 'why' in from ? from.why : canEditDoc(tab) ? undefined : 'Read-only connection',
+        onClick: () => editDocumentDialog(tab, docIndex)
+      }
+    ]
   return [
     ...extra,
     ...(isField
@@ -157,21 +192,7 @@ export function docMenu(tab: QueryTab, docIndex: number, path: string, extra: Me
           { separator: true }
         ] as MenuItem[])
       : []),
-    {
-      label: 'Copy',
-      icon: 'copy',
-      submenu: [
-        ...(isField
-          ? ([
-              { label: 'Copy Value', shortcut: key('table.copyValue'), onClick: () => copyValue(v, tab.connId) },
-              { label: 'Copy Path', onClick: () => copyPath(path) },
-              ...(bsonTypeOf(v) === 'objectId' ? [{ label: 'Copy ObjectId Date', hint: 'When the id was made', onClick: () => copyIdDate(v as ObjectId) }] : [])
-            ] as MenuItem[])
-          : []),
-        { label: many ? `Copy Selected Documents (${selectedDocs.length})` : 'Copy Document', onClick: () => copyDocs(selectedDocs, tab.connId) },
-        ...(copies.length ? ([{ separator: true }, ...copies] as MenuItem[]) : [])
-      ]
-    },
+    copy,
     ...(doc ? referenceMenu(tab, doc, path, v) : []),
     // The query result, this page, the selection or the whole collection, as JSON, CSV, Excel or BSON.
     { label: 'Export…', icon: 'export', shortcut: shortcutLabel('query.export') || undefined, onClick: () => void openTabExport(tab) },

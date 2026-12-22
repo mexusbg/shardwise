@@ -4,9 +4,10 @@ import { OP_TYPES } from '@shared/serverApi'
 import type { DbStatsRow, ReplMember, ReplicationInfo, Section, ServerInfo, ServerSample, ShardingInfo } from '@shared/serverApi'
 import { WINDOW_MS, appendPoint, approxDuration, bytesText, compactNumber, statPoint, uptimeText } from '@shared/serverStats'
 import type { StatPoint } from '@shared/serverStats'
-import { connName, errorText, useStore, useTabVisible } from '../../state/store'
+import { connectMember, connName, errorText, toast, useStore, useTabVisible } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
+import { SortHead } from '../objects/parts'
 import { LineChart } from './LineChart'
 import type { ChartSeries } from './LineChart'
 import { serverApi } from './serverClient'
@@ -97,7 +98,18 @@ function lagCell(m: ReplMember): ReactElement {
   )
 }
 
-function ReplicaSet({ info, onRefresh }: { info: ReplicationInfo; onRefresh: () => void }): ReactElement {
+function ReplicaSet({ connId, info, onRefresh }: { connId: string; info: ReplicationInfo; onRefresh: () => void }): ReactElement {
+  const [opening, setOpening] = useState<string | null>(null)
+  const open = async (member: string): Promise<void> => {
+    setOpening(member)
+    try {
+      await connectMember(connId, member)
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setOpening(null)
+    }
+  }
   const st = info.status
   return (
     <section className="sv-section">
@@ -115,7 +127,7 @@ function ReplicaSet({ info, onRefresh }: { info: ReplicationInfo; onRefresh: () 
           <Unavailable s={info.oplog} what="Oplog" />
         )}
         <span className="spacer" />
-        <button className="btn ghost icon small" title="Refresh replica set status" onClick={onRefresh}>
+        <button className="btn ghost icon small" title="Refresh replica set status" aria-label="Refresh replica set status" onClick={onRefresh}>
           <Icon name="refresh" size={13} />
         </button>
       </div>
@@ -132,6 +144,7 @@ function ReplicaSet({ info, onRefresh }: { info: ReplicationInfo; onRefresh: () 
                 <th className="num">Lag</th>
                 <th className="num">Ping</th>
                 <th>Sync source</th>
+                <th aria-label="Actions" />
               </tr>
             </thead>
             <tbody>
@@ -150,6 +163,13 @@ function ReplicaSet({ info, onRefresh }: { info: ReplicationInfo; onRefresh: () 
                   <td className="num">{lagCell(m)}</td>
                   <td className="num">{m.pingMs != null ? `${m.pingMs} ms` : <span className="faint">—</span>}</td>
                   <td className="mono small">{m.syncSourceHost || <span className="faint">—</span>}</td>
+                  <td>
+                    {m.health === 1 && m.stateStr !== 'ARBITER' && (
+                      <button className="btn small" disabled={!!opening} aria-label={`Connect to ${m.name} only`} title="Open this member as a connection of its own" onClick={() => void open(m.name)}>
+                        {opening === m.name ? 'Connecting…' : 'Connect'}
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -249,10 +269,7 @@ function Databases({ connId, active }: { connId: string; active: boolean }): Rea
   const totals = rows.reduce((t, r) => ({ data: t.data + r.dataSize, storage: t.storage + r.storageSize, index: t.index + r.indexSize }), { data: 0, storage: 0, index: 0 })
 
   const th = (key: DbSortKey, label: string, num = true): ReactElement => (
-    <th className={`${num ? 'num' : ''} sortable ${sort.key === key ? 'sorted' : ''}`} onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== 'name' }))}>
-      {label}
-      {sort.key === key && <span className="sv-sort">{sort.desc ? '▼' : '▲'}</span>}
-    </th>
+    <SortHead key={key} label={label} num={num} dir={sort.key === key ? (sort.desc ? 'desc' : 'asc') : null} onSort={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== 'name' }))} />
   )
 
   return (
@@ -591,7 +608,7 @@ export function ServerStatusView({ tab }: { tab: ToolTab }): ReactElement {
           </section>
         )}
 
-        {repl && <ReplicaSet info={repl} onRefresh={loadRepl} />}
+        {repl && <ReplicaSet connId={connId} info={repl} onRefresh={loadRepl} />}
         {sharding && <Sharding info={sharding} />}
         {connected && <Databases connId={connId} active={isActive} />}
 

@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { shellText } from '@shared/bsonValue'
 import type { CollectionInfo } from '@shared/api'
+import { SERVER_DBS } from '@shared/searchApi'
+import { hitsCsv, hitsJson } from '@shared/searchExport'
 import type { SearchCollectionResult, SearchEvent, SearchHit, SearchRequest, SearchType } from '@shared/searchApi'
 import { api } from '../../lib/api'
 import { formatQuery } from '../../lib/queryText'
 import { runQuery } from '../../state/queryActions'
-import { dbKey, errorText, openCollectionTab, patchTab, toast, useStore } from '../../state/store'
+import { connName, dbKey, errorText, openCollectionTab, patchTab, toast, useStore } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { applyFind } from '../history/historyActions'
 import { showMenu } from '../ContextMenu'
@@ -33,8 +35,11 @@ interface Form {
   field: string
   max: number
   deep: boolean
-  scope: 'all' | 'selected'
+  scope: 'all' | 'selected' | 'dbs'
   selected: string[]
+  /** Databases to search with scope `dbs`. */
+  dbs: string[]
+  in: 'values' | 'names' | 'both'
 }
 
 interface Run {
@@ -107,18 +112,20 @@ const logicalPath = (p: string): string =>
 function HitRow({ hit, re, onOpen }: { hit: SearchHit; re: RegExp | null; onOpen: () => void }): ReactElement {
   const shown = hit.matches.slice(0, 4)
   return (
-    <div className="fs-hit" onClick={onOpen} onContextMenu={(e) => showMenu(e, [{ label: 'Open Document in Query Tab', icon: 'play', onClick: onOpen }, { label: 'Copy _id', icon: 'copy', onClick: () => void api.copyText(shellText(hit._id)) }])} title="Open in a query tab">
+    <div className="fs-hit" role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpen()} onClick={onOpen} onContextMenu={(e) => showMenu(e, [{ label: 'Open Document in Query Tab', icon: 'play', onClick: onOpen }, { label: 'Copy _id', icon: 'copy', onClick: () => void api.copyText(shellText(hit._id)) }])} title="Open in a query tab">
       <span className="fs-hit-id mono ellipsis">{shellText(hit._id)}</span>
       <div className="fs-hit-matches">
         {shown.map((m, i) => (
           <span key={i} className="fs-match">
-            <span className="fs-match-path mono">{m.path}</span>
+            <span className="fs-match-path mono">{m.type === 'name' ? <Marked text={m.path} re={re} /> : m.path}</span>
             {m.value && (
-              <span className={`fs-match-value mono t-${m.type === 'objectId' ? 'objectId' : m.type === 'number' ? 'double' : 'string'}`}>
+              <span className={`fs-match-value mono t-${m.type === 'objectId' ? 'objectId' : m.type === 'number' ? 'double' : m.type === 'name' ? 'object' : 'string'}`}>
                 {m.type === 'string' ? (
                   <>
                     “<Marked text={m.value} re={re} />”
                   </>
+                ) : m.type === 'name' ? (
+                  m.value
                 ) : (
                   <mark>{m.value}</mark>
                 )}
@@ -133,7 +140,7 @@ function HitRow({ hit, re, onOpen }: { hit: SearchHit; re: RegExp | null; onOpen
   )
 }
 
-function Group({ r, re, max, onOpen, onOpenAll }: { r: SearchCollectionResult; re: RegExp | null; max: number; onOpen: (h: SearchHit) => void; onOpenAll: () => void }): ReactElement {
+function Group({ r, withDb, re, max, onOpen, onOpenAll }: { r: SearchCollectionResult; withDb: boolean; re: RegExp | null; max: number; onOpen: (h: SearchHit) => void; onOpenAll: () => void }): ReactElement {
   const [open, setOpen] = useState(true)
   const paths = useMemo(() => {
     const counts = new Map<string, number>()
@@ -143,9 +150,11 @@ function Group({ r, re, max, onOpen, onOpenAll }: { r: SearchCollectionResult; r
   return (
     <div className={`fs-group ${open ? 'open' : ''}`}>
       <div className="fs-group-head" onClick={() => setOpen(!open)}>
-        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} className="faint" />
-        <Icon name="collection" size={14} className="fs-group-icon" />
-        <b className="mono ellipsis fs-group-name">{r.coll}</b>
+        <button className="btn ghost icon small" aria-expanded={open} aria-label={`Matches in ${withDb ? `${r.db}.` : ''}${r.coll}`} onClick={(e) => (e.stopPropagation(), setOpen(!open))}>
+          <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
+        </button>
+        <Icon name={r.coll ? 'collection' : 'database'} size={14} className="fs-group-icon" />
+        <b className="mono ellipsis fs-group-name">{withDb ? [r.db, r.coll].filter(Boolean).join('.') : r.coll}</b>
         {r.hits.length > 0 && (
           <span className="fs-count" title={r.truncated ? `Stopped after ${max} matches` : undefined}>
             {fmt(r.hits.length)}
@@ -187,14 +196,19 @@ function Group({ r, re, max, onOpen, onOpenAll }: { r: SearchCollectionResult; r
   )
 }
 
-function ScopePicker({ colls, selected, onChange }: { colls: CollectionInfo[]; selected: string[]; onChange: (v: string[]) => void }): ReactElement {
+interface Pickable {
+  name: string
+  icon: string
+}
+
+function ScopePicker({ items: colls, what, selected, onChange }: { items: Pickable[]; what: string; selected: string[]; onChange: (v: string[]) => void }): ReactElement {
   const [filter, setFilter] = useState('')
   const set = new Set(selected)
   const shown = colls.filter((c) => c.name.toLowerCase().includes(filter.toLowerCase()))
   return (
     <div className="fs-scope">
       <div className="fs-scope-bar">
-        <input className="input small grow" placeholder="Filter collections" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input className="input small grow" placeholder={`Filter ${what}`} aria-label={`Filter ${what}`} value={filter} onChange={(e) => setFilter(e.target.value)} />
         <button className="btn ghost small" onClick={() => onChange([...new Set([...selected, ...shown.map((c) => c.name)])])}>
           All
         </button>
@@ -206,21 +220,22 @@ function ScopePicker({ colls, selected, onChange }: { colls: CollectionInfo[]; s
         {shown.map((c) => (
           <label key={c.name} className={`fs-scope-item ${set.has(c.name) ? 'on' : ''}`}>
             <input type="checkbox" checked={set.has(c.name)} onChange={(e) => onChange(e.target.checked ? [...selected, c.name] : selected.filter((s) => s !== c.name))} />
-            <Icon name={c.type === 'view' ? 'view' : 'collection'} size={12} />
+            <Icon name={c.icon} size={12} />
             <span className="mono ellipsis">{c.name}</span>
           </label>
         ))}
-        {!shown.length && <span className="faint fs-small">No collections</span>}
+        {!shown.length && <span className="faint fs-small">No {what}</span>}
       </div>
     </div>
   )
 }
 
-/** Find in Database: search a value across the collections of one database. */
+/** Finds values and field names in the collections of one or several databases. */
 export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
   const connected = useStore((s) => !!s.live[connId])
-  const [form, setForm] = useState<Form>({ text: '', type: 'auto', match: 'contains', caseSensitive: false, field: '', max: 50, deep: false, scope: 'all', selected: [] })
+  const [form, setForm] = useState<Form>({ text: '', type: 'auto', match: 'contains', caseSensitive: false, field: '', max: 50, deep: false, scope: db ? 'all' : 'dbs', selected: [], dbs: [], in: 'values' })
+  const databases = useStore((s) => s.live[connId]?.databases)
   const patch = (p: Partial<Form>): void => setForm((f) => ({ ...f, ...p }))
   const [colls, setColls] = useState<CollectionInfo[]>([])
   const [run, setRun] = useState<Run | null>(null)
@@ -230,7 +245,7 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
   const starting = useRef(false)
 
   useEffect(() => {
-    if (!connected) return
+    if (!connected || !db) return
     api
       .listCollections(connId, db)
       .then((list) => setColls(list.filter((c) => !c.name.startsWith('system.'))))
@@ -267,6 +282,8 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
 
   const textOnly = form.type === 'number' || form.type === 'objectId' || form.type === 'regex'
   const scopeEmpty = form.scope === 'selected' && !form.selected.length
+  /** Numbers and ObjectIds are no field names. */
+  const namesOff = form.type === 'number' || form.type === 'objectId'
 
   const start = async (): Promise<void> => {
     if (!form.text.trim() || scopeEmpty) return
@@ -278,7 +295,9 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
       type: form.type,
       match: form.match,
       caseSensitive: form.caseSensitive,
-      collections: form.scope === 'all' ? null : form.selected,
+      collections: form.scope === 'selected' ? form.selected : null,
+      databases: form.scope !== 'dbs' ? undefined : form.dbs.length ? form.dbs : null,
+      in: namesOff ? 'values' : form.in,
       field: form.field.trim() || undefined,
       maxPerCollection: Math.max(1, form.max || 50),
       deep: form.deep
@@ -305,7 +324,7 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
     if (run?.id) void searchApi.searchCancel(run.id).catch(() => {})
   }
 
-  const openQuery = async (coll: string, query: string): Promise<void> => {
+  const openQuery = async (db: string, coll: string, query: string): Promise<void> => {
     if (!useStore.getState().live[connId]) {
       toast('The connection is closed', 'error')
       return
@@ -317,6 +336,17 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
     applyFind(id, { kind: 'find', query, projection: '', sort: '', skip: '', limit: '' }, false)
     await runQuery(id)
     patchTab(id, (t) => (t.loading && !t.docs ? { loading: false } : {}))
+  }
+
+  const exportHits = async (format: 'csv' | 'json'): Promise<void> => {
+    try {
+      const path = await api.saveFile({ title: 'Export matches', defaultPath: `${run?.req.databases === undefined ? db : 'databases'}-matches.${format}`, filters: [{ name: format.toUpperCase(), extensions: [format] }] })
+      if (!path) return
+      await api.writeTextFile(path, format === 'csv' ? hitsCsv(results) : hitsJson(results))
+      toast(`${plural(totalHits, 'document')} written to ${path}`, 'success')
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
   }
 
   const re = useMemo(() => (run ? highlightRegex(run.req) : null), [run?.req])
@@ -331,8 +361,8 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
     <div className="fs">
       <div className="fs-head">
         <Icon name="search" className="fs-head-icon" />
-        <span className="fs-title">Find in Database</span>
-        <span className="fs-db mono faint ellipsis">{db}</span>
+        <span className="fs-title">{db ? 'Find in database' : 'Find in databases'}</span>
+        <span className="fs-db mono faint ellipsis">{db || connName(connId)}</span>
       </div>
 
       <div className="fs-form">
@@ -341,9 +371,10 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
             <Icon name="search" size={15} />
             <input
               className="input"
+              aria-label="Text to find"
               value={form.text}
               autoFocus
-              placeholder={form.type === 'number' ? 'e.g. 42' : form.type === 'objectId' ? 'e.g. 650a1f…' : form.type === 'regex' ? 'e.g. ^ord-\\d+' : 'Value to find in any field'}
+              placeholder={form.type === 'number' ? 'e.g. 42' : form.type === 'objectId' ? 'e.g. 650a1f…' : form.type === 'regex' ? 'e.g. ^ord-\\d+' : form.in === 'values' ? 'Value to find in any field' : form.in === 'names' ? 'Name of a field' : 'Value or name of a field'}
               onChange={(e) => patch({ text: e.target.value })}
               onKeyDown={(e) => e.key === 'Enter' && void start()}
               spellCheck={false}
@@ -351,7 +382,7 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
           </div>
           <div className="segmented fs-types">
             {TYPES.map((t) => (
-              <button key={t.id} className={form.type === t.id ? 'on' : ''} title={t.hint} onClick={() => patch({ type: t.id })}>
+              <button key={t.id} className={form.type === t.id ? 'on' : ''} aria-pressed={form.type === t.id} title={t.hint} onClick={() => patch({ type: t.id })}>
                 {t.label}
               </button>
             ))}
@@ -368,11 +399,19 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
         </div>
 
         <div className="fs-options">
+          <label className="fs-opt" title={namesOff ? 'Numbers and ObjectIds are only searched in values' : undefined}>
+            <span className="faint fs-small">Look at</span>
+            <select className="select small" value={namesOff ? 'values' : form.in} disabled={namesOff} onChange={(e) => patch({ in: e.target.value as Form['in'] })}>
+              <option value="values">Values</option>
+              <option value="names">Field names</option>
+              <option value="both">Values and field names</option>
+            </select>
+          </label>
           <div className={`segmented small ${textOnly ? 'fs-disabled' : ''}`} title={textOnly ? 'Applies to text searches' : undefined}>
-            <button className={form.match === 'contains' ? 'on' : ''} disabled={textOnly} onClick={() => patch({ match: 'contains' })}>
+            <button className={form.match === 'contains' ? 'on' : ''} aria-pressed={form.match === 'contains'} disabled={textOnly} onClick={() => patch({ match: 'contains' })}>
               Contains
             </button>
-            <button className={form.match === 'exact' ? 'on' : ''} disabled={textOnly} onClick={() => patch({ match: 'exact' })}>
+            <button className={form.match === 'exact' ? 'on' : ''} aria-pressed={form.match === 'exact'} disabled={textOnly} onClick={() => patch({ match: 'exact' })}>
               Exact
             </button>
           </div>
@@ -395,15 +434,30 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
           </label>
           <span className="fs-opt-sep" />
           <div className="segmented small">
-            <button className={form.scope === 'all' ? 'on' : ''} onClick={() => patch({ scope: 'all' })}>
-              All collections
-            </button>
-            <button className={form.scope === 'selected' ? 'on' : ''} onClick={() => patch({ scope: 'selected' })}>
-              Selected{form.selected.length ? ` (${form.selected.length})` : '…'}
+            {db && (
+              <>
+                <button className={form.scope === 'all' ? 'on' : ''} aria-pressed={form.scope === 'all'} onClick={() => patch({ scope: 'all' })}>
+                  All collections
+                </button>
+                <button className={form.scope === 'selected' ? 'on' : ''} aria-pressed={form.scope === 'selected'} onClick={() => patch({ scope: 'selected' })}>
+                  Selected{form.selected.length ? ` (${form.selected.length})` : '…'}
+                </button>
+              </>
+            )}
+            <button className={form.scope === 'dbs' ? 'on' : ''} aria-pressed={form.scope === 'dbs'} onClick={() => patch({ scope: 'dbs' })}>
+              {form.dbs.length ? `Databases (${form.dbs.length})` : 'All databases'}
             </button>
           </div>
         </div>
-        {form.scope === 'selected' && <ScopePicker colls={colls} selected={form.selected} onChange={(selected) => patch({ selected })} />}
+        {form.scope === 'selected' && (
+          <ScopePicker what="collections" items={colls.map((c) => ({ name: c.name, icon: c.type === 'view' ? 'view' : 'collection' }))} selected={form.selected} onChange={(selected) => patch({ selected })} />
+        )}
+        {form.scope === 'dbs' && (
+          <>
+            <div className="muted fs-small">{form.dbs.length ? 'Only the ticked databases are searched.' : `All databases of the server except ${SERVER_DBS.join(', ')}. Tick some to search only those.`}</div>
+            <ScopePicker what="databases" items={(databases ?? []).map((d) => ({ name: d.name, icon: 'database' }))} selected={form.dbs} onChange={(dbs) => patch({ dbs })} />
+          </>
+        )}
       </div>
 
       {run && (
@@ -431,6 +485,21 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
                 {errors > 0 && <span className="error-text"> · {errors} failed</span>} · {duration(elapsed)}
               </span>
             )}
+            {!running && totalHits > 0 && (
+              <button
+                className="btn small"
+                aria-haspopup="menu"
+                title="Every match as one line, with database, collection, _id, field and value. Values over 160 characters are shortened."
+                onClick={(e) =>
+                  showMenu(e, [
+                    { label: 'CSV…', onClick: () => void exportHits('csv') },
+                    { label: 'JSON…', onClick: () => void exportHits('json') }
+                  ])
+                }
+              >
+                <Icon name="export" size={12} /> Export matches
+              </button>
+            )}
           </div>
           {running && (
             <div className={`progress fs-progress ${run.total ? '' : 'indeterminate'}`}>
@@ -444,7 +513,7 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
         {!run && (
           <div className="fs-empty">
             <Icon name="search" size={34} />
-            <div className="muted">Search a value across the collections of {db}.</div>
+            <div className="muted">Search {db ? `the collections of ${db}` : 'the databases of this server'}.</div>
             <div className="faint fs-small fs-tips">
               Text matches any string field (fields are learned from a sample of each collection; use <b>Deep scan</b> for rare fields). In <b>Auto</b>, <span className="mono">42</span> also
               matches numbers, a 24-hex id also matches ObjectIds and <span className="mono">/^ord-\d+/i</span> is a regex.
@@ -460,12 +529,13 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
         )}
         {results.map((r) => (
           <Group
-            key={r.coll}
+            key={`${r.db}/${r.coll}`}
             r={r}
+            withDb={run!.req.databases !== undefined}
             re={re}
             max={run!.req.maxPerCollection}
-            onOpen={(h) => void openQuery(r.coll, formatQuery({ _id: h._id }))}
-            onOpenAll={() => void openQuery(r.coll, formatQuery({ _id: { $in: r.hits.map((h) => h._id) } }))}
+            onOpen={(h) => void openQuery(r.db, r.coll, formatQuery({ _id: h._id }))}
+            onOpenAll={() => void openQuery(r.db, r.coll, formatQuery({ _id: { $in: r.hits.map((h) => h._id) } }))}
           />
         ))}
       </div>

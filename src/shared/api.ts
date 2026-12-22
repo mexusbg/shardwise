@@ -16,6 +16,7 @@ import type { ChangeHistoryApi, WriteOptions } from './changeHistoryApi'
 import type { CopyApi } from './copyApi'
 import type { GridFsApi } from './gridfsApi'
 import type { SearchApi, SearchEvents } from './searchApi'
+import type { ObjectsApi } from './objectsApi'
 import type { Collation } from './collation'
 import type { DocIssue } from './docIssues'
 import type { ReferencesApi } from './referencesApi'
@@ -830,7 +831,7 @@ export interface ToolsStatus {
   source?: 'settings' | 'bundled' | 'path' | 'downloaded'
 }
 
-export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi, SharedApi, ReferencesApi {
+export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi, ObjectsApi, SharedApi, ReferencesApi {
   // settings
   getSettings(): AppSettings
   getSession(): SavedSession | null
@@ -880,7 +881,8 @@ export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, Mas
   listDatabases(connId: string): DatabaseInfo[]
   listCollections(connId: string, db: string): CollectionInfo[]
   estimatedCount(connId: string, db: string, coll: string): number
-  createCollection(connId: string, db: string, coll: string): void
+  /** `options` as the `create` command takes them (see collectionForm.ts). */
+  createCollection(connId: string, db: string, coll: string, options?: Doc): void
   dropCollection(connId: string, db: string, coll: string): void
   renameCollection(connId: string, db: string, coll: string, newName: string): void
   dropDatabase(connId: string, db: string): void
@@ -926,7 +928,7 @@ export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, Mas
   /** Newest GitHub release compared with this version (nothing is downloaded). */
   checkForUpdates(): UpdateInfo
   explainAggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions, verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution', run?: RunRef): Doc
-  createView(connId: string, db: string, name: string, viewOn: string, pipeline: Doc[]): void
+  createView(connId: string, db: string, name: string, viewOn: string, pipeline: Doc[], collation?: Doc): void
 
   // index manager (phase 2)
   indexDetails(connId: string, db: string, coll: string): IndexDetail[]

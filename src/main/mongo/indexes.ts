@@ -1,6 +1,10 @@
 import type { Document, MongoClient } from 'mongodb'
 import type { Doc, IndexDetail } from '@shared/api'
+import type { IndexUsageReport, MemberUsage } from '@shared/indexAdvice'
 import { indexType } from '@shared/indexForm'
+import { hasDefaultCollation } from './indexEdit'
+import { dataMembers } from './members'
+import type { ReadMember } from './members'
 
 const codeName = (e: unknown): string | undefined => (e as { codeName?: string }).codeName
 
@@ -91,11 +95,13 @@ export async function indexDetails(client: MongoClient, db: string, coll: string
     if (codeName(e) === 'NamespaceNotFound') return []
     throw e
   }
-  const [sizes, usage, builds] = await Promise.all([indexSizes(client, db, coll), indexUsage(client, db, coll), indexBuilds(client, db, coll)])
+  const [sizes, usage, builds, collated] = await Promise.all([indexSizes(client, db, coll), indexUsage(client, db, coll), indexBuilds(client, db, coll), hasDefaultCollation(client, db, coll)])
   const list: IndexDetail[] = specs.map((s) => {
     const spec = s as Doc & { name: string; key: Doc }
     const u = usage.get(spec.name)
     const d: IndexDetail = { ...spec, type: indexType(spec) }
+    // Said out loud: created again without it, the index would take over the collation of the collection.
+    if (collated && !spec.collation && spec.name !== '_id_') (d as unknown as Doc).collation = { locale: 'simple' }
     if (sizes[spec.name] != null) d.size = sizes[spec.name]
     if (u) {
       d.ops = u.ops
@@ -111,6 +117,69 @@ export async function indexDetails(client: MongoClient, db: string, coll: string
     list.push({ ...spec, type: indexType(spec), building: b.progress, size: sizes[spec.name] })
   }
   return list
+}
+
+/** Both questions go to the same member. */
+const READ = { readPreference: 'primaryPreferred' } as const
+
+async function readUsage(client: MongoClient, db: string, coll: string): Promise<{ host: string; shard?: string; usage: MemberUsage['usage'] }[]> {
+  const docs = await client.db(db).collection(coll).aggregate([{ $indexStats: {} }], READ).toArray()
+  const by = new Map<string, { host: string; shard?: string; usage: MemberUsage['usage'] }>()
+  for (const d of docs) {
+    const host = String(d.host ?? '')
+    const m = by.get(host) ?? { host, ...(d.shard ? { shard: String(d.shard) } : {}), usage: {} }
+    const acc = (d.accesses ?? {}) as { ops?: unknown; since?: Date }
+    m.usage[String(d.name)] = { ops: Number(acc.ops ?? 0), ...(acc.since ? { since: acc.since } : {}) }
+    by.set(host, m)
+  }
+  return [...by.values()]
+}
+
+const reasonOf = (e: unknown): string => (e as Error)?.message || String(e)
+
+/**
+ * How often each index was used, from every member that can be reached: each server counts only its own queries.
+ * `readMember` opens a connection to one member; without it only the member behind `client` is read.
+ */
+export async function indexUsageReport(client: MongoClient, db: string, coll: string, readMember?: ReadMember, error?: string): Promise<IndexUsageReport> {
+  const hello = await client.db('admin').command({ hello: 1 }, READ)
+  if (hello.msg === 'isdbgrid') {
+    const members = await readUsage(client, db, coll)
+    const shardKey = await client
+      .db('config')
+      .collection<Document & { _id: string }>('collections')
+      .findOne({ _id: `${db}.${coll}` })
+      .then((c) => (c && !c.dropped ? (c.key as Doc) : undefined), () => undefined)
+    return { topology: 'sharded', members, ...(shardKey ? { shardKey } : {}) }
+  }
+  const state = (h: Document): MemberUsage['state'] => ((h.isWritablePrimary ?? h.ismaster) ? 'primary' : 'secondary')
+  const hosts = dataMembers(hello)
+  if (!hosts.length) {
+    const [own] = await readUsage(client, db, coll)
+    return { topology: 'standalone', members: own ? [{ ...own, connected: true }] : [] }
+  }
+  if (!readMember) {
+    // $indexStats names the machine, `hello` the member as the replica set knows it.
+    const [own] = await readUsage(client, db, coll)
+    const me = String(hello.me ?? own?.host ?? '')
+    const rest = hosts.filter((h) => h !== me).map((host): MemberUsage => ({ host, error: error ?? 'Not asked', usage: {} }))
+    return { topology: 'replicaSet', members: [{ host: me, connected: true, state: state(hello), usage: own?.usage ?? {} }, ...rest] }
+  }
+  const members = await Promise.all(
+    hosts.map(async (host): Promise<MemberUsage> => {
+      try {
+        return await readMember(host, async (c) => {
+          const [h, [own]] = await Promise.all([c.db('admin').command({ hello: 1 }), readUsage(c, db, coll)])
+          return { host, connected: host === hello.me, state: state(h), usage: own?.usage ?? {} }
+        })
+      } catch (e) {
+        return { host, error: reasonOf(e), usage: {} }
+      }
+    })
+  )
+  if (members.some((m) => !m.error)) return { topology: 'replicaSet', members }
+  // The members' own addresses may not work from here (a tunnel, Docker): the connection itself still does.
+  return indexUsageReport(client, db, coll, undefined, members[0].error)
 }
 
 export async function dropIndex(client: MongoClient, db: string, coll: string, name: string): Promise<void> {

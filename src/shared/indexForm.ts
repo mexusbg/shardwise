@@ -179,6 +179,8 @@ function parseDocText(text: string, what: string): ParsedText {
 
 export interface BuiltIndex {
   keys: Doc
+  /** The keys in the order of the form (an object moves integer-like field names to the front). */
+  pairs: [string, unknown][]
   options: Doc
   errors: string[]
   warnings: string[]
@@ -284,7 +286,7 @@ export function buildIndex(form: IndexForm, existing: ExistingIndexLike[] = []):
     if (rows.length === 1 && rows[0].field.trim() !== '_id') warnings.push('Documents missing the field count as null: only one of them can exist with a unique index')
   }
 
-  return { keys, options, errors, warnings }
+  return { keys, pairs: rows.map(keyEntry), options, errors, warnings }
 }
 
 const keyText = (k: string): string => (IDENT.test(k) ? k : `'${k.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`)
@@ -327,6 +329,9 @@ export function specOptions(spec: Doc): Doc {
     if (col.caseFirst && col.caseFirst !== 'off') c.caseFirst = col.caseFirst
     if (col.numericOrdering) c.numericOrdering = true
     if (col.alternate && col.alternate !== 'non-ignorable') c.alternate = col.alternate
+    if (col.maxVariable && col.maxVariable !== 'punct') c.maxVariable = col.maxVariable
+    if (col.normalization) c.normalization = true
+    if (col.backwards) c.backwards = true
     o.collation = c
   }
   if ('_fts' in key) {
@@ -337,6 +342,7 @@ export function specOptions(spec: Doc): Doc {
   }
   if (spec.wildcardProjection) o.wildcardProjection = spec.wildcardProjection
   for (const k of ['bits', 'min', 'max']) if (spec[k] != null) o[k] = asNumber(spec[k])
+  if (spec.storageEngine) o.storageEngine = spec.storageEngine
   return o
 }
 

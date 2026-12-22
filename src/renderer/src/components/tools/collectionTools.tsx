@@ -8,6 +8,10 @@ import {
   openAggregationTab,
   openCollectionHistoryTab,
   openCompareTab,
+  openMapreduceTab,
+  openFunctionsTab,
+  openSearchindexesTab,
+  openCollstatsTab,
   openGridFsTab,
   openIndexesTab,
   openMaskingTab,
@@ -37,7 +41,7 @@ import { Icon } from '../Icon'
  */
 export type ToolId =
   | 'aggregation' | 'indexes' | 'schema' | 'validation' | 'sql' | 'compare' | 'masking' | 'reschema' | 'history'
-  | 'search' | 'gridfs' | 'shell' | 'playground'
+  | 'collstats' | 'searchindexes' | 'functions' | 'mapreduce' | 'search' | 'gridfs' | 'shell' | 'playground'
   | 'users' | 'server' | 'profiler' | 'tasks' | 'queries'
 
 interface Tool {
@@ -56,6 +60,10 @@ const TOOLS: Record<ToolId, Tool> = {
   indexes: { icon: 'key', command: 'tool.indexes', needs: 'collection', noViews: true, open: (t) => openIndexesTab(t.connId, t.db, t.coll) },
   schema: { icon: 'schema', command: 'tool.schema', needs: 'collection', open: (t) => openSchemaTab(t.connId, t.db, t.coll) },
   validation: { icon: 'shield', command: 'tool.validation', needs: 'collection', noViews: true, open: (t) => openValidationTab(t.connId, t.db, t.coll) },
+  collstats: { icon: 'count', command: 'tool.collstats', needs: 'database', open: (t) => openCollstatsTab(t.connId, t.db, t.isView ? undefined : t.coll || undefined) },
+  searchindexes: { icon: 'search', command: 'tool.searchindexes', needs: 'collection', noViews: true, open: (t) => openSearchindexesTab(t.connId, t.db, t.coll) },
+  functions: { icon: 'code', command: 'tool.functions', needs: 'database', open: (t) => openFunctionsTab(t.connId, t.db) },
+  mapreduce: { icon: 'code', command: 'tool.mapreduce', needs: 'collection', noViews: true, open: (t) => openMapreduceTab(t.connId, t.db, t.coll) },
   compare: { icon: 'compare', command: 'tool.compare', needs: 'collection', open: (t) => openCompareTab(t.connId, t.db, t.coll) },
   masking: { icon: 'mask', command: 'tool.masking', needs: 'collection', open: (t) => openMaskingTab(t.connId, t.db, t.coll) },
   reschema: { icon: 'reschema', command: 'tool.reschema', needs: 'collection', noViews: true, writes: true, open: (t) => openReschemaTab(t.connId, t.db, t.coll) },
@@ -107,7 +115,7 @@ const SEPARATOR: MenuItem = { separator: true }
 /** The tools for one collection or view. */
 export const collectionToolItems = (t: Target | null, keys = false): MenuItem[] => {
   const item = (id: ToolId): MenuItem => toolItem(id, t, { keys })
-  return [item('aggregation'), item('indexes'), item('schema'), item('validation'), SEPARATOR, item('compare'), item('masking'), item('reschema'), SEPARATOR, item('history'), item('sql')]
+  return [item('aggregation'), item('indexes'), item('schema'), item('validation'), item('collstats'), item('searchindexes'), item('mapreduce'), SEPARATOR, item('compare'), item('masking'), item('reschema'), SEPARATOR, item('history'), item('sql')]
 }
 
 /** Everything the Tools button offers: the collection's tools, then those of its database and server. */
@@ -116,7 +124,7 @@ export function allToolItems(t: Target | null): MenuItem[] {
   return [
     ...collectionToolItems(t, true),
     SEPARATOR,
-    { label: t?.db ? `Database ${t.db}` : 'Database', icon: 'database', submenu: [item('search'), item('gridfs')] },
+    { label: t?.db ? `Database ${t.db}` : 'Database', icon: 'database', submenu: [item('search'), item('gridfs'), item('functions')] },
     { label: t ? `Server ${connName(t.connId)}` : 'Server', icon: 'server', submenu: [item('shell'), item('playground'), SEPARATOR, item('users'), item('server'), item('profiler'), item('tasks'), item('queries')] }
   ]
 }

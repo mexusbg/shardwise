@@ -49,7 +49,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .ixm-spin {
   animation: ixm-rot 0.8s linear infinite;
@@ -141,15 +141,9 @@
 .ixm-table tbody tr.sel {
   background: var(--accent-soft);
 }
-.ixm-table tbody tr.is-unused td:first-child {
-  box-shadow: inset 3px 0 0 var(--warn);
-}
-.ixm-table tbody tr.is-building td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-.ixm-table tbody tr.is-hidden .ixm-keys,
 .ixm-table tbody tr.is-hidden .ixm-name {
-  opacity: 0.55;
+  font-weight: 400;
+  color: var(--text-2);
 }
 .ixm-table tbody tr.is-busy {
   opacity: 0.6;
@@ -178,7 +172,7 @@
   padding: 1px 7px;
   border-radius: 10px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   font-size: 11.5px;
   line-height: 18px;
   max-width: 260px;
@@ -215,7 +209,7 @@
   border: 1px solid color-mix(in srgb, var(--c) 28%, transparent);
 }
 .ixm-type.ty-compound {
-  --c: var(--accent);
+  --c: var(--accent-2);
 }
 .ixm-type.ty-text {
   --c: var(--t-string);
@@ -254,7 +248,7 @@
 }
 .ixm-prop.accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   font-weight: 600;
 }
 .ixm-prop.ttl {
@@ -263,7 +257,7 @@
 }
 .ixm-prop.hidden {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -290,24 +284,34 @@
 }
 
 .ixm-usage {
-  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   color: var(--text-2);
+}
+.ixm-usage > span:first-child {
+  white-space: nowrap;
 }
 .ixm-usage b {
   color: var(--text);
 }
+.ixm-why {
+  max-width: 220px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+/* Text colour on the plain row: warn on its own soft background is below 4.5:1 in the light theme. */
 .ixm-unused {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 1px 8px;
-  border-radius: 10px;
-  background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--text);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
-  cursor: help;
+}
+.ixm-unused svg {
+  color: var(--warn);
 }
 .ixm-build {
   display: flex;
@@ -321,14 +325,27 @@
 }
 .ixm-build .mono {
   font-size: 11px;
-  color: var(--accent);
+  color: var(--accent-2);
   white-space: nowrap;
 }
 
-.ixm-actions {
+/* The actions stay in view when the table is wider than the window. */
+.ixm-table .ixm-actions {
+  position: sticky;
+  right: 0;
   white-space: nowrap;
   text-align: right;
   width: 1%;
+  background: var(--bg);
+}
+.ixm-table th.ixm-actions {
+  z-index: 2;
+}
+.ixm-table tbody tr:hover .ixm-actions {
+  background: var(--bg-2);
+}
+.ixm-table tbody tr.sel .ixm-actions {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg);
 }
 .ixm-actions .btn {
   color: var(--text-2);
@@ -343,16 +360,18 @@
   color: var(--danger);
   background: var(--danger-soft);
 }
-.ixm-table tbody tr .ixm-actions .btn {
-  opacity: 0.55;
+.ixm-dropped {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 0;
 }
-.ixm-table tbody tr:hover .ixm-actions .btn,
-.ixm-table tbody tr.sel .ixm-actions .btn,
-.ixm-table tbody tr .ixm-actions .btn.on {
-  opacity: 1;
-}
-.ixm-table tbody tr .ixm-actions .btn:disabled {
-  opacity: 0.25;
+.ixm-dropped-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 /* ---------- Create index dialog ---------- */
@@ -512,31 +531,40 @@
   flex-direction: column;
   gap: 4px;
 }
-.ixf-msg {
+.ixf-changes {
+  margin: 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.ixd {
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: 6px 10px;
+  flex-direction: column;
+  gap: 8px;
+}
+.ixd-scroll {
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  font-size: 12.5px;
-  line-height: 1.45;
 }
-.ixf-msg svg {
-  margin-top: 2px;
+.ixd-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
 }
-.ixf-msg.error {
-  background: var(--danger-soft);
-  color: var(--danger);
+.ixd-scroll th,
+.ixd-scroll td {
+  padding: 4px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
 }
-.ixf-msg.error span {
-  color: var(--text);
+.ixd-scroll th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-2);
 }
-.ixf-msg.warn {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-.ixf-msg.warn span {
-  color: var(--text);
+.ixd-scroll .num {
+  text-align: right;
 }
 .ixf-load {
   display: flex;

@@ -60,7 +60,7 @@ export async function explainAggregate(
   return checkExplain(report) as Doc
 }
 
-export async function createView(client: MongoClient, db: string, name: string, viewOn: string, pipeline: Doc[]): Promise<void> {
+export async function createView(client: MongoClient, db: string, name: string, viewOn: string, pipeline: Doc[], collation?: Doc): Promise<void> {
   if (!name.trim()) throw new Error('View name is required')
-  await client.db(db).createCollection(name, { viewOn, pipeline: pipeline as Document[] })
+  await client.db(db).createCollection(name, { viewOn, pipeline: pipeline as Document[], ...(collation ? { collation: collation as unknown as CollationOptions } : {}) })
 }

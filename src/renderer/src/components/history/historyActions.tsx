@@ -3,7 +3,7 @@ import type { ReactElement } from 'react'
 import type { HistoryEntry, HistoryFilter, QueryPayload, SavedQueryEntry } from '@shared/api'
 import { hintLabel } from '@shared/hint'
 import { api } from '../../lib/api'
-import { connect, dbKey, errorText, openAggregationTab, openCollectionTab, patchTab, toast, useStore } from '../../state/store'
+import { connect, dbKey, errorText, liveOf, openAggregationTab, openCollectionTab, patchTab, toast, useStore } from '../../state/store'
 import { runQuery, syncTextToVqb } from '../../state/queryActions'
 import { confirmDialog, Modal, openModal } from '../Modal'
 import { fmtDate, fmtDateTime } from '../../lib/datetime'
@@ -16,7 +16,7 @@ export const isSaved = (e: AnyEntry): e is SavedQueryEntry => 'name' in e
 /** Live connection id of a saved connection config, if connected. */
 export function liveConnId(configId?: string): string | null {
   if (!configId) return null
-  return Object.values(useStore.getState().live).find((l) => l.configId === configId)?.connId ?? null
+  return liveOf(configId)?.connId ?? null
 }
 
 export const configIdOf = (connId: string): string | undefined => useStore.getState().live[connId]?.configId

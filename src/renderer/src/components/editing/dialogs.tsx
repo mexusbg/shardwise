@@ -54,6 +54,10 @@ const plural = (n: number, w: string): string => `${n.toLocaleString()} ${w}${n 
 export const targetName = (tab: Pick<QueryTab, 'connId' | 'db' | 'coll'>): string => `${connName(tab.connId)} · ${tab.db}.${tab.coll}`
 
 export function canWrite(tab: QueryTab): boolean {
+  if (tab.resultOf) {
+    toast('why' in tab.resultOf ? tab.resultOf.why : `This is a result. Right-click the document and choose “Edit in ${tab.resultOf.coll}…”.`, 'why' in tab.resultOf ? 'error' : 'info')
+    return false
+  }
   if (tab.isView) {
     toast('Views are read-only', 'error')
     return false
@@ -733,6 +737,15 @@ async function openAt(place: DocPlace, id: unknown): Promise<OpenedDocument | nu
 }
 
 export async function editDocumentDialog(tab: QueryTab, docIndex: number): Promise<void> {
+  const from = tab.resultOf
+  if (from) {
+    // A result may lack fields or have computed ones: the stored document is read and edited.
+    if ('why' in from) return toast(from.why, 'error')
+    const id = tab.docs?.[docIndex]?._id
+    if (id === undefined) return toast('This document has no _id in the results, so it cannot be opened', 'error')
+    await editDocumentAt({ connId: tab.connId, db: tab.db, coll: from.coll }, id, 'Document updated. Run the pipeline again to see it in the result')
+    return
+  }
   if (!canWrite(tab)) return
   const opened = await openStored(tab, docIndex)
   if (opened) void openModal<void>((close) => (
@@ -748,12 +761,12 @@ export async function editDocumentDialog(tab: QueryTab, docIndex: number): Promi
     ))
 }
 
-/** The document editor outside a query tab (Compare); resolves true when the document was saved. */
-export async function editDocumentAt(place: DocPlace, id: unknown): Promise<boolean> {
+/** The document editor outside a query tab (Compare, results); resolves true when the document was saved. */
+export async function editDocumentAt(place: DocPlace, id: unknown, done = 'Document updated'): Promise<boolean> {
   if (!guardWrite(place.connId)) return false
   const opened = await openAt(place, id)
   if (!opened) return false
-  return (await openModal<boolean>((close) => <DocEditorBody place={place} opened={opened} onSaved={(_, r) => doneToast(place, 'Document updated', r.undo)} onDone={close} />)) ?? false
+  return (await openModal<boolean>((close) => <DocEditorBody place={place} opened={opened} onSaved={(_, r) => doneToast(place, done, r.undo)} onDone={close} />)) ?? false
 }
 
 export async function viewDocumentDialog(tab: QueryTab, docIndex: number): Promise<void> {

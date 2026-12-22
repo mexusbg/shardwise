@@ -47,6 +47,7 @@ import { gridFsHandlers } from './gridfs/gridfs'
 import type { GridFs } from './gridfs/gridfs'
 import { searchHandlers } from './search/search'
 import type { Searches } from './search/search'
+import type { Objects } from './objects/service'
 import type { TaskService } from './tasks/service'
 import { assertJobWritable } from './mongo/readOnly'
 import { assertDataStays, assertTextMayLeave, SensitiveError } from './sensitive'
@@ -88,6 +89,7 @@ export function createApi(
   gridfs: GridFs,
   searches: Searches,
   changes: ChangeHistory,
+  objects: Objects,
   win: () => BrowserWindow | null
 ): Handlers {
   /** Query time limit: the connection's override, else the preference. */
@@ -116,7 +118,7 @@ export function createApi(
   const writable = (connId: string, action: string): void => mgr.assertWritable(connId, action)
   /** Text on its way to the clipboard or a file. */
   const leaving = (origin: DataOrigin | undefined, action: string): void =>
-    assertTextMayLeave(origin, mgr.liveConnections().map(({ connId }) => ({ connId, ...mgr.config(connId) })), action)
+    assertTextMayLeave(origin, mgr.openConfigs(), action)
   const mongosh = new MongoshLauncher(mgr, async () => (await store.getSettings()).mongoshPath)
   /** Connect attempts still in progress, by the renderer's attempt id (Cancel in the progress dialog). */
   const attempts = new Map<string, AbortController>()
@@ -144,7 +146,10 @@ export function createApi(
       mgr.applySaved(saved)
       return saved
     },
-    deleteConnection: (id) => store.deleteConnection(id),
+    deleteConnection: async (id) => {
+      await store.deleteConnection(id)
+      await objects.forgetConnection(id).catch((e) => console.error('Notes of the deleted connection were not removed:', e))
+    },
     setConnectionStarred: (id, starred) => store.setConnectionStarred(id, starred),
     reorderConnections: (ids) => store.reorderConnections(ids),
     exportConnectionsToFile: async (ids, path, o) => {
@@ -201,7 +206,7 @@ export function createApi(
     listDatabases: (connId) => ops.listDatabases(mgr.get(connId), mgr.config(connId)),
     listCollections: (connId, db) => ops.listCollections(mgr.get(connId), db),
     estimatedCount: (connId, db, coll) => ops.estimatedCount(mgr.get(connId), db, coll),
-    createCollection: (connId, db, coll) => ops.createCollection(mgr.get(connId), db, coll),
+    createCollection: (connId, db, coll, options) => ops.createCollection(mgr.get(connId), db, coll, options),
     dropCollection: (connId, db, coll) => ops.dropCollection(mgr.get(connId), db, coll),
     renameCollection: (connId, db, coll, n) => ops.renameCollection(mgr.get(connId), db, coll, n),
     dropDatabase: (connId, db) => ops.dropDatabase(mgr.get(connId), db),
@@ -230,7 +235,7 @@ export function createApi(
       return analyzeSchema(res.docs, opts)
     },
     explainAggregate: async (connId, db, coll, pipeline, opts, verbosity, run) => runs.run(connId, run, opts?.maxTimeMS ?? (await timeout(connId)), (o) => aggregation.explainAggregate(mgr.get(connId), db, coll, pipeline, opts, verbosity, o)),
-    createView: (connId, db, name, viewOn, pipeline) => aggregation.createView(mgr.get(connId), db, name, viewOn, pipeline),
+    createView: (connId, db, name, viewOn, pipeline, collation) => aggregation.createView(mgr.get(connId), db, name, viewOn, pipeline, collation),
 
     indexDetails: (connId, db, coll) => indexes.indexDetails(mgr.get(connId), db, coll),
     dropIndex: (connId, db, coll, name) => indexes.dropIndex(mgr.get(connId), db, coll, name),
@@ -411,6 +416,7 @@ export function createApi(
     },
     ...searchHandlers(searches),
     ...changeHistoryHandlers(changes),
+    ...objects.handlers(runs),
     ...referenceHandlers(runs, (connId) => mgr.get(connId), timeout)
   }
 }

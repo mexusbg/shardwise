@@ -25,6 +25,8 @@ interface Live {
   guarded: MongoClient
   tunnel?: Tunnel
   config: ConnectionConfig
+  /** host:port when this is only one server of the saved connection's replica set. */
+  member?: string
   /** Browser sign-in: its tokens live as long as the connection is open. */
   oidc?: OidcSession
 }
@@ -278,6 +280,8 @@ export interface ConnectOptions {
   signal?: AbortSignal
   /** Nobody is there to sign in (scheduled tasks, MCP clients): the browser is not opened. */
   unattended?: boolean
+  /** host:port when only this member of the replica set is opened. */
+  member?: string
 }
 
 /** What a browser sign-in needs from the app. */
@@ -332,7 +336,7 @@ export class ConnectionManager {
       const info = await serverInfo(client)
       if (signal?.aborted) throw new ConnectCancelled()
       progress({ name: 'Server info', state: 'ok', detail: `MongoDB ${info.version} · ${info.topology}` })
-      const live: Live = { client, tunnel, config: cfg, guarded: client, oidc }
+      const live: Live = { client, tunnel, config: cfg, guarded: client, member: o.member, oidc }
       live.guarded = readOnlyClient(
         client,
         () => live.config.name,
@@ -437,13 +441,25 @@ export class ConnectionManager {
   applySaved(cfg: ConnectionConfig): void {
     for (const l of this.live.values()) {
       if (l.config.id !== cfg.id) continue
-      l.config = { ...l.config, name: cfg.name, color: cfg.color, readOnly: cfg.readOnly, sensitive: cfg.sensitive, databases: cfg.databases, overrides: cfg.overrides, exposeToMcp: cfg.exposeToMcp, shellStartupScript: cfg.shellStartupScript }
+      l.config = { ...l.config, name: l.member ? `${cfg.name} · ${l.member}` : cfg.name, color: cfg.color, readOnly: cfg.readOnly, sensitive: cfg.sensitive, databases: cfg.databases, overrides: cfg.overrides, exposeToMcp: cfg.exposeToMcp, shellStartupScript: cfg.shellStartupScript }
     }
   }
 
-  /** Open connections and the saved config each belongs to. */
+  /** Open connections and the saved config each belongs to; not the ones to a single member, which would run tasks on that server. */
   liveConnections(): { connId: string; configId: string }[] {
-    return [...this.live].map(([connId, l]) => ({ connId, configId: l.config.id }))
+    return [...this.live].filter(([, l]) => !l.member).map(([connId, l]) => ({ connId, configId: l.config.id }))
+  }
+
+  /** Name of the saved connection; `config().name` of a single member also names the member. */
+  savedName(connId: string): string {
+    const name = this.config(connId).name
+    const member = this.live.get(connId)?.member
+    return member ? name.slice(0, -` · ${member}`.length) : name
+  }
+
+  /** The settings of everything that is open, single members included: what must not leave the app depends on them. */
+  openConfigs(): (ConnectionConfig & { connId: string })[] {
+    return [...this.live].map(([connId, l]) => ({ ...l.config, connId }))
   }
 
   /** URI + tunnel info for external tools (mongodump / mongorestore). */

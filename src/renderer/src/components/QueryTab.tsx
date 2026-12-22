@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { collectPaths } from '@shared/docPaths'
 import type { TableLayout } from '@shared/tableLayout'
-import { collKey, connName, openAggregationTab, patchTab, toast, useStore } from '../state/store'
+import { collKey, connName, openAggregationTab, openSchemaTab, patchTab, toast, useStore } from '../state/store'
 import type { QueryTab as Tab, ViewMode } from '../state/store'
 import {
   clearDefaultQuery,
@@ -317,6 +317,7 @@ function ResultToolbar({ tab }: { tab: Tab }): ReactElement {
               { label: 'Update Documents…', icon: 'update', disabled: readOnly, shortcut: shortcutLabel('query.updateDocuments'), onClick: () => updateDocumentsDialog(tab) },
               { separator: true },
               { label: 'Open in Pipeline Editor', icon: 'aggregate', shortcut: shortcutLabel('query.openPipeline'), onClick: () => openInPipeline(tab) },
+              { label: 'Analyze Schema of This Query', icon: 'schema', shortcut: shortcutLabel('query.openSchema'), onClick: () => openInSchema(tab) },
               { label: 'Explain with AI…', icon: 'sparkle', onClick: () => void explainQueryWithAi(tab) },
               { separator: true },
               { label: 'Export Result…', icon: 'export', shortcut: shortcutLabel('query.export'), onClick: () => void openTabExport(tab) },
@@ -398,6 +399,12 @@ function openInPipeline(tab: Tab): void {
   })
 }
 
+/** Schema of the documents the filter in the query bar finds; without a filter, of the collection. */
+function openInSchema(tab: Tab): void {
+  const filter = tab.queryText.trim()
+  openSchemaTab(tab.connId, tab.db, tab.coll, /^(\{\s*\})?$/.test(filter) ? undefined : filter)
+}
+
 /** Keyboard commands of the active collection tab (Settings → Shortcuts → Collection tab). */
 function useQueryTabCommands(tab: Tab, root: React.RefObject<HTMLDivElement | null>): void {
   const active = useStore((s) => s.activeTab === tab.id)
@@ -467,7 +474,8 @@ function useQueryTabCommands(tab: Tab, root: React.RefObject<HTMLDivElement | nu
       if (tab.isView || connLocked) return false
       patchTab(tab.id, { readOnly: !tab.readOnly })
     },
-    'query.openPipeline': () => openInPipeline(tab)
+    'query.openPipeline': () => openInPipeline(tab),
+    'query.openSchema': () => openInSchema(tab)
   })
 }
 

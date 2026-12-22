@@ -3,6 +3,7 @@ import { ObjectId } from 'mongodb'
 import type { Document, Filter, MongoClient } from 'mongodb'
 import { shellText } from '@shared/bsonValue'
 import type { Doc } from '@shared/api'
+import { SERVER_DBS } from '@shared/searchApi'
 import type { SearchApi, SearchCollectionResult, SearchEvent, SearchHit, SearchMatch, SearchRequest } from '@shared/searchApi'
 import { RAW_TYPES } from '../mongo/ops'
 
@@ -17,7 +18,7 @@ const MAX_PATHS = 400
 const MAX_MATCHES_PER_DOC = 20
 const VALUE_TEXT = 160
 
-type Kind = SearchMatch['type']
+type Kind = Exclude<SearchMatch['type'], 'name'>
 
 /** One way the search text can match a value. */
 export type Probe = { kind: 'string'; test: (s: string) => boolean; query: unknown } | { kind: 'number'; value: number } | { kind: 'objectId'; value: ObjectId }
@@ -116,6 +117,41 @@ function testValue(v: unknown, probes: Probe[]): Kind | null {
 
 const shorten = (s: string): string => (s.length > VALUE_TEXT ? `${s.slice(0, VALUE_TEXT - 1)}…` : s)
 
+/** Tests for the names of fields, from the same text; numbers and ids are no names. */
+export function buildNameTest(req: Pick<SearchRequest, 'text' | 'type' | 'match' | 'caseSensitive'>): (name: string) => boolean {
+  if (req.type === 'number' || req.type === 'objectId') throw new Error('Field names are text: choose Auto, String or Regex')
+  const tests = buildProbes(req).flatMap((p) => (p.kind === 'string' ? [p.test] : []))
+  return (name) => tests.some((t) => t(name))
+}
+
+/** Fields whose own name matches, with their concrete paths; each field of an array's documents is given once. */
+export function matchNames(doc: Doc, test: (name: string) => boolean, field?: string): SearchMatch[] {
+  const out: SearchMatch[] = []
+  const seen = new Set<string>()
+  const walk = (v: unknown, path: string[], logical: string[], depth: number): void => {
+    if (out.length >= MAX_MATCHES_PER_DOC || depth > MAX_DEPTH) return
+    if (Array.isArray(v)) return v.forEach((x, i) => walk(x, [...path, String(i)], logical, depth + 1))
+    if (!v || typeof v !== 'object' || bsonType(v) || v instanceof Date) return
+    for (const [key, x] of Object.entries(v as Doc)) {
+      const at = [...logical, key].join('.')
+      if (test(key) && !seen.has(at) && (!field || at === field) && out.length < MAX_MATCHES_PER_DOC) {
+        seen.add(at)
+        out.push({ path: [...path, key].join('.'), value: shorten(typeof x === 'string' ? x : shellText(x)), type: 'name' })
+      }
+      walk(x, [...path, key], [...logical, key], depth + 1)
+    }
+  }
+  walk(doc, [], [], 0)
+  return out
+}
+
+/** Dot paths of the sampled documents whose last name matches. */
+function namedPaths(docs: Doc[], test: (name: string) => boolean): Set<string> {
+  const out = new Set<string>()
+  for (const d of docs) for (const m of matchNames(d, test)) out.add(m.path.split('.').filter((p) => !/^\d+$/.test(p)).join('.'))
+  return out
+}
+
 /** Leaf values of a document that match, with their concrete paths (array positions included). */
 export function matchDoc(doc: Doc, probes: Probe[], field?: string): SearchMatch[] {
   const out: SearchMatch[] = []
@@ -170,6 +206,12 @@ export function buildFilter(paths: Record<Kind, Set<string>>, probes: Probe[]): 
   return or.length === 1 ? or[0] : { $or: or }
 }
 
+interface Wanted {
+  /** Values to find; empty when only names are searched. */
+  probes: Probe[]
+  name?: (name: string) => boolean
+}
+
 export class Searches {
   private ctrls = new Map<string, AbortController>()
 
@@ -188,7 +230,7 @@ export class Searches {
 
   start(req: SearchRequest): string {
     const client = this.mgr.get(req.connId)
-    const probes = buildProbes(req)
+    const what: Wanted = { probes: req.in === 'names' ? [] : buildProbes(req), name: req.in === 'names' || req.in === 'both' ? buildNameTest(req) : undefined }
     const field = req.field?.trim() || undefined
     const max = Math.max(1, Math.min(10_000, Math.floor(req.maxPerCollection) || 50))
     const searchId = randomUUID()
@@ -199,28 +241,32 @@ export class Searches {
       let state: 'done' | 'cancelled' | 'error' = 'done'
       let error: string | undefined
       try {
-        const db = client.db(req.db)
-        let colls = req.collections
-        if (!colls) {
-          const list = await db.listCollections({}, { nameOnly: true, authorizedCollections: true }).toArray()
-          colls = list
-            .filter((c) => c.type !== 'view' && !c.name.startsWith('system.'))
-            .map((c) => c.name)
-            .sort((a, b) => a.localeCompare(b))
+        const dbs = req.databases === undefined ? [req.db] : (req.databases ?? (await this.databases(client)))
+        const several = req.databases !== undefined
+        const queue: { db: string; coll: string }[] = []
+        for (const db of dbs) {
+          if (ctrl.signal.aborted) break
+          try {
+            for (const coll of (!several && req.collections) || (await this.collections(client, db))) queue.push({ db, coll })
+          } catch (e) {
+            // One database that cannot be read does not stop the others.
+            if (!several) throw e
+            this.emit({ searchId, kind: 'collection', result: { db, coll: '', hits: [], truncated: false, paths: 0, ms: 0, error: (e as Error).message || String(e) } })
+          }
         }
-        const queue = [...colls]
         const current = new Set<string>()
         let done = 0
-        const total = colls.length
+        const total = queue.length
         const progress = (): void => this.emit({ searchId, kind: 'progress', done, total, current: [...current] })
         progress()
         const worker = async (): Promise<void> => {
           while (queue.length && !ctrl.signal.aborted) {
-            const coll = queue.shift()!
-            current.add(coll)
+            const { db, coll } = queue.shift()!
+            const label = several ? `${db}.${coll}` : coll
+            current.add(label)
             progress()
-            const result = await this.searchCollection(client, req.db, coll, probes, field, max, req.deep, ctrl.signal)
-            current.delete(coll)
+            const result = await this.searchCollection(client, db, coll, what, field, max, req.deep, ctrl.signal)
+            current.delete(label)
             done++
             if (ctrl.signal.aborted) break
             if (result.hits.length || result.error) this.emit({ searchId, kind: 'collection', result })
@@ -243,12 +289,27 @@ export class Searches {
     return searchId
   }
 
-  async searchCollection(client: MongoClient, db: string, coll: string, probes: Probe[], field: string | undefined, max: number, deep: boolean, signal: AbortSignal): Promise<SearchCollectionResult> {
+  /** Without the right to list all databases the server gives the ones the user may read. */
+  private async databases(client: MongoClient): Promise<string[]> {
+    const { databases } = await client.db('admin').admin().listDatabases({ nameOnly: true })
+    return databases.map((d) => d.name).filter((n) => !SERVER_DBS.includes(n)).sort((a, b) => a.localeCompare(b))
+  }
+
+  private async collections(client: MongoClient, db: string): Promise<string[]> {
+    const list = await client.db(db).listCollections({}, { nameOnly: true, authorizedCollections: true }).toArray()
+    return list
+      .filter((c) => c.type !== 'view' && !c.name.startsWith('system.'))
+      .map((c) => c.name)
+      .sort((a, b) => a.localeCompare(b))
+  }
+
+  async searchCollection(client: MongoClient, db: string, coll: string, { probes, name }: Wanted, field: string | undefined, max: number, deep: boolean, signal: AbortSignal): Promise<SearchCollectionResult> {
     const t0 = Date.now()
     const c = client.db(db).collection(coll)
     const hits: SearchHit[] = []
     let truncated = false
     let pathCount = 0
+    const matchesOf = (d: Doc): SearchMatch[] => [...(name ? matchNames(d, name, field) : []), ...(probes.length ? matchDoc(d, probes, field) : [])]
     try {
       if (deep) {
         const filter = field ? ({ [field]: { $exists: true } } as Filter<Document>) : {}
@@ -257,7 +318,7 @@ export class Searches {
         try {
           for await (const d of cursor) {
             if (signal.aborted) break
-            const matches = matchDoc(d as Doc, probes, field)
+            const matches = matchesOf(d as Doc)
             if (!matches.length) continue
             if (hits.length >= max) {
               truncated = true
@@ -270,33 +331,38 @@ export class Searches {
         }
       } else {
         let paths: Record<Kind, Set<string>>
-        if (field) paths = { string: new Set([field]), number: new Set([field]), objectId: new Set([field]) }
-        else {
+        let named: Set<string>
+        if (field) {
+          paths = { string: new Set([field]), number: new Set([field]), objectId: new Set([field]) }
+          named = new Set(name?.(field.split('.').at(-1)!) ? [field] : [])
+        } else {
           const sample = (await c.aggregate([{ $sample: { size: SAMPLE } }], { ...RAW_TYPES, maxTimeMS: 30_000, signal }).toArray()) as Doc[]
           paths = typedPaths(sample)
+          named = name ? namedPaths(sample, name) : new Set()
         }
-        pathCount = new Set([...paths.string, ...paths.number, ...paths.objectId]).size
-        const filter = buildFilter(paths, probes)
+        pathCount = new Set([...named, ...(probes.length ? [...paths.string, ...paths.number, ...paths.objectId] : [])]).size
+        const either = [buildFilter(paths, probes), ...[...named].slice(0, MAX_PATHS).map((p): Doc => ({ [p]: { $exists: true } }))].filter((f) => f !== null)
+        const filter = either.length > 1 ? { $or: either } : either[0]
         if (filter && !signal.aborted) {
           const docs = (await c.find(filter as Filter<Document>, { ...RAW_TYPES, limit: max + 1, signal }).toArray()) as Doc[]
           truncated = docs.length > max
           for (const d of docs.slice(0, max)) {
-            const matches = matchDoc(d, probes, field)
+            const matches = matchesOf(d)
             // Equality on an array field matches the array itself; keep the hit with the field path.
-            hits.push({ _id: d._id, matches: matches.length ? matches : [{ path: field ?? '', value: '', type: probes[0].kind }] })
+            hits.push({ _id: d._id, matches: matches.length ? matches : [{ path: field ?? '', value: '', type: probes[0]?.kind ?? 'name' }] })
           }
         }
       }
-      return { coll, hits, truncated, paths: pathCount, ms: Date.now() - t0 }
+      return { db, coll, hits, truncated, paths: pathCount, ms: Date.now() - t0 }
     } catch (e) {
-      return { coll, hits, truncated, paths: pathCount, ms: Date.now() - t0, error: (e as Error).message || String(e) }
+      return { db, coll, hits, truncated, paths: pathCount, ms: Date.now() - t0, error: (e as Error).message || String(e) }
     }
   }
 }
 
 type Handlers = { [K in keyof SearchApi]: (...args: Parameters<SearchApi[K]>) => Promise<ReturnType<SearchApi[K]>> | ReturnType<SearchApi[K]> }
 
-/** IPC handlers for Find in Database; spread into the api object. */
+/** IPC handlers of the search; spread into the api object. */
 export function searchHandlers(s: Searches): Handlers {
   return {
     searchStart: (req) => s.start(req),

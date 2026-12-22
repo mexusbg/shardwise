@@ -400,17 +400,6 @@
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
-.sv-table th.sortable {
-  cursor: pointer;
-}
-.sv-table th.sortable:hover,
-.sv-table th.sorted {
-  color: var(--text-2);
-}
-.sv-sort {
-  font-size: 8px;
-  margin-left: 4px;
-}
 .sv-table td {
   padding: 5px 10px;
   border-bottom: 1px solid var(--border);
@@ -762,14 +751,12 @@
   padding: 5px 12px;
   cursor: pointer;
   font-size: 12px;
-  border-left: 2px solid transparent;
 }
 .vl-fail:hover {
   background: var(--bg-hover);
 }
 .vl-fail.sel {
   background: var(--accent-soft);
-  border-left-color: var(--accent);
 }
 .vl-fail .mono {
   flex: none;

@@ -10,6 +10,7 @@ import {
   openCompareTab,
   openCollectionTab,
   openMigrationTab,
+  openSearchTab,
   refreshCollections,
   refreshDatabases,
   reloadConnections,
@@ -22,13 +23,18 @@ import type { LiveConn, TreeClipboard } from '../../state/store'
 import { requestDisconnect } from '../../state/tabs'
 import type { MenuItem } from '../ContextMenu'
 import { promptDialog } from '../Modal'
+import { openCreateCollectionDialog, openCreateViewDialog } from '../objects/CreateCollectionDialog'
 import { editConnection } from '../connections/ConnectionEditor'
+import { markDialog } from '../objects/MarkDialog'
+import { memberDialog } from '../objects/MemberDialog'
+import { markRenamed } from '../../state/marks'
 import { openPasteDialog } from '../copy/PasteDialog'
 import { openInMongosh } from '../shell/openInMongosh'
 import { toolItem } from '../tools/collectionTools'
 import type { ToolId } from '../tools/collectionTools'
 import { openExportDialog, openImportDialog } from '../transfer/TransferDialogs'
 import { dropCollections, dropDatabases, SYSTEM_DBS } from './dropDialogs'
+import { canEmpty, emptyCollectionsDialog } from './emptyDialog'
 
 const nameRule = (v: string): string | null => {
   if (!v.trim()) return 'Name is required'
@@ -45,30 +51,25 @@ const dbNameRule = (v: string): string | null => {
 const SEPARATOR: MenuItem = { separator: true }
 
 async function addCollection(connId: string, db: string): Promise<void> {
-  const name = await promptDialog({ title: 'Add collection', label: `New collection in ${db}`, validate: nameRule, confirmLabel: 'Create' })
+  if (!(await openCreateCollectionDialog({ connId, db }))) return
+  await refreshCollections(connId, db)
+  toggleExpanded(dbKey(connId, db), true)
+}
+
+async function addView(connId: string, db: string, source: string): Promise<void> {
+  const name = await openCreateViewDialog({ connId, db, source })
   if (!name) return
-  try {
-    await api.createCollection(connId, db, name)
-    await refreshCollections(connId, db)
-    toggleExpanded(dbKey(connId, db), true)
-  } catch (e) {
-    toast(errorText(e), 'error')
-  }
+  await refreshCollections(connId, db)
+  toast(`View ${name} created`, 'success')
 }
 
 async function addDatabase(connId: string): Promise<void> {
   const db = await promptDialog({ title: 'Add database', label: 'Database name', validate: dbNameRule, confirmLabel: 'Next' })
   if (!db) return
-  const coll = await promptDialog({ title: 'Add database', label: `MongoDB creates a database with its first collection. Collection name in ${db}:`, validate: nameRule, confirmLabel: 'Create' })
-  if (!coll) return
-  try {
-    await api.createCollection(connId, db, coll)
-    await refreshDatabases(connId)
-    await refreshCollections(connId, db)
-    toggleExpanded(dbKey(connId, db), true)
-  } catch (e) {
-    toast(errorText(e), 'error')
-  }
+  if (!(await openCreateCollectionDialog({ connId, db, newDatabase: true }))) return
+  await refreshDatabases(connId)
+  await refreshCollections(connId, db)
+  toggleExpanded(dbKey(connId, db), true)
 }
 
 async function renameCollection(connId: string, db: string, name: string): Promise<void> {
@@ -76,6 +77,7 @@ async function renameCollection(connId: string, db: string, name: string): Promi
   if (!next || next === name) return
   try {
     await api.renameCollection(connId, db, name, next)
+    await markRenamed(connId, db, name, next).catch(() => toast('The colour and note stay with the old name.', 'info'))
     await refreshCollections(connId, db)
   } catch (e) {
     toast(errorText(e), 'error')
@@ -136,7 +138,15 @@ export function connMenu(l: LiveConn): MenuItem[] {
     tool('shell', 'Open shell'),
     { label: 'Open in mongosh', icon: 'terminal', onClick: () => void openInMongosh(l.connId) },
     tool('playground', 'Open playground'),
+    { label: 'Find in databases…', icon: 'search', onClick: () => void openSearchTab(l.connId) },
     { label: 'Server tools', icon: 'builder', submenu: [tool('users'), tool('server'), tool('profiler'), tool('tasks'), tool('queries')] },
+    {
+      label: 'Connect to one member…',
+      icon: 'plug',
+      disabled: !l.topology.startsWith('Replica set'),
+      hint: l.topology.startsWith('Replica set') ? undefined : 'Not a replica set',
+      onClick: () => void memberDialog(l.connId)
+    },
     SEPARATOR,
     { label: 'Add database…', icon: 'plus', disabled: ro, hint: readOnlyHint(ro), onClick: () => addDatabase(l.connId) },
     pasteItem(l.connId),
@@ -185,11 +195,12 @@ export function dbMenu(connId: string, db: string): MenuItem[] {
     {
       label: 'Database tools',
       icon: 'builder',
-      submenu: [tool('history'), tool('gridfs'), tool('profiler'), tool('users'), SEPARATOR, { label: 'Open in mongosh', icon: 'terminal', onClick: () => void openInMongosh(connId, db) }]
+      submenu: [tool('collstats'), tool('history'), tool('gridfs'), tool('functions'), tool('profiler'), tool('users'), SEPARATOR, { label: 'Open in mongosh', icon: 'terminal', onClick: () => void openInMongosh(connId, db) }]
     },
     SEPARATOR,
     { label: 'Refresh', icon: 'refresh', onClick: () => refreshCollections(connId, db) },
     { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(db, 'app') },
+    { label: 'Colour and note…', icon: 'bookmark', onClick: () => markDialog(connId, db) },
     SEPARATOR,
     { label: 'Drop database…', icon: 'trash', danger: true, disabled: ro || system, hint: system ? 'The server needs this database' : readOnlyHint(ro), onClick: () => void dropDatabases(connId, [db]) }
   ]
@@ -210,9 +221,10 @@ export function collMenu(connId: string, db: string, c: CollectionInfo): MenuIte
     {
       label: 'More tools',
       icon: 'builder',
-      submenu: [tool('validation'), tool('compare'), tool('masking'), tool('reschema'), SEPARATOR, tool('history'), tool('sql'), tool('queries')]
+      submenu: [tool('collstats'), tool('searchindexes'), tool('validation'), tool('mapreduce'), tool('compare'), tool('masking'), tool('reschema'), SEPARATOR, tool('history'), tool('sql'), tool('queries')]
     },
     SEPARATOR,
+    { label: 'Create view…', icon: 'view', disabled: ro, hint: readOnlyHint(ro), onClick: () => void addView(connId, db, c.name) },
     { label: 'Copy collection', icon: 'copy', onClick: () => copyToClipboard({ kind: 'collection', connId, db, colls: [c.name] }) },
     pasteItem(connId, db),
     { label: 'Export…', icon: 'export', onClick: () => openExportDialog({ connId, db, collections: [c.name] }) },
@@ -220,8 +232,21 @@ export function collMenu(connId: string, db: string, c: CollectionInfo): MenuIte
     { label: `${TOOL_NAMES.toSql}…`, icon: 'sql', disabled: isView, hint: isView ? viewHint : undefined, onClick: () => openMigrationTab(connId, db, { direction: 'toSql', collections: [c.name] }) },
     SEPARATOR,
     { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(c.name, 'app') },
+    { label: 'Colour and note…', icon: 'bookmark', onClick: () => markDialog(connId, db, c.name) },
     { label: 'Rename…', icon: 'edit', disabled: isView || ro, hint: viewHint, onClick: () => void renameCollection(connId, db, c.name) },
     SEPARATOR,
+    ...(isView
+      ? []
+      : [
+          {
+            label: 'Delete all documents…',
+            icon: 'trash',
+            danger: true,
+            disabled: ro || !canEmpty(c),
+            hint: ro ? readOnlyHint(ro) : canEmpty(c) ? undefined : 'The server needs this collection',
+            onClick: () => emptyCollectionsDialog(connId, db, [c.name])
+          }
+        ]),
     { label: isView ? 'Drop view…' : 'Drop collection…', icon: 'trash', danger: true, disabled: ro, hint: readOnlyHint(ro), onClick: () => void dropCollections(connId, db, [c]) }
   ]
 }
@@ -232,6 +257,7 @@ export function multiCollMenu(connId: string, db: string, colls: CollectionInfo[
   const names = colls.map((c) => c.name)
   const n = names.length
   const tables = colls.filter((c) => c.type !== 'view').map((c) => c.name)
+  const toEmpty = colls.filter(canEmpty).map((c) => c.name)
   return [
     { label: `Open ${n} collections`, icon: 'table', onClick: () => colls.forEach((c) => openCollectionTab(connId, db, c.name, c.type === 'view')) },
     SEPARATOR,
@@ -242,6 +268,14 @@ export function multiCollMenu(connId: string, db: string, colls: CollectionInfo[
     { label: `${TOOL_NAMES.toSql}…`, icon: 'sql', disabled: !tables.length, onClick: () => openMigrationTab(connId, db, { direction: 'toSql', collections: tables }) },
     SEPARATOR,
     { label: 'Copy names', icon: 'copy', onClick: () => api.copyText(names.join('\n'), 'app') },
+    {
+      label: `Delete all documents of ${toEmpty.length} collections…`,
+      icon: 'trash',
+      danger: true,
+      disabled: ro || !toEmpty.length,
+      hint: ro ? readOnlyHint(ro) : toEmpty.length ? undefined : 'Views hold no documents',
+      onClick: () => emptyCollectionsDialog(connId, db, toEmpty)
+    },
     { label: `Drop ${n} collections…`, icon: 'trash', danger: true, disabled: ro, hint: readOnlyHint(ro), onClick: () => void dropCollections(connId, db, colls) }
   ]
 }

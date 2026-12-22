@@ -7,6 +7,7 @@ import { newConnectionConfig, parseUri } from '@shared/connection'
 import { QueryRuns } from '../src/main/mongo/runs'
 import * as ops from '../src/main/mongo/ops'
 import * as aggregation from '../src/main/mongo/aggregation'
+import { runMapReduce } from '../src/main/mongo/serverCode'
 import { ConnectionManager } from '../src/main/mongo/manager'
 
 let server: MongoMemoryServer
@@ -52,7 +53,8 @@ const reads: Record<string, (o: Parameters<typeof ops.count>[4]) => Promise<unkn
   count: (o) => ops.count(mgr.get(connId), DB, 't', SLOW, o),
   aggregate: (o) => aggregation.aggregate(mgr.get(connId), DB, 't', [{ $match: SLOW }], {}, o as object),
   explain: (o) => ops.explain(mgr.get(connId), DB, 't', { filter: SLOW, skip: 0, limit: 0 }, 'executionStats', o as object),
-  explainAggregate: (o) => aggregation.explainAggregate(mgr.get(connId), DB, 't', [{ $match: SLOW }], {}, 'executionStats', o as object)
+  explainAggregate: (o) => aggregation.explainAggregate(mgr.get(connId), DB, 't', [{ $match: SLOW }], {}, 'executionStats', o as object),
+  mapReduce: (o) => runMapReduce(mgr.get(connId), DB, 't', { map: 'function () { sleep(500); emit(1, 1) }', reduce: 'function (k, v) { return Array.sum(v) }', out: { kind: 'inline' } }, o as object)
 }
 
 describe('stopping a run', () => {
@@ -92,12 +94,39 @@ describe('stopping a run', () => {
   })
 })
 
+it('a user who may only read can stop their own explain and map-reduce', async () => {
+  const locked = await MongoMemoryServer.create({ auth: { enable: true, customRootName: 'root', customRootPwd: 'test-only' } })
+  const root = await MongoClient.connect(locked.getUri(), { auth: { username: 'root', password: 'test-only' } })
+  await root.db(DB).command({ createUser: 'ann', pwd: 'test-only', roles: ['read'] })
+  await root.db(DB).collection('t').insertMany(Array.from({ length: 60 }, (_, i) => ({ n: i })))
+  const ann = await MongoClient.connect(locked.getUri(), { auth: { username: 'ann', password: 'test-only' }, authSource: DB })
+  const left = async (): Promise<number> => (await root.db('admin').aggregate([{ $currentOp: { allUsers: true } }]).toArray()).filter((o) => o.ns === `${DB}.t` && o.active).length
+  try {
+    const own = new QueryRuns(() => ann)
+    const work: Record<string, (o: object) => Promise<unknown>> = {
+      explain: (o) => aggregation.explainAggregate(ann, DB, 't', [{ $match: SLOW }], {}, 'executionStats', o),
+      mapReduce: (o) => runMapReduce(ann, DB, 't', { map: 'function () { sleep(500); emit(1, 1) }', reduce: 'function (k, v) { return 1 }', out: { kind: 'inline' } }, o)
+    }
+    for (const [name, fn] of Object.entries(work)) {
+      const p = own.run('c', { id: name }, 0, fn).catch((e: Error) => e)
+      expect(await until(async () => (await left()) > 0), name).toBe(true)
+      own.stop(name)
+      expect(isStopped(await p), name).toBe(true)
+      expect(await until(async () => (await left()) === 0), name).toBe(true)
+    }
+  } finally {
+    await ann.close()
+    await root.close()
+    await locked.stop()
+  }
+}, 60_000)
+
 describe('time limit', () => {
   it('is reported as such, and one run can have its own', async () => {
     const e = await runs.run(connId, { id: 'limit' }, 200, reads.find).catch((x: Error) => x)
     expect(isTimeLimit(e)).toBe(true)
     expect(runErrorText(e)).toBe('Ended by the time limit of 0.2 seconds.')
-    for (const name of ['count', 'aggregate', 'explain', 'explainAggregate']) expect(isTimeLimit(await runs.run(connId, { id: name }, 200, reads[name]).catch((x: Error) => x)), name).toBe(true)
+    for (const name of ['count', 'aggregate', 'explain', 'explainAggregate', 'mapReduce']) expect(isTimeLimit(await runs.run(connId, { id: name }, 200, reads[name]).catch((x: Error) => x)), name).toBe(true)
     const quick = (o: Parameters<typeof ops.count>[4]): Promise<number> => ops.count(mgr.get(connId), DB, 't', slow(10) as never, o)
     expect(await runs.run(connId, { id: 'raised', maxTimeMS: 0 }, 100, quick)).toBe(60)
   })

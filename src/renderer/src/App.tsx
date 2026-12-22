@@ -10,6 +10,7 @@ import type { CommandId } from './lib/commands'
 import { ISSUES_URL, openInBrowser, README_URL } from './lib/help'
 import { initSession } from './lib/session'
 import { splitterProps } from './lib/splitter'
+import { loadMarks } from './state/marks'
 import { activateTab, connect, connName, disconnect, guardWrite, isSplitShown, loadInitial, reloadConnections, tabLayout, toast, updateJob, useStore } from './state/store'
 import type { AnyTab } from './state/store'
 import { useFolds } from './state/folds'
@@ -145,7 +146,7 @@ function useAppCommands(): void {
 }
 
 /** Tools that only read: no read-only banner. Query tabs show their own lock. */
-const READ_TOOLS = new Set(['query', 'queries', 'schema', 'search', 'server'])
+const READ_TOOLS = new Set(['query', 'queries', 'schema', 'search', 'server', 'collstats', 'searchindexes'])
 
 function ReadOnlyBanner({ kind }: { kind: AnyTab['kind'] }): ReactElement {
   const scripted = kind === 'shell' || kind === 'playground'
@@ -345,6 +346,7 @@ export function App(): ReactElement {
   useShortcut('app.connectionManager')
 
   useEffect(() => {
+    void loadMarks()
     loadInitial()
       .then(() => initSession())
       .then(() => {

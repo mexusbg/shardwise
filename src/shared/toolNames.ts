@@ -4,6 +4,10 @@ export const TOOL_NAMES = {
   indexes: 'Indexes',
   schema: 'Schema',
   validation: 'Validation',
+  mapreduce: 'Map-reduce',
+  functions: 'Stored functions',
+  searchindexes: 'Search Indexes',
+  collstats: 'Collection Statistics',
   sql: 'SQL Query',
   compare: 'Compare & Sync',
   masking: 'Data Masking',
@@ -28,7 +32,7 @@ export type ToolName = keyof typeof TOOL_NAMES
 export function toolTitle(kind: string, o: { db?: string; coll?: string; init?: unknown } = {}): string {
   const init = (o.init ?? {}) as { direction?: unknown; view?: unknown }
   if (kind === 'migration') return init.direction === 'fromSql' ? TOOL_NAMES.fromSql : TOOL_NAMES.toSql
-  if (kind === 'search') return `Find in ${o.db ?? 'database'}`
+  if (kind === 'search') return o.db ? `Find in ${o.db}` : 'Find in databases'
   if (kind === 'aggregation' && typeof init.view === 'string') return `${init.view} · Edit View`
   const name = TOOL_NAMES[kind as ToolName] ?? kind
   // Tools for a whole database or server keep their plain name; the SQL and library tabs only start from a collection.

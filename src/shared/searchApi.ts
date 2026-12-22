@@ -1,21 +1,25 @@
-/** Find in Database: value search across the collections of one database. */
+/** Find in databases: values and field names across the collections of one or several databases. */
 
 export type SearchType = 'auto' | 'string' | 'number' | 'objectId' | 'regex'
 
 export interface SearchRequest {
   connId: string
   db: string
+  /** Several databases; null = all of the server except admin, config and local. Without it only `db`. */
+  databases?: string[] | null
   text: string
   /** `auto`: numbers also match numeric fields, 24-hex / ObjectId("…") also ObjectId fields, /re/i is a regex. */
   type: SearchType
   /** Strings only: substring or whole value. */
   match: 'contains' | 'exact'
   caseSensitive: boolean
-  /** null = every collection (views excluded). */
+  /** null = every collection (views excluded). Only with one database. */
   collections: string[] | null
   /** Restrict to one dot path. */
   field?: string
   maxPerCollection: number
+  /** What to look at; `values` when missing. */
+  in?: 'values' | 'names' | 'both'
   /** Scan every document instead of querying the field paths found in a sample (slower, finds rare fields). */
   deep: boolean
 }
@@ -25,7 +29,8 @@ export interface SearchMatch {
   path: string
   /** Display text of the value (shortened). */
   value: string
-  type: 'string' | 'number' | 'objectId'
+  /** `name`: the name of the field matches; `value` is what it holds. */
+  type: 'string' | 'number' | 'objectId' | 'name'
 }
 
 export interface SearchHit {
@@ -34,6 +39,7 @@ export interface SearchHit {
 }
 
 export interface SearchCollectionResult {
+  db: string
   coll: string
   hits: SearchHit[]
   /** More matches exist beyond `maxPerCollection`. */
@@ -43,6 +49,9 @@ export interface SearchCollectionResult {
   ms: number
   error?: string
 }
+
+/** Databases that hold the server's own data. */
+export const SERVER_DBS = ['admin', 'config', 'local']
 
 export type SearchEvent =
   | { searchId: string; kind: 'collection'; result: SearchCollectionResult }

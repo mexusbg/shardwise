@@ -74,7 +74,7 @@ export function RoleChip({ r, onRemove, current }: { r: RoleRef; onRemove?: () =
       <span className="ur-chip-role">{r.role}</span>
       {r.db !== current && <span className="ur-chip-db">@{r.db}</span>}
       {onRemove && (
-        <button className="ur-chip-x" onClick={onRemove} title="Remove">
+        <button className="ur-chip-x" onClick={onRemove} title="Remove" aria-label={`Remove role ${r.role}`}>
           <Icon name="close" size={10} />
         </button>
       )}
@@ -194,7 +194,7 @@ export function RolePicker({ value, onChange, dbs, defaultDb, customRoles, exclu
     setOtherRole('')
   }
   const opt = (r: RoleRef, hint?: string): ReactElement => (
-    <button key={refKey(r)} type="button" className={`ur-opt ${has(r) ? 'on' : ''}`} onClick={() => toggle(r)} title={hint ?? ROLE_HINTS[r.role]}>
+    <button key={refKey(r)} type="button" aria-pressed={has(r)} className={`ur-opt ${has(r) ? 'on' : ''}`} onClick={() => toggle(r)} title={hint ?? ROLE_HINTS[r.role]}>
       {has(r) && <Icon name="check" size={11} />}
       {r.role}
     </button>
@@ -214,7 +214,7 @@ export function RolePicker({ value, onChange, dbs, defaultDb, customRoles, exclu
         <div className="ur-picker-group">
           <div className="ur-picker-label">
             Database roles on
-            <select className="select small" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <select className="select small" aria-label="Database of the roles" value={target} onChange={(e) => setTarget(e.target.value)}>
               {allDbs.map((d) => (
                 <option key={d} value={d}>
                   {d}
@@ -241,13 +241,14 @@ export function RolePicker({ value, onChange, dbs, defaultDb, customRoles, exclu
           <div className="row">
             <input
               className="input small mono grow"
+              aria-label="Role name"
               placeholder="role name"
               value={otherRole}
               onChange={(e) => setOtherRole(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), addOther())}
             />
             <span className="faint">@</span>
-            <input className="input small mono" style={{ width: 140 }} list="ur-picker-dbs" value={otherDb} onChange={(e) => setOtherDb(e.target.value)} />
+            <input className="input small mono" aria-label="Database of the role" style={{ width: 140 }} list="ur-picker-dbs" value={otherDb} onChange={(e) => setOtherDb(e.target.value)} />
             <datalist id="ur-picker-dbs">
               {dbs.map((d) => (
                 <option key={d} value={d} />

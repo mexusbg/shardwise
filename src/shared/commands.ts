@@ -30,6 +30,10 @@ const DEFS = [
   { id: 'tool.indexes', label: TOOL_NAMES.indexes, category: 'Tools', scope: 'global', keys: [] },
   { id: 'tool.schema', label: TOOL_NAMES.schema, category: 'Tools', scope: 'global', keys: [], keywords: 'analysis fields types' },
   { id: 'tool.validation', label: TOOL_NAMES.validation, category: 'Tools', scope: 'global', keys: [], keywords: 'rules json schema' },
+  { id: 'tool.collstats', label: TOOL_NAMES.collstats, category: 'Tools', scope: 'global', keys: [], keywords: 'size storage documents space disk' },
+  { id: 'tool.searchindexes', label: TOOL_NAMES.searchindexes, category: 'Tools', scope: 'global', keys: [], keywords: 'atlas vector full text lucene' },
+  { id: 'tool.functions', label: TOOL_NAMES.functions, category: 'Tools', scope: 'global', keys: [], keywords: 'javascript system.js server' },
+  { id: 'tool.mapreduce', label: TOOL_NAMES.mapreduce, category: 'Tools', scope: 'global', keys: [], keywords: 'javascript mapreduce convert' },
   { id: 'tool.compare', label: TOOL_NAMES.compare, category: 'Tools', scope: 'global', keys: [], keywords: 'diff difference' },
   { id: 'tool.masking', label: TOOL_NAMES.masking, category: 'Tools', scope: 'global', keys: [], keywords: 'anonymize' },
   { id: 'tool.reschema', label: TOOL_NAMES.reschema, category: 'Tools', scope: 'global', keys: [], keywords: 'rename move fields reschema' },
@@ -77,6 +81,7 @@ const DEFS = [
   { id: 'query.findInResults', label: 'Find in the shown results', category: 'Collection tab', scope: 'query', keys: [], keywords: 'search value page' },
   { id: 'query.columns', label: 'Choose and arrange columns', category: 'Collection tab', scope: 'query', keys: [], keywords: 'table layout hide show pin order flatten' },
   { id: 'query.openPipeline', label: 'Open in Pipeline Editor', category: 'Collection tab', scope: 'query', keys: [], keywords: 'aggregate aggregation' },
+  { id: 'query.openSchema', label: 'Analyze Schema of This Query', category: 'Collection tab', scope: 'query', keys: [], keywords: 'fields types analysis' },
 
   // --- Table view ---
   { id: 'table.edit', label: 'Edit the focused cell', category: 'Table view', scope: 'table', keys: ['Enter', 'F2'], keywords: 'change value step into' },

@@ -1,6 +1,7 @@
 import type { Document, MongoClient } from 'mongodb'
 import type { Doc } from '@shared/api'
 import { VALIDATION_ACTIONS, VALIDATION_LEVELS } from '@shared/serverApi'
+import { versionAtLeast } from '@shared/serverVersion'
 import type { ValidationAction, ValidationLevel, ValidationRules, ValidationState, ValidationTestResult, ViewDefinition } from '@shared/serverApi'
 
 const RAW = { promoteValues: false, promoteLongs: false } as const
@@ -12,11 +13,6 @@ async function collectionInfo(client: MongoClient, db: string, name: string): Pr
   const info = r.cursor?.firstBatch?.[0]
   if (!info) throw new Error(`${db}.${name} does not exist`)
   return info
-}
-
-function versionAtLeast(version: string, major: number, minor: number): boolean {
-  const [a, b] = version.split('.').map((x) => parseInt(x, 10) || 0)
-  return a > major || (a === major && b >= minor)
 }
 
 async function serverVersion(client: MongoClient): Promise<string> {

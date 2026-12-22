@@ -17,6 +17,8 @@ import * as indexes from '../src/main/mongo/indexes'
 import * as users from '../src/main/mongo/users'
 import * as aggregation from '../src/main/mongo/aggregation'
 import * as validation from '../src/main/server/validation'
+import { Objects } from '../src/main/objects/service'
+import { QueryRuns } from '../src/main/mongo/runs'
 import { assertJobWritable, isReadOnlyError, readOnlyClient, writeCommand, writeStage } from '../src/main/mongo/readOnly'
 import { ChangeHistory } from '../src/main/changes/store'
 import { Restorer } from '../src/main/changes/restore'
@@ -357,6 +359,107 @@ describe('read-only connections in the main process', () => {
     await expect(dispatch({ kind: 'import', request: { connId, db: DB, collection: 'x' } }, { log: [], run: { taskId: 't' } })).rejects.toThrow(/read-only connection: importing into shop/)
   })
 })
+
+describe('database objects on a read-only connection', () => {
+  let mgr: ConnectionManager
+  let connId: string
+  let dir: string
+  let h: ReturnType<Objects['handlers']>
+  const inline = { map: 'function () { emit(this.name, this.qty) }', reduce: 'function (k, v) { return Array.sum(v) }' }
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'sw-ro-objects-'))
+    mgr = new ConnectionManager()
+    connId = (await mgr.connect(live({ readOnly: true }))).connId
+    h = new Objects(mgr, dir).handlers(new QueryRuns((id) => mgr.unguarded(id)))
+    await direct.db(DB).command({ createRole: 'clerk', privileges: [], roles: [{ role: 'read', db: DB }] })
+    await direct.db(DB).command({ createUser: 'ann', pwd: 'test-only', roles: ['clerk'] })
+    await direct.db(DB).command({ createUser: 'bob', pwd: 'test-only', roles: [] })
+    await direct.db(DB).collection<{ _id: string; value: unknown }>('system.js').insertOne({ _id: 'limit', value: 5 })
+  })
+  afterAll(async () => {
+    await mgr?.closeAll()
+    await direct.db(DB).command({ dropUser: 'ann' })
+    await direct.db(DB).command({ dropUser: 'bob' })
+    await direct.db(DB).command({ dropRole: 'clerk' })
+    await direct.db(DB).collection('system.js').deleteMany({})
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('reads statistics, index use, duplicates, schema, rights, roles and functions', async () => {
+    const stats = await h.collectionStats(connId, DB, 'items')
+    expect(stats).toMatchObject({ documents: 2 })
+    expect(stats.missing).toBeUndefined()
+    expect(stats.dataSize).toBeGreaterThan(0)
+    expect((await h.indexUsage(connId, DB, 'items')).members[0].usage).toHaveProperty('qty_1')
+    expect(await h.indexDuplicates(connId, DB, 'items', [['name', 1]], {})).toMatchObject({ groups: [] })
+    for (const pick of ['first', 'last', 'random', 'all'] as const) expect((await h.schemaRun(connId, DB, 'items', { pick, size: 10 }, pick)).report.fields.map((f) => f.name), pick).toContain('qty')
+    expect((await h.allUsers(connId)).map((u) => u.user)).toEqual(expect.arrayContaining(['ann', 'bob']))
+    expect((await h.roleHolders(connId, { role: 'read', db: DB })).users.map((x) => x.user)).toContain('ann')
+    expect((await h.userRights(connId, DB, 'ann')).privileges.length).toBeGreaterThan(0)
+    expect((await h.storedFunctions(connId, DB)).map((f) => f.name)).toEqual(['limit'])
+    expect(await h.replicaMembers(connId)).toEqual([])
+  })
+
+  it('asks for the search indexes: the stage reaches the server', async () => {
+    // This server has no search process and says so itself; a refusal by the guard would be an error instead.
+    expect(await h.searchIndexes(connId, DB, 'items')).toMatchObject({ supported: false })
+    await expect(mgr.get(connId).db(DB).collection('items').aggregate([{ $listSearchIndexes: {} }]).toArray()).rejects.not.toThrow(/read-only/)
+  })
+
+  it('runs map-reduce with the result shown here only', async () => {
+    const r = await h.mapReduce(connId, DB, 'items', { ...inline, out: { kind: 'inline' } }, { id: 'mr' })
+    expect(r.docs.map((d) => [d._id, Number(d.value)])).toEqual(expect.arrayContaining([['a', 1], ['b', 2]]))
+    for (const kind of ['replace', 'merge', 'reduce'] as const) await refusedWrite(h.mapReduce(connId, DB, 'items', { ...inline, out: { kind, coll: 'mr_out' } }, { id: kind }))
+  })
+
+  it('knows the shard key on a cluster', async () => {
+    await direct.db('config').collection<{ _id: string; key: object }>('collections').insertOne({ _id: `${DB}.items`, key: { qty: 1 } })
+    // Stands in for a mongos: only the answer to "hello" differs.
+    const bound = (t: object, p: PropertyKey): unknown => {
+      const v = Reflect.get(t, p, t) as unknown
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v
+    }
+    const mongos = new Proxy(direct, {
+      get: (t, p) =>
+        p === 'db'
+          ? (name: string) => (name !== 'admin' ? t.db(name) : new Proxy(t.db(name), { get: (d, q) => (q === 'command' ? async (c: Record<string, unknown>) => (c.hello ? { msg: 'isdbgrid' } : d.command(c)) : bound(d, q)) }))
+          : bound(t, p)
+    })
+    try {
+      expect(await indexes.indexUsageReport(readOnlyClient(mongos, () => 'Prod copy'), DB, 'items')).toMatchObject({ topology: 'sharded', shardKey: { qty: 1 } })
+    } finally {
+      await direct.db('config').collection('collections').drop()
+    }
+  })
+
+  it('refuses everything that changes the server', async () => {
+    const wanted = { name: 'name_1', keys: [['name', 1]] as [string, number][], options: {} }
+    await refusedWrite(h.indexCreate(connId, DB, 'items', wanted))
+    await Promise.resolve(h.indexEdit(connId, DB, 'items', { name: 'qty_1', to: { ...wanted, name: 'qty_1' }, dropFirst: true })).then(
+      (r) => expect(r).not.toMatchObject({ state: 'done' }),
+      (e) => expect(isReadOnlyError(e)).toBe(true)
+    )
+    await refusedWrite(h.copyRoles(connId, { user: 'ann', db: DB }, { user: 'bob', db: DB }, 'add'))
+    await refusedWrite(h.searchIndexCreate(connId, DB, 'items', 's', 'search', { mappings: { dynamic: true } }))
+    await refusedWrite(h.searchIndexUpdate(connId, DB, 'items', 's', { mappings: { dynamic: true } }))
+    await refusedWrite(h.searchIndexDrop(connId, DB, 'items', 's'))
+    await refusedWrite(h.saveFunction(connId, DB, 'f', 'function () {}', null))
+    await refusedWrite(h.deleteFunction(connId, DB, 'limit'))
+    expect((await indexes.indexDetails(direct, DB, 'items')).map((i) => [i.name, i.key])).toEqual(expect.arrayContaining([['qty_1', { qty: 1 }]]))
+    expect(await direct.db(DB).collection('items').countDocuments()).toBe(2)
+    expect((await direct.db(DB).command({ usersInfo: 'bob' })).users[0].roles).toEqual([])
+    expect((await direct.db(DB).listCollections({ name: 'mr_out' }).toArray())).toEqual([])
+    expect(await direct.db(DB).collection('system.js').countDocuments()).toBe(1)
+  })
+})
+
+/** Refused by the guard, not by the server. */
+async function refusedWrite(p: Promise<unknown> | unknown): Promise<void> {
+  const e = await Promise.resolve(p).then(() => null, (x: Error) => x)
+  expect(e, 'the write was not refused').not.toBeNull()
+  expect(isReadOnlyError(e), e?.message).toBe(true)
+}
 
 describe('read-only connections in the shell and playground', () => {
   it('refuses shell helpers, raw driver writes and Mongoose writes in the playground core', async () => {

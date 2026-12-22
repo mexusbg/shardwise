@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { bsonTypeOf, cellText } from '@shared/bsonValue'
 import type { FieldQuery, FieldReport, TypeStats } from '@shared/schema'
@@ -38,9 +39,14 @@ function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: Re
   )
 }
 
+/** A button where it does something, for the keyboard. */
+function Row({ onClick, ...p }: { className: string; onClick?: () => void; title?: string; children: ReactNode }): ReactElement {
+  return onClick ? <button type="button" {...p} onClick={onClick} /> : <div {...p} />
+}
+
 function BarRow(p: { label: ReactNode; pct: number; count: number; color: string; onQuery?: () => void; queryTitle?: string }): ReactElement {
   return (
-    <div className={`sx-bar-row${p.onQuery ? ' clickable' : ''}`} onClick={p.onQuery} title={p.queryTitle}>
+    <Row className={`sx-bar-row${p.onQuery ? ' clickable' : ''}`} onClick={p.onQuery} title={p.queryTitle}>
       <span className="sx-bar-label ellipsis">{p.label}</span>
       <span className="sx-bar-track">
         <span className="sx-bar-fill" style={{ width: `${Math.max(p.pct * 100, 0.8)}%`, background: p.color }} />
@@ -52,7 +58,7 @@ function BarRow(p: { label: ReactNode; pct: number; count: number; color: string
           <Icon name="filter" size={12} />
         </span>
       )}
-    </div>
+    </Row>
   )
 }
 
@@ -89,9 +95,31 @@ interface Props {
   sampled: number
   /** Missing for merged map keys (`perms.*`): they have no path to query. */
   onQuery?: (q: FieldQuery) => void
+  note: string
+  onNote: (note: string) => void
 }
 
-export function FieldDetails({ field: f, sampled, onQuery }: Props): ReactElement {
+/** Saved when the field is left, or with Ctrl+Enter. */
+function Note({ path, note, onNote }: { path: string; note: string; onNote: (note: string) => void }): ReactElement {
+  const [text, setText] = useState(note)
+  const save = (): void => {
+    if (text.trim() !== note) onNote(text.trim())
+  }
+  return (
+    <textarea
+      className="input sx-field-note"
+      aria-label={`Note about ${path}`}
+      placeholder="What is this field for? Your note is kept in Shardwise and added to the documentation."
+      rows={2}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => (e.ctrlKey || e.metaKey) && e.key === 'Enter' && save()}
+    />
+  )
+}
+
+export function FieldDetails({ field: f, sampled, onQuery, note, onNote }: Props): ReactElement {
   const kinds = f.types.filter((t) => t.type !== 'null' && t.type !== 'undefined').map((t) => t.label)
   const statTypes = f.types.filter((t) => statPairs(t).length)
   const unique = !f.distinctCapped && f.distinct === f.count && f.count > 1
@@ -118,8 +146,11 @@ export function FieldDetails({ field: f, sampled, onQuery }: Props): ReactElemen
         </div>
       </div>
 
+      <Note key={f.path} path={f.path} note={note} onNote={onNote} />
+
       {f.mapKeys !== undefined && (
         <div className="sx-note faint">
+          {f.mapKeysCapped ? 'More than ' : ''}
           {fmtInt(f.mapKeys)} different keys in the sample look like data (ids, dates…), not field names: they are merged into{' '}
           <span className="mono">{f.path}.*</span>.
         </div>
