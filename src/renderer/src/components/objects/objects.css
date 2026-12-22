@@ -1,0 +1,71 @@
+/* ---------- Shared parts of the collection, index and server object views ---------- */
+
+.obj-control {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.obj-control > .cm-host,
+.obj-control > .input:only-child,
+.obj-control > .select:only-child {
+  flex: 1;
+}
+.obj-hint {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.obj-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.obj-msg > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.obj-msg > div {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.obj-msg.error {
+  background: var(--danger-soft);
+}
+.obj-msg.error > svg {
+  color: var(--danger);
+}
+.obj-msg.warn {
+  background: var(--warn-soft);
+}
+.obj-msg.warn > svg {
+  color: var(--warn);
+}
+.obj-msg.info {
+  background: var(--bg-2);
+}
+.obj-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--text-3);
+}
+.obj-empty b {
+  color: var(--text);
+  font-size: 15px;
+}
+.obj-empty > div {
+  max-width: 480px;
+  line-height: 1.5;
+}

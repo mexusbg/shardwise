@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 
 interface Props {
@@ -6,6 +6,8 @@ interface Props {
   onChange: (v: string) => void
   fields: string[]
   placeholder?: string
+  /** Name for screen readers. */
+  label?: string
   invalid?: boolean
   autoFocus?: boolean
   /** Lets the dialog keep Escape for the suggestion list while it is open. */
@@ -13,9 +15,10 @@ interface Props {
 }
 
 /** Text input with a suggestion list of sampled field paths. */
-export function FieldInput({ value, onChange, fields, placeholder, invalid, autoFocus, onOpenChange }: Props): ReactElement {
+export function FieldInput({ value, onChange, fields, placeholder, label, invalid, autoFocus, onOpenChange }: Props): ReactElement {
   const [open, setOpen] = useState(false)
   const [hi, setHi] = useState(0)
+  const id = useId()
   const listRef = useRef<HTMLDivElement>(null)
 
   const matches = useMemo(() => {
@@ -47,6 +50,12 @@ export function FieldInput({ value, onChange, fields, placeholder, invalid, auto
         className={`input mono ${invalid ? 'invalid' : ''}`}
         value={value}
         placeholder={placeholder}
+        aria-label={label}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={shown}
+        aria-controls={shown ? `${id}-list` : undefined}
+        aria-activedescendant={shown ? `${id}-${hi}` : undefined}
         autoFocus={autoFocus}
         spellCheck={false}
         onChange={(e) => {
@@ -76,12 +85,15 @@ export function FieldInput({ value, onChange, fields, placeholder, invalid, auto
         }}
       />
       {shown && (
-        <div className="ixf-suggest" ref={listRef}>
+        <div className="ixf-suggest" id={`${id}-list`} role="listbox" aria-label="Fields" ref={listRef}>
           {matches.map((f, i) => {
             const at = value.trim() ? f.toLowerCase().indexOf(value.trim().toLowerCase()) : -1
             return (
               <div
                 key={f}
+                id={`${id}-${i}`}
+                role="option"
+                aria-selected={i === hi}
                 className={`ixf-opt mono ${i === hi ? 'on' : ''}`}
                 onMouseDown={(e) => {
                   e.preventDefault()

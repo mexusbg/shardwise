@@ -41,6 +41,7 @@ import { gridFsHandlers } from './gridfs/gridfs'
 import type { GridFs } from './gridfs/gridfs'
 import { searchHandlers } from './search/search'
 import type { Searches } from './search/search'
+import type { Objects } from './objects/service'
 import type { TaskService } from './tasks/service'
 import { assertJobWritable } from './mongo/readOnly'
 import { MongoshLauncher } from './mongosh'
@@ -79,6 +80,7 @@ export function createApi(
   gridfs: GridFs,
   searches: Searches,
   changes: ChangeHistory,
+  objects: Objects,
   win: () => BrowserWindow | null
 ): Handlers {
   /** Query time limit: the connection's override, else the preference. */
@@ -315,6 +317,7 @@ export function createApi(
       return files.gridfsSetMetadata(connId, ...a)
     },
     ...searchHandlers(searches),
-    ...changeHistoryHandlers(changes)
+    ...changeHistoryHandlers(changes),
+    ...objects.handlers()
   }
 }

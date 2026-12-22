@@ -62,6 +62,8 @@ interface Props {
   enterSubmits?: boolean
   onBlur?: () => void
   placeholder?: string
+  /** Name for screen readers when no label is tied to the editor. */
+  label?: string
   readOnly?: boolean
   /** Field names for autocomplete. */
   fields?: string[]
@@ -136,6 +138,7 @@ export function CodeEditor(p: Props): ReactElement {
       readOnlyComp.current.of(EditorState.readOnly.of(!!p.readOnly))
     ]
     if (p.placeholder) exts.push(cmPlaceholder(p.placeholder))
+    if (p.label) exts.push(EditorView.contentAttributes.of({ 'aria-label': p.label }))
     if (p.full) exts.push(lineNumbers(), foldGutter(), bracketFolding(), highlightActiveLine(), editorSearch())
     const style: Record<string, string> = {}
     if (p.minHeight) style.minHeight = `${p.minHeight}px`

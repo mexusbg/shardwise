@@ -27,6 +27,7 @@ import { TaskService } from './tasks/service'
 import { Copies } from './copy/copy'
 import { GridFs } from './gridfs/gridfs'
 import { Searches } from './search/search'
+import { Objects } from './objects/service'
 import { ChangeHistory } from './changes/store'
 import { appFetch } from './net/fetch'
 import { applySessionProxy, installProxySupport, proxyHandlers } from './net/session'
@@ -86,6 +87,7 @@ const migrations = new Migrations(manager, secretCodec, app.getPath('userData'),
 const masking = new Masking(manager, emitJob, changes)
 const copies = new Copies(manager, emitJob)
 const gridfs = new GridFs(manager, emitJob)
+const objects = new Objects(manager, app.getPath('userData'))
 const searches = new Searches(manager, (e) => send('search:event', e))
 const shells = new ShellSessions(manager, (sessionId, log) => send('shell:log', { sessionId, log }), undefined, {
   startup: async (connId) => {
@@ -131,7 +133,7 @@ const mcp = new McpService(app.getPath('userData'), secretCodec, manager, () => 
 
 function registerIpc(): void {
   const api = {
-    ...createApi(store, manager, transfers, comparisons, migrations, masking, playground, shells, library, ai, tasks, copies, gridfs, searches, changes, () => mainWindow),
+    ...createApi(store, manager, transfers, comparisons, migrations, masking, playground, shells, library, ai, tasks, copies, gridfs, searches, changes, objects, () => mainWindow),
     ...mcpHandlers(mcp),
     ...proxyHandlers()
   } as unknown as Record<ApiMethod, (...args: unknown[]) => unknown>

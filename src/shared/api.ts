@@ -12,6 +12,7 @@ import type { ChangeHistoryApi, WriteOptions } from './changeHistoryApi'
 import type { CopyApi } from './copyApi'
 import type { GridFsApi } from './gridfsApi'
 import type { SearchApi, SearchEvents } from './searchApi'
+import type { ObjectsApi } from './objectsApi'
 import type { Collation } from './collation'
 import type { DelimitedOptions } from './delimited'
 import type { ProxySettings } from './proxy'
@@ -747,7 +748,7 @@ export interface ToolsStatus {
   source?: 'settings' | 'bundled' | 'path' | 'downloaded'
 }
 
-export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi {
+export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi, ObjectsApi {
   // settings
   getSettings(): AppSettings
   getSession(): SavedSession | null

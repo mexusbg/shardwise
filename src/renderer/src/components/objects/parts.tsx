@@ -1,0 +1,64 @@
+import type { ReactElement, ReactNode } from 'react'
+import { useFieldLabel } from '../../lib/fieldLabel'
+import { connName, useStore } from '../../state/store'
+import { Icon } from '../Icon'
+import './objects.css'
+
+/** A labelled line of a form: the label names the controls next to it. */
+export function FormRow({ label, hint, top, children }: { label: string; hint?: ReactNode; top?: boolean; children: ReactNode }): ReactElement {
+  const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
+  return (
+    <div className={`field ${top ? 'top' : ''}`}>
+      <label id={labelId} onClick={onLabelClick}>
+        {label}
+      </label>
+      <div className="obj-control" ref={box}>
+        {children}
+        {hint && <div className="faint obj-hint">{hint}</div>}
+      </div>
+    </div>
+  )
+}
+
+/** Server, database and further facts a change is about, as in the drop dialogs. */
+export function TargetFacts({ connId, db, coll, children }: { connId: string; db: string; coll?: string; children?: ReactNode }): ReactElement {
+  const live = useStore((s) => s.live[connId])
+  return (
+    <dl className="drop-facts">
+      <dt>Server</dt>
+      <dd>
+        <span className="conn-dot" style={{ background: live?.color ?? 'var(--leaf)' }} /> <b>{connName(connId)}</b>
+      </dd>
+      <dt>Database</dt>
+      <dd className="mono">{db}</dd>
+      {coll && (
+        <>
+          <dt>Collection</dt>
+          <dd className="mono">{coll}</dd>
+        </>
+      )}
+      {children}
+    </dl>
+  )
+}
+
+/** One line of a message list below a form. */
+export function Message({ kind, children }: { kind: 'error' | 'warn' | 'info'; children: ReactNode }): ReactElement {
+  return (
+    <div className={`obj-msg ${kind}`} role={kind === 'error' ? 'alert' : undefined}>
+      <Icon name={kind === 'info' ? 'check' : 'warn'} size={14} />
+      <div className="selectable">{children}</div>
+    </div>
+  )
+}
+
+/** What a view shows when it has nothing (yet). */
+export function Empty({ icon, title, children }: { icon: string; title: string; children?: ReactNode }): ReactElement {
+  return (
+    <div className="obj-empty">
+      <Icon name={icon} size={30} />
+      <b>{title}</b>
+      {children && <div className="muted">{children}</div>}
+    </div>
+  )
+}
