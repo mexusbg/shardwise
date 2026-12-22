@@ -720,7 +720,7 @@ export class TaskService {
           if (r.set && !done.length && !failed.length) throw new Error(`No collection exists in both ${source.db} and ${target.db}`)
           // The pairs that could be compared are still synced; the run ends with problems.
           const finish = (text: string, problems?: number): string => {
-            if (failed.length) throw new Problems(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error ?? failed[0].note}). ${text}`)
+            if (failed.length) throw new (done.length ? Problems : Error)(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error ?? failed[0].note}). ${text}`)
             if (problems) throw new Problems(text)
             return text
           }
