@@ -1,5 +1,6 @@
 import type { UpdateRequest, UpdateResult } from '@shared/api'
 import { updateProblem } from '@shared/updateDocuments'
+import { MongoBulkWriteError, MongoNetworkError } from 'mongodb'
 import type { CollationOptions, Collection, Document, Filter, MongoClient } from 'mongodb'
 import { toCollation } from '@shared/collation'
 import { collectPaths, joinPath, parentPath } from '@shared/docPaths'
@@ -7,14 +8,17 @@ import { isPlainDoc, shellText } from '@shared/bsonValue'
 import { getPath } from '@shared/docPaths'
 import { planWrite, sameValue } from '@shared/docEdit'
 import type { WritePlan } from '@shared/docEdit'
+import { partlyAdded } from '@shared/insertErrors'
+import { mergeEdit } from '@shared/docMerge'
 import type { DocIssue } from '@shared/docIssues'
 import type { CollectionInfo, DatabaseInfo, Doc, DocScope, FieldOp, FindRequest, FindResult, IndexInfo, OpenedDocument, ProfileQuery, ProfilingStatus, QueryHint, SaveDocumentRequest, SaveDocumentResult, WriteResult } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import type { WriteOptions } from '@shared/changeHistoryApi'
 import { captureBefore, docIdText, readByIds, recordUpdated, undoInfo } from '../changes/recorder'
-import type { ConnRecorder } from '../changes/recorder'
+import type { ChangeBatch, ConnRecorder } from '../changes/recorder'
 import { decodeDoc, docVersion } from './rawDoc'
 import { checkExplain } from './runs'
+import { EXACT, MAX_GUARDED_BYTES, refusesGuard, unchangedFilter } from './unchanged'
 import type { RunOptions } from './runs'
 
 export type { OpenedDocument }
@@ -206,6 +210,8 @@ export async function insertDocuments(client: MongoClient, db: string, coll: str
     return r.insertedCount
   } catch (e) {
     record((e as { insertedIds?: Record<number, unknown> }).insertedIds)
+    if (docs.length > 1 && e instanceof MongoBulkWriteError) throw new Error(partlyAdded(e.insertedCount, docs.length, e.message), { cause: e })
+    if (e instanceof MongoNetworkError) throw new Error(`The connection broke, so documents may have been added or not. Look before you try again. ${e.message}`, { cause: e })
     throw e
   }
 }
@@ -221,11 +227,6 @@ export async function replaceDocument(client: MongoClient, db: string, coll: str
   await recordUpdated(c, batch, before, 'replace')
   return { matched: r.matchedCount, modified: r.modifiedCount }
 }
-
-/** Larger documents are compared before the write only, not again by the write itself. */
-const MAX_GUARDED_BYTES = 2 * 1024 * 1024
-/** The server (or a compatible one) does not take the comparison with the whole document. */
-const NO_GUARD_CODES = new Set([2, 9, 14, 15, 17, 59, 115, 168, 303, 304, 10334, 17419])
 
 /** Top-level fields that differ between two states of a document. */
 function changedFields(a: Doc, b: Doc): string[] {
@@ -244,34 +245,44 @@ export async function saveDocument(client: MongoClient, db: string, coll: string
   const next = req.next.v
   if (!path.length && !sameValue((req.base.v as Doc)?._id, (next as Doc)?._id)) throw new Error('_id field cannot be changed')
 
+  let compared: string | undefined
   for (let attempt = 0; ; attempt++) {
     const raw = await readRaw(c, id)
     const stored = raw && decodeDoc(raw)
     const version = raw ? docVersion(raw) : undefined
     const same = !!stored && (path.length ? sameValue(getPath(stored.doc, req.path!), req.base.v) : version === req.version)
-    if (!stored || (!same && !req.force)) {
+    const conflict = (lost?: string[]): SaveDocumentResult => {
       const changed = path.length ? [req.path!] : stored ? changedFields(req.base.v as Doc, stored.doc) : []
-      return { state: 'conflict', current: stored?.doc ?? null, issues: stored?.issues ?? [], version, changed }
+      return { state: 'conflict', current: stored?.doc ?? null, issues: stored?.issues ?? [], version, changed, ...(lost ? { lost } : {}) }
     }
-    const plan = planWrite(req.base.v, next, stored.issues, path)
+    if (!stored || (!same && !req.force)) return conflict()
+    let plan: WritePlan
+    if (same || path.length) plan = planWrite(req.base.v, next, stored.issues, path)
+    else {
+      const merged = mergeEdit(req.base.v as Doc, next as Doc, stored.doc)
+      if (merged.lost) return conflict(merged.lost)
+      plan = planWrite(stored.doc, merged.doc, stored.issues)
+    }
     if (plan.kind === 'none') return { state: 'unchanged' }
 
     const batch = rec?.begin(db, coll, 'edit', path.length ? `$set ${req.path}` : 'Edit document') ?? null
     const before = await captureBefore(c, { _id: id }, batch)
     // The write itself checks that nobody was faster, where the document can be compared exactly.
-    const guard = attempt === 0 && !stored.issues.length && raw!.length <= MAX_GUARDED_BYTES
-    const filter = { _id: id, ...(guard ? { $expr: { $eq: ['$$ROOT', { $literal: stored.doc }] } } : {}) } as Filter<Document>
+    // Refused although nothing changed: the comparison is stricter than ours, so it is left out the next time.
+    const guard = compared !== version && !stored.issues.length && raw!.length <= MAX_GUARDED_BYTES
+    compared = version
+    const filter = guard ? unchangedFilter(id, stored.doc) : ({ _id: id } as Filter<Document>)
     let matched: number
     try {
       matched = await write(c, filter, plan, guard)
     } catch (e) {
-      if (guard && NO_GUARD_CODES.has(Number((e as { code?: unknown }).code))) continue
+      if (guard && refusesGuard((e as { code?: unknown }).code)) continue
       throw e
     }
-    // Either somebody changed it just now (the next round finds out) or the comparison is stricter than ours.
+    // Somebody changed it just now: the next round finds out.
     if (!matched) {
-      if (attempt < 2) continue
-      throw new Error('Document not found (it may have been deleted)')
+      if (attempt < 5) continue
+      throw new Error('Not saved: the document is being changed all the time. Try again.')
     }
     await recordUpdated(c, batch, before, plan.kind === 'replace' ? 'replace' : 'update')
     const now = await readRaw(c, id)
@@ -283,7 +294,7 @@ export async function saveDocument(client: MongoClient, db: string, coll: string
 
 async function write(c: Collection, filter: Filter<Document>, plan: Exclude<WritePlan, { kind: 'none' }>, guard: boolean): Promise<number> {
   // The comparison is an exact one, whatever the default collation of the collection.
-  const options = guard ? { collation: { locale: 'simple' } } : {}
+  const options = guard ? { collation: EXACT } : {}
   if (plan.kind === 'replace') {
     // _id goes with it, so that it keeps its place; a different one was refused above.
     return (await c.replaceOne(filter, plan.doc as Document, options)).matchedCount
@@ -306,6 +317,40 @@ export function scopeFilter(scope: DocScope): Doc {
     case 'all':
       return {}
   }
+}
+
+/**
+ * Matches documents in which a field name that contains a dot lies on the path, e.g. a field named "a.b" for the path
+ * a.b: an update would change another field than the one that is meant. Undefined for a path of one name.
+ */
+export function dottedNameOnPath(path: string): Doc | undefined {
+  const segs = path.split('.')
+  if (segs.length < 2) return undefined
+  const level = (container: unknown, i: number): Doc => {
+    const names = segs.slice(i + 1).map((_, n) => segs.slice(i, i + 2 + n).join('.'))
+    const keys = { $map: { input: { $cond: [{ $eq: [{ $type: '$$c' }, 'object'] }, { $objectToArray: '$$c' }, []] }, as: 'f', in: '$$f.k' } }
+    const here = { $gt: [{ $size: { $setIntersection: [keys, { $literal: names }] } }, 0] }
+    const seg = segs[i]
+    const deeper = i < segs.length - 2 && seg !== '' && !seg.startsWith('$')
+    const field = `$$c.${seg}`
+    const next = /^\d{1,9}$/.test(seg) ? { $cond: [{ $isArray: ['$$c'] }, { $arrayElemAt: ['$$c', Number(seg)] }, field] } : field
+    return { $let: { vars: { c: container }, in: deeper ? { $or: [here, level(next, i + 1)] } : here } }
+  }
+  return { $expr: level('$$ROOT', 0) }
+}
+
+async function refuseDottedNames(c: Collection, filter: Doc, path: string, collation?: CollationOptions): Promise<void> {
+  const dotted = dottedNameOnPath(path)
+  if (!dotted) return
+  let hit: Document | null
+  try {
+    hit = await c.findOne({ $and: [filter, dotted] } as Filter<Document>, { projection: { _id: 1 }, collation })
+  } catch (e) {
+    // An old or compatible server without these operators: what the window shows was checked there.
+    if (refusesGuard((e as { code?: unknown }).code)) return
+    throw e
+  }
+  if (hit) throw new Error(`Nothing was changed: the document with _id ${short(hit._id)} has a field whose name contains a dot, so "${path}" would reach another field than the one with this name. Edit such documents as JSON.`)
 }
 
 /** With `rec`, before images are captured first; more documents than the per-operation cap fail unless `opts.allowWithoutHistory`. */
@@ -331,6 +376,7 @@ export async function updateField(client: MongoClient, db: string, coll: string,
   const filter = scopeFilter(scope)
   const collation = scopeCollation(scope)
   const single = scope.kind === 'ids' && scope.ids.length === 1
+  await refuseDottedNames(c, filter, op.path, collation)
   const label = op.kind === 'rename' ? `$rename ${op.path} → ${op.newName}` : `$${op.kind} ${op.path}`
   const batch = rec?.begin(db, coll, single ? 'edit' : 'bulk', label) ?? null
   const before = await captureBefore(c, filter, batch, opts, collation)
@@ -351,20 +397,42 @@ export async function updateDocuments(client: MongoClient, db: string, coll: str
   const update = req.update as Document | Document[]
   const label = `Update ${req.multi ? 'matching' : 'first match of'} ${short(req.filter)}`
   const batch = opts?.skipHistory ? null : (rec?.begin(db, coll, 'bulk', label) ?? null)
-  // Without Multi only the first match changes: capture just that one (by _id, so the cap is not hit needlessly).
-  let captureFilter: Doc = req.filter
   if (!req.multi && batch) {
-    const first = await c.findOne(req.filter as Filter<Document>, { projection: { _id: 1 }, collation })
-    if (first) captureFilter = { _id: first._id }
+    const one = await updateFirst(c, req, batch, opts, collation)
+    if (one) return one
   }
-  const before = await captureBefore(c, captureFilter, batch, opts, collation)
+  const before = await captureBefore(c, req.filter, batch, opts, collation)
   try {
     const o = { upsert: req.upsert, collation }
-    const r = req.multi ? await c.updateMany(req.filter as Filter<Document>, update, o) : await c.updateOne(captureFilter as Filter<Document>, update, o)
+    const r = req.multi ? await c.updateMany(req.filter as Filter<Document>, update, o) : await c.updateOne(req.filter as Filter<Document>, update, o)
     return { matched: r.matchedCount, modified: r.modifiedCount, upserted: r.upsertedCount }
   } finally {
     await recordUpdated(c, batch, before).catch(() => {})
   }
+}
+
+/**
+ * Without Multi only the first match changes, and only that one is captured (so the cap is not hit needlessly). The
+ * filter goes with the write: the positional operator needs it, and a document that stopped matching stays as it is.
+ * Null when nothing matches.
+ */
+async function updateFirst(c: Collection, req: UpdateRequest, batch: ChangeBatch, opts?: WriteOptions, collation?: CollationOptions): Promise<UpdateResult | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const first = await c.findOne(req.filter as Filter<Document>, { projection: { _id: 1 }, collation })
+    if (!first) return null
+    // $text and $near have to stay at the top.
+    const filter = '_id' in req.filter ? { $and: [req.filter, { _id: first._id }] } : { ...req.filter, _id: first._id }
+    // With the collation, because it decides which _id is the same for the write.
+    const before = await captureBefore(c, { _id: first._id }, batch, opts, collation)
+    try {
+      const r = await c.updateOne(filter as Filter<Document>, req.update as Document | Document[], { collation })
+      // Otherwise it was changed just now: the next match takes its place, as in an update without history.
+      if (r.matchedCount) return { matched: r.matchedCount, modified: r.modifiedCount, upserted: 0 }
+    } finally {
+      await recordUpdated(c, batch, before).catch(() => {})
+    }
+  }
+  return { matched: 0, modified: 0, upserted: 0 }
 }
 
 /** See updateField for `opts` and `rec`. */

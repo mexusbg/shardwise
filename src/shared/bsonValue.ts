@@ -381,19 +381,19 @@ export function parseShellValue(text: string): unknown {
   return readShell(`{"v": ${text}\n}`, (t) => (parseFilter(t) as { v?: unknown } | undefined)?.v)
 }
 
-/** Convert a value to another type, keeping as much meaning as possible. */
-export function convertValue(v: unknown, to: EditableType): unknown {
+/** Convert a value to another type, keeping as much meaning as possible. `uuids`: how old UUIDs are shown as text. */
+export function convertValue(v: unknown, to: EditableType, uuids: UuidOrder = 'stored'): unknown {
   if (to === 'null') return null
   const from = bsonTypeOf(v)
   if (from === to) return v
-  if (to === 'string') return from === 'object' || from === 'array' ? shellText(v) : from === 'binary' ? (v as Binary).toString('base64') : editText(v)
+  if (to === 'string') return from === 'object' || from === 'array' ? shellText(v, 0, uuids) : from === 'binary' ? (v as Binary).toString('base64') : editText(v, uuids)
   if (from === 'uuid' && to === 'binary') return new Binary(binaryBytes(v as Binary), Binary.SUBTYPE_DEFAULT)
   if (from === 'date' && to === 'timestamp') return new Timestamp({ t: Math.floor((v as Date).getTime() / 1000), i: 0 })
   if (from === 'timestamp' && to === 'date') return new Date((v as Timestamp).t * 1000)
   if (from === 'binary' && to === 'uuid' && (v as Binary).length() === 16) return newUuid(binaryBytes(v as Binary))
   if (to === 'date' && from === 'objectId') return (v as ObjectId).getTimestamp()
   if (to === 'array') return [v]
-  return parseTyped(editText(v), to)
+  return parseTyped(editText(v, uuids), to)
 }
 
 /** Default value for a newly chosen type. */
