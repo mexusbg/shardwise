@@ -680,6 +680,8 @@ export interface ImportTargetInfo {
   documents: number
   /** Names of the indexes besides _id_. */
   indexes: string[]
+  /** The indexes could not be listed. */
+  indexesUnknown?: boolean
   /** Settings that dropping loses, in words ("validation rules", "capped"). */
   options: string[]
 }
@@ -714,6 +716,8 @@ export interface FilePreview {
   /** The dump holds users and roles / an oplog. */
   hasUsers?: boolean
   hasOplog?: boolean
+  /** The dump is compressed (undefined: some of its files are, or it has none). */
+  gzip?: boolean
   /** CSV / JSON: the encoding the file was read with (resolved when `auto`). */
   encoding?: Exclude<TextEncoding, 'auto'>
   /** Why that encoding was chosen, when it is a guess worth checking (e.g. not valid UTF-8). */

@@ -10,9 +10,11 @@ import { collationOption } from '../mongo/ops'
 import type { PortForward, Tunnel } from '../mongo/sshTunnel'
 import type { ChangeRecorders } from '../changes/recorder'
 import { fmt, Job, plural } from '../sql/job'
-import { previewBson } from './bsonFile'
+import { isGzip, previewBson } from './bsonFile'
 import { previewCsv } from './csv'
-import { checkExport, ExportNames, exportSources, ifExistsOf, runExport, writesFolder } from './exportRun'
+import { checkDump, checkGzip, dumpIsGzip, plainNamespace } from './dumpCheck'
+import type { DumpContents } from './dumpCheck'
+import { checkExport, collectionsOf, ExportNames, exportSources, missingText, ifExistsOf, runExport, writesFolder } from './exportRun'
 import { checkImport, importFiles, importTargetInfo, runImport } from './importRun'
 import { DocSplitter, parseOrdered } from './jsonFormat'
 import { previewJson } from './json'
@@ -35,7 +37,7 @@ import {
   toolPath,
   toolVersion
 } from './bsonTools'
-import type { LocatedTools } from './bsonTools'
+import type { LocatedTools, RestorePlan } from './bsonTools'
 import { downloadTools as fetchTools } from './toolsDownload'
 
 /** What Transfers needs from the connection manager (ConnectionManager satisfies it). */
@@ -167,10 +169,10 @@ export class Transfers {
         return previewBson(source)
       case 'bson-folder': {
         const l = await dumpFolderLayout(source)
-        return { columns: [], sample: [], namespaces: l.namespaces, hasUsers: l.hasUsers, hasOplog: l.hasOplog }
+        return { columns: [], sample: [], namespaces: l.namespaces, hasUsers: l.hasUsers, hasOplog: l.hasOplog, gzip: await dumpIsGzip(source, false) }
       }
       case 'bson-archive':
-        return { columns: [], sample: [], namespaces: await archiveNamespaces(source).catch(() => []) }
+        return { columns: [], sample: [], namespaces: (await archiveNamespaces(source)).filter((ns) => !ns.startsWith('.')), gzip: await dumpIsGzip(source, true) }
     }
   }
 
@@ -432,16 +434,23 @@ export class Transfers {
     }
     const databases = this.dumpDatabases(req)
     const existing = new Map<string, string[]>()
-    let total = 0
+    /** Chosen collections that hold documents of their own: the tool leaves out one that is gone without a word. */
+    const expected = new Set<string>()
+    let total: number | null = 0
     for (const db of databases) {
       if (!db) continue
-      const names = (await client.db(db).listCollections({}, { nameOnly: true, authorizedCollections: true }).toArray()).map((c) => c.name as string).filter((n) => !n.startsWith('system.'))
+      const infos = await collectionsOf(client, db)
+      const names = infos.map((c) => c.name).filter((n) => !n.startsWith('system.'))
       existing.set(db, names)
-      const wanted = db === req.db && req.collections.length ? req.collections : names
+      const named = db === req.db && req.collections.length > 0
+      const wanted = named ? req.collections : names
+      const missing = missingText(db, named ? req.collections : [], infos)
+      if (missing) throw new Error(missing)
+      if (named) for (const c of infos) if (c.type !== 'view' && wanted.includes(c.name)) expected.add(`${db}.${c.name}`)
       const counts = await Promise.all(
-        wanted.map((c) => (filter ? client.db(db).collection(c).countDocuments(filter as Filter<Document>) : client.db(db).collection(c).estimatedDocumentCount()).catch(() => 0))
+        wanted.map((c) => (filter ? client.db(db).collection(c).countDocuments(filter as Filter<Document>) : client.db(db).collection(c).estimatedDocumentCount()).catch(() => null))
       )
-      total += counts.reduce((a, b) => a + b, 0)
+      for (const n of counts) total = n === null || total === null ? null : total + n
     }
     if (total) job.update({ total, done: 0 })
 
@@ -507,6 +516,8 @@ export class Transfers {
           }
         })
         if (r.code !== 0) throw new Error(lastError || `mongodump exited with code ${r.code}`)
+        const lost = [...expected].filter((ns) => ns.startsWith(`${db}.`) && ![...finished.keys()].some((f) => plainNamespace(f) === ns))
+        if (lost.length) throw new Error(`mongodump did not dump ${lost.join(', ')}, so no file was replaced`)
       })
 
     const written: string[] = []
@@ -569,42 +580,42 @@ export class Transfers {
     }
   }
 
+  /**
+   * Everything that can be wrong is looked for before anything is deleted: mongorestore skips files that do not fit
+   * its options, and notices damaged ones only when it gets there.
+   */
   private async runRestore(job: Job, req: ImportRequest): Promise<string> {
     const tools = await this.requireTools()
+    const client = this.mgr.get(req.connId)
     const archive = req.format === 'bson-archive'
     const gzip = !!req.bson?.gzip
-    let namespaces: string[] | undefined
+    const usersAndRoles = !!req.bson?.usersAndRoles
+    const replace = req.dropFirst || !!req.clearFirst
+    const refusal = (why: string, cause?: unknown): Error => new Error(`Nothing was changed: ${why}`, { cause })
+
+    let all: string[]
     try {
-      namespaces = archive ? await archiveNamespaces(req.source) : (await dumpFolderLayout(req.source)).namespaces
-    } catch {
-      namespaces = undefined
+      if (archive && (await isGzip(req.source)) !== gzip) await checkGzip(req.source, archive, gzip)
+      all = archive ? await archiveNamespaces(req.source) : (await dumpFolderLayout(req.source)).namespaces
+    } catch (e) {
+      const why = (e as Error).message
+      throw why.startsWith('Nothing was changed') ? e : refusal(`${req.source} cannot be read as a dump (${why})`, e)
     }
-    if (req.mode !== 'insert') job.addLog('Note: mongorestore only inserts; documents whose _id already exists are reported as failures (delete the documents first to replace them).')
-    if (req.clearFirst) {
-      if (!namespaces?.length) throw new Error(`No collections found in ${req.source}, so nothing was changed`)
-      const client = this.mgr.get(req.connId)
-      const targets = restoredNamespaces(namespaces, { db: req.db, collection: req.collection || undefined, nsInclude: req.bson?.nsInclude })
-      for (const t of targets) {
-        const info = await importTargetInfo(client, t.db, t.coll)
-        if (!info.exists || info.type === 'view') continue
-        const { deletedCount } = await client.db(t.db).collection(t.coll).deleteMany({})
-        this.recorders?.forConn(req.connId)?.begin(t.db, t.coll, 'import', `Import ${basename(req.source)}`)?.marker(`All ${fmt(deletedCount)} documents deleted before import (not recoverable from history)`)
-        job.addLog(`Deleted ${plural(deletedCount, 'document')} of ${t.db}.${t.coll}; its indexes and settings stay`)
-      }
-    } else if (req.dropFirst && !namespaces?.length) {
-      throw new Error(`No collections found in ${req.source}, so nothing was changed`)
-    }
-    const args = await restoreArgs({
+    // The oplog of an archive has no database; users and roles are restored with one database of the same name.
+    const found = all.filter((ns) => !ns.startsWith('.') && (!usersAndRoles || ns.startsWith(`${req.db}.`)))
+    const chosen = restoredNamespaces(found, { db: req.db, collection: req.collection || undefined, nsInclude: req.bson?.nsInclude })
+    if (!chosen.length && (replace || usersAndRoles || req.bson?.nsInclude?.length)) throw refusal(`the dump holds ${found.length ? 'none of the chosen collections' : usersAndRoles && all.length ? `no database "${req.db}"` : 'no collections'}`)
+    const plan: RestorePlan = {
       source: req.source,
       archive,
       gzip,
       db: req.db,
       collection: req.collection || undefined,
       nsInclude: req.bson?.nsInclude,
-      namespaces,
+      namespaces: found,
       drop: req.dropFirst,
       stopOnError: req.stopOnError || req.mode === 'abort',
-      usersAndRoles: !!req.bson?.usersAndRoles,
+      usersAndRoles,
       oplogReplay: !!req.bson?.oplogReplay,
       parallel: req.bson?.parallel,
       noIndexes: !!req.bson?.noIndexes,
@@ -612,13 +623,61 @@ export class Transfers {
       bypassValidation: !!req.bypassValidation,
       keepOrder: !!req.bson?.keepOrder,
       preserveUUID: !!req.bson?.preserveUUID
+    }
+    const args = await restoreArgs(plan).catch((e: Error) => {
+      throw refusal(e.message, e)
     })
+    const names = new Set(chosen.map((c) => plainNamespace(c.from)))
+    const namespaces = found.filter((ns) => names.has(plainNamespace(ns)))
+    await checkGzip(req.source, archive, gzip, namespaces)
+    if (req.mode !== 'insert') job.addLog('Note: mongorestore only inserts; documents whose _id already exists are reported as failures (delete the documents first to replace them).')
+
+    let contents: DumpContents | undefined
+    let targets: { db: string; coll: string }[] = []
+    if (replace) {
+      const twice = req.dropFirst && chosen.find((c) => chosen.some((d) => d.from !== c.from && d.db === c.db && d.coll === c.coll))
+      if (twice) throw refusal(`several collections of the dump would become ${twice.db}.${twice.coll}, and each would drop the one before`)
+      contents = await checkDump({
+        source: req.source,
+        archive,
+        gzip,
+        namespaces,
+        oplog: plan.oplogReplay,
+        signal: job.signal,
+        progress: (f) => job.update({ message: `Checking the dump… ${Math.floor(f * 100)}%` })
+      })
+      if (req.clearFirst) targets = await this.restoreTargets(client, chosen, contents, refusal)
+    }
+
     return this.withToolConn(job, req.connId, tools.version, async (connArgs) => {
+      const tool = toolPath(tools.dir, 'mongorestore')
+      if (replace) {
+        job.update({ message: 'Checking the connection of mongorestore…' })
+        const dry = await restoreArgs({ ...plan, drop: false })
+        let lastError = ''
+        const r = await runTool(tool, [...connArgs, '--dryRun', ...dry], {
+          signal: job.signal,
+          onLine: (line) => {
+            const ev = parseToolLine(line)
+            if (/fail|error/i.test(ev.text) && ev.kind === 'log') lastError = ev.text
+          }
+        })
+        if (r.code !== 0) throw refusal(lastError || `mongorestore exited with code ${r.code}`)
+      }
+      for (const t of targets) {
+        job.signal.throwIfAborted()
+        const { deletedCount } = await client.db(t.db).collection(t.coll).deleteMany({})
+        this.recorders?.forConn(req.connId)?.begin(t.db, t.coll, 'import', `Import ${basename(req.source)}`)?.marker(`All ${fmt(deletedCount)} documents deleted before import (not recoverable from history)`)
+        job.addLog(`Deleted ${plural(deletedCount, 'document')} of ${t.db}.${t.coll}; its indexes and settings stay`)
+      }
+
       let restored = 0
       let failed = 0
       let summary = ''
       let lastError = ''
-      const r = await runTool(toolPath(tools.dir, 'mongorestore'), [...connArgs, ...args], {
+      /** Documents the tool handled, by target collection. */
+      const handled = new Map<string, number>()
+      const r = await runTool(tool, [...connArgs, ...args], {
         signal: job.signal,
         onLine: (line) => {
           const ev = parseToolLine(line)
@@ -627,12 +686,15 @@ export class Transfers {
             case 'progress':
               job.update({ message: ev.text })
               break
-            case 'restored':
+            case 'restored': {
+              const ns = plainNamespace(ev.ns)
+              handled.set(ns, (handled.get(ns) ?? 0) + ev.count + ev.failures)
               restored += ev.count
               failed += ev.failures
               job.addLog(`Restored ${ev.ns} (${fmt(ev.count)} document${ev.count === 1 ? '' : 's'}, ${fmt(ev.failures)} failure${ev.failures === 1 ? '' : 's'})`)
               job.update({ done: restored + failed, message: ev.text })
               break
+            }
             case 'summary':
               restored = ev.restored
               failed = ev.failed
@@ -647,8 +709,47 @@ export class Transfers {
       })
       job.problems += failed
       if (r.code !== 0) throw new Error(lastError || `mongorestore exited with code ${r.code}`)
+      const missing = this.missingAfterRestore(chosen, handled, contents)
+      job.problems += missing.length
+      for (const m of missing) job.addLog(m)
       job.update({ done: restored + failed, total: restored + failed })
-      return summary || `Restored ${fmt(restored)} documents${failed ? `, ${fmt(failed)} failed` : ''}`
+      if (missing.length && !restored && !failed) throw new Error(`Nothing was restored: ${missing[0]}`)
+      return `${summary || `Restored ${fmt(restored)} documents${failed ? `, ${fmt(failed)} failed` : ''}`}${missing.length ? ` ${plural(missing.length, 'collection')} not restored completely.` : ''}`
     })
+  }
+
+  /** The collections to empty before a restore; refuses what mongorestore could not fill again. */
+  private async restoreTargets(client: MongoClient, chosen: { from: string; db: string; coll: string }[], dump: DumpContents, refusal: (why: string) => Error): Promise<{ db: string; coll: string }[]> {
+    const out = new Map<string, { db: string; coll: string }>()
+    for (const { from, db, coll } of chosen) {
+      // Users, roles and other data of the server itself: the tool has its own way with them.
+      if (coll.startsWith('system.')) continue
+      const ns = `${db}.${coll}`
+      const info = await importTargetInfo(client, db, coll)
+      if (!info.exists) continue
+      const view = dump.views.has(from)
+      if (view !== (info.type === 'view')) throw refusal(`${ns} is a ${info.type === 'view' ? 'view' : 'collection'} here and a ${view ? 'view' : 'collection'} in the dump`)
+      if (view) continue
+      if (dump.timeseries.has(from)) throw refusal(`${ns} is a time-series collection, which mongorestore can only make anew: choose to drop it, or leave it out`)
+      out.set(ns, { db, coll })
+    }
+    return [...out.values()]
+  }
+
+  /** Collections of the dump the tool said nothing about, or that got fewer documents than the dump holds. */
+  private missingAfterRestore(chosen: { from: string; db: string; coll: string }[], handled: Map<string, number>, dump?: DumpContents): string[] {
+    const expected = new Map<string, number>()
+    for (const { from, db, coll } of chosen) {
+      const ns = plainNamespace(`${db}.${coll}`)
+      if (ns.slice(db.length + 1).startsWith('system.') || db === 'config' || db === 'local') continue
+      expected.set(ns, (expected.get(ns) ?? 0) + (dump?.docs.get(from) ?? 0))
+    }
+    const out: string[] = []
+    for (const [ns, n] of expected) {
+      const got = handled.get(ns)
+      if (got === undefined) out.push(`${ns} was not restored: mongorestore did not mention it`)
+      else if (got < n) out.push(`${ns}: the dump holds ${plural(n, 'document')}, mongorestore handled ${fmt(got)}`)
+    }
+    return out
   }
 }

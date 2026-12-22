@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ExportRequest, ImportRequest, TransferFormat } from '@shared/api'
-import { collectionFor, columnOptions, detectFormat, EXPORT_DEFAULTS, exportRequest, IMPORT_DEFAULTS, importRequest, insertPlaceholder, positive, readOptions, withEnding } from '@shared/transferForm'
-import type { ExportChoice, ExportForm, ImportChoice, ImportForm } from '@shared/transferForm'
+import { collectionFor, columnOptions, detectFormat, EXPORT_DEFAULTS, exportRequest, IMPORT_DEFAULTS, importDeletesTargetData, importRequest, insertPlaceholder, positive, readOptions, withEnding } from '@shared/transferForm'
+import type { Existing, ExportChoice, ExportForm, ImportChoice, ImportForm } from '@shared/transferForm'
 import { convertText } from '@shared/textValues'
 import { checkExport } from '../src/main/transfer/exportRun'
 import { checkImport } from '../src/main/transfer/importRun'
@@ -72,6 +72,12 @@ describe('import request of the dialog', () => {
       expect(r).toMatchObject({ db: 'shop', collection: 'items', mode: 'insert', dropFirst: false })
       for (const k of ['clearFirst', 'bypassValidation', 'files']) expect(r, format).not.toHaveProperty(k)
     }
+  })
+
+  it('says which requests delete', () => {
+    expect(['keep', 'clear', 'drop'].map((existing) => importDeletesTargetData(imp({ existing: existing as Existing })))).toEqual([false, true, true])
+    // Tasks saved before "Delete them" existed.
+    expect(importDeletesTargetData({ dropFirst: false })).toBe(false)
   })
 
   it('deleting documents and dropping are separate', () => {

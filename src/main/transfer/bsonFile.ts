@@ -23,7 +23,7 @@ export function createBsonSink(path: string): DocSink {
   }
 }
 
-async function isGzip(path: string): Promise<boolean> {
+export async function isGzip(path: string): Promise<boolean> {
   const fh = await fs.open(path, 'r')
   try {
     const b = Buffer.alloc(2)
