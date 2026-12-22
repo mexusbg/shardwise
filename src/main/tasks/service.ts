@@ -430,7 +430,7 @@ export class TaskService {
     const tCancel = (id: string): void => transfers.cancel(id)
     switch (j.kind) {
       case 'export':
-        return (await this.job(a, 'Exporting…', () => transfers.startExport(j.request), tCancel)).message ?? 'Export finished'
+        return (await this.job(a, 'Exporting…', () => transfers.startExport(j.request, a.run.taskId), tCancel)).message ?? 'Export finished'
       case 'import':
         return (await this.job(a, 'Importing…', () => transfers.startImport(j.request), tCancel)).message ?? 'Import finished'
       case 'sqlExport':

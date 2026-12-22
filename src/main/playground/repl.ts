@@ -1,8 +1,9 @@
 import { performance } from 'perf_hooks'
 import type { Document, MongoClient } from 'mongodb'
 import type { PlaygroundLog } from '@shared/api'
+import { encodeIpc } from '@shared/ipcCodec'
 import { parseCommand, SHELL_BATCH, SHELL_HELP } from '@shared/shell'
-import type { ShellCommand } from '@shared/shell'
+import type { ShellCommand, ShellSource } from '@shared/shell'
 import { applyPrintDates, SHELL_BATCH_MAX } from '@shared/shellOptions'
 import type { ShellEvalOptions, ShellOp, ShellPrintOptions } from '@shared/shellOptions'
 import { cappedLogger, createRuntime, errorResult } from './core'
@@ -48,6 +49,25 @@ class Pager {
   }
 }
 
+/** A copy that can be sent to the window; undefined when the query holds something that cannot (a function). */
+function plainSource(s: ShellSource | undefined): ShellSource | undefined {
+  if (!s) return undefined
+  try {
+    if (holdsFunction(s)) return undefined
+    const copy = toPlain(s) as ShellSource
+    encodeIpc(copy)
+    return copy
+  } catch {
+    return undefined
+  }
+}
+
+function holdsFunction(v: unknown, depth = 0): boolean {
+  if (typeof v === 'function') return true
+  if (!v || typeof v !== 'object' || '_bsontype' in v || depth > 40) return false
+  return Object.values(v).some((x) => holdsFunction(x, depth + 1))
+}
+
 function fmtSize(bytes: number): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   let v = bytes
@@ -67,6 +87,9 @@ export class Repl {
   private rt: Runtime
   private pager?: Pager
   private more = false
+  /** What the documents of the last cursor come from (`it` goes on with it). */
+  private source?: ShellSource
+  private shown?: ShellSource
   private t0 = 0
   private log: (level: PlaygroundLog['level'], text: string) => void = () => {}
   private batch = SHELL_BATCH
@@ -97,7 +120,10 @@ export class Repl {
   private elapsed = (): number => Math.round(performance.now() - this.t0)
 
   private async page(p: Pager): Promise<unknown[]> {
-    if (this.pager && this.pager !== p) void this.pager.close()
+    if (this.pager !== p) {
+      void this.pager?.close()
+      this.source = undefined
+    }
     const { docs, more } = await p.page(this.batch)
     this.pager = more ? p : undefined
     this.more = more
@@ -107,7 +133,9 @@ export class Repl {
   private async finalValue(v: unknown): Promise<unknown> {
     if (v instanceof ShellCursor) {
       if (v['_explain']) return v.explain(v['_explain'])
-      return this.page(new Pager(() => v._cursor.next(), () => v._cursor.close()))
+      const docs = await this.page(new Pager(() => v._cursor.next(), () => v._cursor.close()))
+      this.shown = this.source = plainSource(v._source)
+      return docs
     }
     if (isDriverCursor(v)) return this.page(new Pager(() => v.next(), () => v.close()))
     if (v instanceof this.rt.mongoose.Query) {
@@ -128,6 +156,7 @@ export class Repl {
         return this.rt.use(cmd.db)
       case 'it':
         if (!this.pager) return 'no cursor'
+        this.shown = this.source
         return this.page(this.pager)
       case 'help':
         return SHELL_HELP
@@ -166,6 +195,7 @@ export class Repl {
   async evaluate(code: string, opts: ShellEvalOptions = {}, file = FILE): Promise<ShellExecResult> {
     this.t0 = performance.now()
     this.more = false
+    this.shown = undefined
     this.log = cappedLogger(this.onLog, this.elapsed)
     this.current = opts
     this.batch = Math.min(SHELL_BATCH_MAX, Math.max(1, Math.round(opts.batchSize ?? SHELL_BATCH) || SHELL_BATCH))
@@ -184,7 +214,7 @@ export class Repl {
       }
       const shaped = shape(toPlain(raw), RESULT_LIMIT)
       if (shaped.truncatedFrom) this.log('info', `Showing the first ${RESULT_LIMIT} of ${shaped.truncatedFrom} items`)
-      return { ok: true, value: shaped.value, valueKind: shaped.valueKind, ms: this.elapsed(), db: this.db, more: this.more || undefined }
+      return { ok: true, value: shaped.value, valueKind: shaped.valueKind, ms: this.elapsed(), db: this.db, more: this.more || undefined, source: this.shown }
     } catch (e) {
       return { ...errorResult(e, src, this.elapsed()), db: this.db }
     }

@@ -192,7 +192,7 @@ describe('JSON export / import', () => {
 
     const dropped = await importJob({ collection: 'ups', source: src, mode: 'insert', dropFirst: true })
     expect(dropped.state).toBe('done')
-    expect(dropped.log).toContain('Dropped shop.ups')
+    expect(dropped.log?.join('\n')).toMatch(/Dropped shop\.ups with \d+ documents/)
     expect(await client.db(DB).collection('ups').countDocuments()).toBe(3)
   })
 

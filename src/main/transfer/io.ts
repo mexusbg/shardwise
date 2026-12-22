@@ -3,10 +3,12 @@ import type { WriteStream } from 'fs'
 import { once } from 'events'
 import { finished } from 'stream/promises'
 import type { Doc } from '@shared/api'
+import type { ODoc } from '@shared/orderedDoc'
 
 /** Writes documents to an export file. */
 export interface DocSink {
-  write(doc: Doc): Promise<void>
+  /** `bytes`: the document as BSON, for formats that store it as it is. */
+  write(doc: Doc | ODoc, bytes?: Buffer): Promise<void>
   /** Finish the file. */
   close(): Promise<void>
   /** Abort: close and delete the partial file. */
@@ -15,7 +17,9 @@ export interface DocSink {
 
 /** One item read from an import file: a document, or a per-record error (bad line / row). */
 export interface ImportItem {
-  doc?: Doc
+  doc?: ODoc
+  /** A document that is BSON already (instead of `doc`). */
+  bytes?: Buffer
   error?: string
 }
 
@@ -23,6 +27,8 @@ export interface ImportItem {
 export interface DocSource extends AsyncIterable<ImportItem> {
   /** Fraction of the file consumed so far (0..1), for progress. */
   progress(): number
+  /** Remarks about how the file was read (encoding guess, repeated column names), for the log. */
+  remarks?(): string[]
 }
 
 /** Text file writer honouring back-pressure. */
@@ -35,9 +41,9 @@ export class TextFile {
     this.ws.on('error', (e) => (this.error = e))
   }
 
-  async write(s: string): Promise<void> {
+  async write(s: string | Buffer): Promise<void> {
     if (this.error) throw this.error
-    if (!s) return
+    if (!s.length) return
     if (!this.ws.write(s)) await once(this.ws, 'drain')
   }
 

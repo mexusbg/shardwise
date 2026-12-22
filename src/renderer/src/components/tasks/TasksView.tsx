@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
-import type { JobProgress, TransferFormat } from '@shared/api'
+import type { ExportMark, JobProgress, TransferFormat } from '@shared/api'
 import { COPY_CONFLICT_LABELS } from '@shared/copyApi'
 import { scheduleText } from '@shared/taskSchedule'
 import { TASK_KIND_LABELS } from '@shared/tasksApi'
 import type { TaskInfo, TaskRun, TaskRunStatus, TaskTrigger } from '@shared/tasksApi'
-import { onEvent } from '../../lib/api'
+import { api, onEvent } from '../../lib/api'
 import { errorText, toast, useStore } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
@@ -20,7 +20,7 @@ const onceText = (d: Date): string => fmtDateTime(d, false)
 const fileName = (p: string): string => p.split(/[\\/]/).pop() || p
 const fmt = (n: number): string => n.toLocaleString()
 
-const FORMAT: Record<TransferFormat, string> = { json: 'JSON', csv: 'CSV', xlsx: 'Excel', 'bson-folder': 'BSON', 'bson-archive': 'BSON archive' }
+const FORMAT: Record<TransferFormat, string> = { json: 'JSON', csv: 'CSV', xlsx: 'Excel', bson: '.bson', 'bson-folder': 'BSON', 'bson-archive': 'BSON archive' }
 
 const STATUS_LABEL: Record<TaskRunStatus, string> = { running: 'Running', success: 'Succeeded', error: 'Failed', cancelled: 'Cancelled', skipped: 'Skipped' }
 const STATUS_ICON: Record<TaskRunStatus, string> = { running: 'play', success: 'check', error: 'warn', cancelled: 'close', skipped: 'chevronRight' }
@@ -48,12 +48,15 @@ function describe(t: TaskInfo): string {
   switch (t.kind) {
     case 'export': {
       const r = t.request
-      const what = r.collections.length === 1 ? `${r.db}.${r.collections[0]}` : `${r.db} (${r.collections.length} collections)`
-      return `${what} → ${FORMAT[r.format]} ${fileName(r.target)}${r.query ? ' · with query' : ''}`
+      const own = r.collections.length === 1 ? `${r.db}${r.collections[0] ? `.${r.collections[0]}` : ''}` : r.collections.length ? `${r.db} (${r.collections.length} collections)` : ''
+      const what = r.bson?.wholeServer ? 'Whole server' : [own, ...(r.moreDatabases ?? [])].filter(Boolean).join(', ')
+      return `${what} → ${FORMAT[r.format]} ${fileName(r.target)}${r.pipeline ? ' · aggregation' : r.query ? ' · with query' : ''}${r.incremental ? ` · new by ${r.incremental.field}` : ''}`
     }
     case 'import': {
       const r = t.request
-      return `${fileName(r.source)} → ${r.db}${r.collection ? `.${r.collection}` : ''}${r.dropFirst ? ' · drop first' : ''}`
+      const files = r.files?.length ? (r.files.length === 1 ? fileName(r.files[0].source) : `${r.files.length} files`) : fileName(r.source)
+      const coll = r.files?.length === 1 ? r.files[0].collection : r.files?.length ? '' : r.collection
+      return `${files} → ${r.db || 'databases as in the dump'}${coll ? `.${coll}` : ''}${r.dropFirst ? ' · drop first' : r.clearFirst ? ' · delete documents first' : ''}`
     }
     case 'compareSync': {
       const { compare: c, sync, dryRun } = t.request
@@ -123,6 +126,44 @@ function Progress({ job, step }: { job?: JobProgress; step: string }): ReactElem
         {job?.total ? ` · ${fmt(job.done)} / ${fmt(job.total)}` : ''}
       </span>
     </div>
+  )
+}
+
+/** Where an incremental export goes on, with a way to start again. */
+function ExportPosition({ taskId, runs, busy }: { taskId: string; runs: number; busy: boolean }): ReactElement {
+  const [marks, setMarks] = useState<ExportMark[] | null>(null)
+  useEffect(() => {
+    let live = true
+    api.exportMarks(taskId).then(
+      (m) => live && setMarks(m),
+      () => live && setMarks([])
+    )
+    return () => {
+      live = false
+    }
+  }, [taskId, runs, busy])
+  const reset = async (): Promise<void> => {
+    const ok = await confirmDialog({ title: 'Start again?', message: 'The next run exports every document again. Files of earlier runs are kept.', confirmLabel: 'Start again' })
+    if (!ok) return
+    try {
+      await api.resetExportMarks(taskId)
+      setMarks([])
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  return (
+    <>
+      <dt>Exported up to</dt>
+      <dd className="selectable">
+        {!marks?.length ? 'Nothing yet: the next run exports everything' : marks.map((m) => <div key={m.ns}>{`${m.ns}: ${m.field} ${m.value} (${fmtDateTime(m.at, false)})`}</div>)}
+        {!!marks?.length && (
+          <button className="btn ghost small" disabled={busy} onClick={() => void reset()}>
+            Start again…
+          </button>
+        )}
+      </dd>
+    </>
   )
 }
 
@@ -437,6 +478,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
             <dl className="tk-facts">
               <dt>Job</dt>
               <dd className="selectable">{describe(selected)}</dd>
+              {selected.kind === 'export' && selected.request.incremental && <ExportPosition key={selected.id} taskId={selected.id} runs={runs.length} busy={!!selected.running} />}
               <dt>Connections</dt>
               <dd>{connLabel(selected.configIds)}</dd>
               <dt>Schedule</dt>

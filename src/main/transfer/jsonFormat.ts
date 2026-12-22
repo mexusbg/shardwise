@@ -1,292 +1,18 @@
-import {
-  Binary,
-  BSONRegExp,
-  BSONSymbol,
-  Code,
-  DBRef,
-  Decimal128,
-  Double,
-  EJSON,
-  Int32,
-  Long,
-  MaxKey,
-  MinKey,
-  ObjectId,
-  Timestamp,
-  UUID
-} from 'bson'
+import { Binary, BSONSymbol, Code, Decimal128, Double, Int32, Long, MaxKey, MinKey, ObjectId, Timestamp, UUID } from 'bson'
 import { parseFilter } from 'mongodb-query-parser'
 import type { Doc, JsonFlavor } from '@shared/api'
+import { parseUtcDate } from '@shared/bsonValue'
+import { EJSON_KEYS, formatDoc, INT32_MAX, INT32_MIN } from '@shared/bsonText'
+import { daysInMonth } from '@shared/textValues'
+import type { LossNotes } from '@shared/lossNotes'
+import { bsonTypeTag, dateFromMs, isDocValue, ODbPointer, ODoc, ORegex, toPlainDoc } from '@shared/orderedDoc'
 
 /*
- * Pure JSON formatting / parsing for import & export. No I/O here so everything is unit-testable.
- * BSON values are recognised by `_bsontype` (never `instanceof`, there can be two copies of `bson`).
+ * JSON layouts and parsing for import & export. No I/O here so everything is unit-testable. Documents are parsed
+ * into ordered documents, so nothing of the text is lost on the way to BSON.
  */
 
-const INT32_MIN = -2147483648
-const INT32_MAX = 2147483647
-const MAX_SAFE = Number.MAX_SAFE_INTEGER
-
-type Bsonish = { _bsontype?: string }
-const bsonType = (v: unknown): string | undefined =>
-  v !== null && typeof v === 'object' ? (v as Bsonish)._bsontype : undefined
-
-const isDate = (v: unknown): v is Date => v instanceof Date || Object.prototype.toString.call(v) === '[object Date]'
-const isRegExp = (v: unknown): v is RegExp =>
-  v instanceof RegExp || Object.prototype.toString.call(v) === '[object RegExp]'
-
-function regexParts(v: unknown): { pattern: string; flags: string } {
-  if (isRegExp(v)) return { pattern: v.source, flags: v.flags }
-  const r = v as BSONRegExp
-  return { pattern: r.pattern, flags: r.options }
-}
-
-function isUuidBinary(b: Binary): boolean {
-  return b.sub_type === 4 && b.length() === 16
-}
-
-function uuidText(b: Binary): string {
-  const hex = Buffer.from(b.buffer).toString('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
-function binaryBase64(b: Binary): string {
-  return Buffer.from(b.buffer.subarray(0, b.length())).toString('base64')
-}
-
-/** Double literal that re-parses as a Double (always has a `.` or exponent). */
-export function doubleLiteral(n: number): string {
-  if (Number.isNaN(n)) return 'NaN'
-  if (n === Infinity) return 'Infinity'
-  if (n === -Infinity) return '-Infinity'
-  if (Object.is(n, -0)) return '-0.0'
-  const s = String(n)
-  return /[.eE]/.test(s) ? s : `${s}.0`
-}
-
-function isoOrNull(d: Date): string | null {
-  const t = d.getTime()
-  if (Number.isNaN(t)) return null
-  const y = d.getUTCFullYear()
-  return y >= 0 && y <= 9999 ? d.toISOString() : null
-}
-
-// ---------------------------------------------------------------------------
-// Shell-style formatting (mongo shell syntax and the legacy mongo shell format)
-// ---------------------------------------------------------------------------
-
-type ShellStyle = 'shell' | 'legacyShell'
-
-function escapeRegexLiteral(p: string): string {
-  let out = ''
-  let esc = false
-  for (const ch of p) {
-    if (esc) {
-      out += ch
-      esc = false
-    } else if (ch === '\\') {
-      out += ch
-      esc = true
-    } else if (ch === '/') out += '\\/'
-    else if (ch === '\n') out += '\\n'
-    else if (ch === '\r') out += '\\r'
-    else if (ch === '\u2028') out += '\\u2028'
-    else if (ch === '\u2029') out += '\\u2029'
-    else out += ch
-  }
-  return out
-}
-
-function shellScalar(v: unknown, style: ShellStyle, nested: (x: unknown) => string): string | undefined {
-  if (v === null) return 'null'
-  if (v === undefined) return 'undefined'
-  switch (typeof v) {
-    case 'string':
-      return JSON.stringify(v)
-    case 'boolean':
-      return v ? 'true' : 'false'
-    case 'number':
-      // A plain JS number is stored by the driver as Int32 when it is an int32-range integer, else Double.
-      return Number.isInteger(v) && v >= INT32_MIN && v <= INT32_MAX && !Object.is(v, -0) ? `NumberInt(${v})` : doubleLiteral(v)
-    case 'bigint':
-      return `NumberLong(${JSON.stringify(v.toString())})`
-  }
-  if (isDate(v)) {
-    const iso = isoOrNull(v)
-    return iso ? `ISODate(${JSON.stringify(iso)})` : `new Date(${Number.isNaN(v.getTime()) ? 'NaN' : v.getTime()})`
-  }
-  if (isRegExp(v)) {
-    const r = regexParts(v)
-    return `/${escapeRegexLiteral(r.pattern)}/${r.flags}`
-  }
-  switch (bsonType(v)) {
-    case 'ObjectId':
-      return `ObjectId(${JSON.stringify((v as ObjectId).toHexString())})`
-    case 'Int32':
-      return `NumberInt(${(v as Int32).valueOf()})`
-    case 'Double':
-      return doubleLiteral((v as Double).valueOf())
-    case 'Long': {
-      const s = (v as Long).toString()
-      if (style === 'legacyShell' && Math.abs(Number(s)) <= MAX_SAFE) return `NumberLong(${s})`
-      return `NumberLong(${JSON.stringify(s)})`
-    }
-    case 'Decimal128':
-      return `NumberDecimal(${JSON.stringify((v as Decimal128).toString())})`
-    case 'Binary': {
-      const b = v as Binary
-      if (isUuidBinary(b)) return `UUID(${JSON.stringify(uuidText(b))})`
-      return `BinData(${b.sub_type}, ${JSON.stringify(binaryBase64(b))})`
-    }
-    case 'BSONRegExp': {
-      const r = regexParts(v)
-      return `/${escapeRegexLiteral(r.pattern)}/${r.flags}`
-    }
-    case 'Timestamp': {
-      const t = v as Timestamp
-      return style === 'legacyShell' ? `Timestamp(${t.t}, ${t.i})` : `Timestamp({ t: ${t.t}, i: ${t.i} })`
-    }
-    case 'Code': {
-      const c = v as Code
-      return c.scope ? `Code(${JSON.stringify(c.code)}, ${nested(c.scope)})` : `Code(${JSON.stringify(c.code)})`
-    }
-    case 'DBRef': {
-      const r = v as DBRef
-      const args = [JSON.stringify(r.collection), nested(r.oid)]
-      if (r.db) args.push(JSON.stringify(r.db))
-      return `DBRef(${args.join(', ')})`
-    }
-    case 'MinKey':
-      return 'MinKey()'
-    case 'MaxKey':
-      return 'MaxKey()'
-    case 'BSONSymbol':
-    case 'DBPointer':
-      // No shell constructor; canonical EJSON is understood by our importer.
-      return EJSON.stringify(v as never, { relaxed: false })
-  }
-  return undefined
-}
-
-function shellValue(v: unknown, style: ShellStyle, pretty: boolean, level: number): string {
-  const nested = (x: unknown): string => shellValue(x, style, pretty, level)
-  const scalar = shellScalar(v, style, nested)
-  if (scalar !== undefined) return scalar
-  const unit = style === 'legacyShell' ? '\t' : '  '
-  const pad = pretty ? unit.repeat(level + 1) : ''
-  const endPad = pretty ? unit.repeat(level) : ''
-  const nl = pretty ? '\n' : ''
-  const colon = style === 'legacyShell' ? ' : ' : ': '
-  if (Array.isArray(v)) {
-    if (!v.length) return style === 'legacyShell' ? '[ ]' : '[]'
-    const items = v.map((x) => pad + shellValue(x, style, pretty, level + 1))
-    if (!pretty) return style === 'legacyShell' ? `[ ${items.join(', ')} ]` : `[${items.join(', ')}]`
-    return `[${nl}${items.join(`,${nl}`)}${nl}${endPad}]`
-  }
-  const entries = Object.entries(v as Doc)
-  if (!entries.length) return style === 'legacyShell' ? '{ }' : '{}'
-  const items = entries.map(([k, x]) => `${pad}${JSON.stringify(k)}${colon}${shellValue(x, style, pretty, level + 1)}`)
-  if (!pretty) return style === 'legacyShell' ? `{ ${items.join(', ')} }` : `{${items.join(', ')}}`
-  return `{${nl}${items.join(`,${nl}`)}${nl}${endPad}}`
-}
-
-// ---------------------------------------------------------------------------
-// Pure JSON (no types)
-// ---------------------------------------------------------------------------
-
-function numberOrString(s: string): number | string {
-  const n = Number(s)
-  return Number.isFinite(n) && Math.abs(n) <= MAX_SAFE && String(n) === s.replace(/^\+/, '') ? n : s
-}
-
-/** Convert a BSON value to plain JSON data (ObjectId → hex, Date → ISO, numbers → numbers, …). */
-export function toPure(v: unknown): unknown {
-  if (v === null || v === undefined) return null
-  switch (typeof v) {
-    case 'string':
-    case 'boolean':
-      return v
-    case 'number':
-      return Number.isFinite(v) ? v : null
-    case 'bigint':
-      return numberOrString(v.toString())
-  }
-  if (isDate(v)) return Number.isNaN(v.getTime()) ? null : v.toISOString()
-  if (isRegExp(v)) {
-    const r = regexParts(v)
-    return `/${r.pattern}/${r.flags}`
-  }
-  if (Array.isArray(v)) return v.map(toPure)
-  switch (bsonType(v)) {
-    case 'ObjectId':
-      return (v as ObjectId).toHexString()
-    case 'Int32':
-    case 'Double': {
-      const n = (v as Double).valueOf()
-      return Number.isFinite(n) ? n : null
-    }
-    case 'Long':
-      return numberOrString((v as Long).toString())
-    case 'Decimal128': {
-      const s = (v as Decimal128).toString()
-      const n = Number(s)
-      return Number.isFinite(n) && Math.abs(n) <= MAX_SAFE && /^[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?$/.test(s) && s.replace(/[-+.eE]/g, '').length <= 15
-        ? n
-        : s
-    }
-    case 'Binary': {
-      const b = v as Binary
-      return isUuidBinary(b) ? uuidText(b) : binaryBase64(b)
-    }
-    case 'BSONRegExp': {
-      const r = regexParts(v)
-      return `/${r.pattern}/${r.flags}`
-    }
-    case 'Timestamp': {
-      const t = v as Timestamp
-      return { t: t.t, i: t.i }
-    }
-    case 'Code': {
-      const c = v as Code
-      return c.scope ? { code: c.code, scope: toPure(c.scope) } : c.code
-    }
-    case 'DBRef': {
-      const r = v as DBRef
-      const o: Doc = { $ref: r.collection, $id: toPure(r.oid) }
-      if (r.db) o.$db = r.db
-      return o
-    }
-    case 'MinKey':
-      return 'MinKey'
-    case 'MaxKey':
-      return 'MaxKey'
-    case 'BSONSymbol':
-      return (v as BSONSymbol).valueOf()
-  }
-  if (bsonType(v)) return EJSON.serialize(v as never, { relaxed: true })
-  const out: Doc = {}
-  for (const [k, x] of Object.entries(v as Doc)) out[k] = toPure(x)
-  return out
-}
-
-// ---------------------------------------------------------------------------
-// Public formatting API
-// ---------------------------------------------------------------------------
-
-/** Format one document in the given flavour. `pretty` indents with newlines. */
-export function formatDoc(doc: Doc, flavor: JsonFlavor, pretty = false): string {
-  switch (flavor) {
-    case 'shell':
-    case 'legacyShell':
-      return shellValue(doc, flavor, pretty, 0)
-    case 'canonical':
-      return EJSON.stringify(doc as never, undefined, pretty ? 2 : undefined, { relaxed: false })
-    case 'relaxed':
-      return EJSON.stringify(doc as never, undefined, pretty ? 2 : undefined, { relaxed: true })
-    case 'pure':
-      return JSON.stringify(toPure(doc), null, pretty ? 2 : undefined)
-  }
-}
+export { doubleLiteral, formatDoc, toPure } from '@shared/bsonText'
 
 /** Incremental writer for the `lines` / `array` layouts. */
 export class JsonLayout {
@@ -303,8 +29,8 @@ export class JsonLayout {
   }
 
   /** Text for the next document. */
-  doc(d: Doc): string {
-    let text = formatDoc(d, this.flavor, this.pretty)
+  doc(d: ODoc | Doc, notes?: LossNotes): string {
+    let text = formatDoc(d, this.flavor, this.pretty, notes)
     const first = this.count++ === 0
     if (this.layout === 'lines') return `${text}\n`
     if (this.pretty) text = text.replace(/\n/g, '\n  ')
@@ -322,70 +48,193 @@ export class JsonLayout {
 // Shell-syntax parser (strict superset of JSON)
 // ---------------------------------------------------------------------------
 
-export class ShellParseError extends Error {}
+export class ShellParseError extends Error {
+  /** The syntax is fine but a value is not (`NumberInt(5e9)`): no other parser may guess what was meant. */
+  badValue = false
+}
 
-/** Keep only the regex options BSON supports (JS-only g / y / d are dropped), sorted. */
+/** Options of a JavaScript regular expression that BSON knows (g / y / d are dropped), sorted. */
 const bsonRegexFlags = (f: string): string => [...new Set(f)].filter((c) => 'ilmsux'.includes(c)).sort().join('')
 
-const NUM_RE = /^[-+]?(?:\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)/
-const IDENT_RE = /^[A-Za-z_$][\w$]*/
-/** Unquoted field names are JavaScript identifiers, which may be non-Latin (`{ име: 1 }`). */
-const KEY_RE = /^[\p{ID_Start}_$][\p{ID_Continue}$\u200C\u200D]*/u
+const NUM_RE = /[-+]?(?:\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)/y
+const INFINITY_RE = /[-+]?Infinity\b/y
+const IDENT_RE = /[A-Za-z_$][\w$]*/y
+/** Unquoted field names are JavaScript identifiers, which may be non-Latin (`{ име: 1 }`), or whole numbers. */
+const KEY_RE = /[\p{ID_Start}_$][\p{ID_Continue}$\u200C\u200D]*|\d+/uy
+const INT64_MIN = -(2n ** 63n)
+const INT64_MAX = 2n ** 63n - 1n
 
 class NumLit {
   constructor(public text: string) {}
 }
 
-const EJSON_KEYS = new Set([
-  '$oid',
-  '$date',
-  '$numberInt',
-  '$numberLong',
-  '$numberDouble',
-  '$numberDecimal',
-  '$binary',
-  '$uuid',
-  '$regularExpression',
-  '$regex',
-  '$timestamp',
-  '$symbol',
-  '$code',
-  '$minKey',
-  '$maxKey',
-  '$undefined',
-  '$dbPointer',
-  '$ref'
-])
-
-function isJsonData(v: unknown): boolean {
-  if (v === null || typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number') return true
-  if (Array.isArray(v)) return v.every(isJsonData)
-  if (typeof v === 'object' && !bsonType(v) && !isDate(v) && !isRegExp(v)) return Object.values(v as Doc).every(isJsonData)
-  return false
-}
-
 /** Turn a parsed number literal into the BSON value it stands for. */
-export function numberValue(text: string): unknown {
+export function numberValue(text: string, notes?: LossNotes): unknown {
   if (/[.eE]/.test(text)) return new Double(Number(text))
   const n = Number(text)
+  // Int32 has no negative zero.
+  if (Object.is(n, -0)) return new Double(n)
   if (n >= INT32_MIN && n <= INT32_MAX) return new Int32(n)
-  try {
-    const big = BigInt(text.replace(/^\+/, ''))
-    if (big >= -(2n ** 63n) && big < 2n ** 63n) return Long.fromBigInt(big)
-  } catch {
-    /* fall through */
-  }
+  const big = BigInt(text.replace(/^\+/, ''))
+  if (big >= INT64_MIN && big <= INT64_MAX) return Long.fromBigInt(big)
+  if (BigInt(n) !== big) notes?.add('bigNumber')
   return new Double(n)
 }
 
+function int64(text: string): Long {
+  const t = text.replace(/^\+/, '').replace(/\.0*$/, '')
+  if (!/^-?\d+$/.test(t)) throw new Error(`'${text}' is not a whole number`)
+  const v = BigInt(t)
+  if (v < INT64_MIN || v > INT64_MAX) throw new Error(`${text} does not fit into 64 bits`)
+  return Long.fromBigInt(v)
+}
+
+function int32(text: string): Int32 {
+  const n = Number(text)
+  if (!Number.isInteger(n) || n < INT32_MIN || n > INT32_MAX) throw new Error(`${text} is not a 32-bit integer`)
+  return new Int32(n)
+}
+
+/**
+ * Date of an ISO text, UTC without an offset like ISODate() in the shell. Some shell-style exporters write offsets
+ * as +0000, `Date` wants +00:00. `Date` would also turn 31 February into 2 March.
+ */
+function isoDate(text: string): Date {
+  const d = parseUtcDate(text.trim().replace(/(T[\d:.]+)([+-]\d{2})(\d{2})$/, '$1$2:$3'))
+  const day = /^(\d{4})-(\d{2})-(\d{2})/.exec(text.trim())
+  if (Number.isNaN(d.getTime()) || (day && Number(day[3]) > daysInMonth(Number(day[1]), Number(day[2])))) throw new Error(`Invalid date '${text}'`)
+  return d
+}
+
+// ---------------------------------------------------------------------------
+// Extended JSON types
+// ---------------------------------------------------------------------------
+
+/** Milliseconds or another whole number inside a type marker (already read as Int32 / Int64 / Double). */
+function whole(v: unknown): bigint | null {
+  const tag = bsonTypeTag(v)
+  if (tag === 'Long') return (v as Long).toBigInt()
+  if (tag !== 'Int32' && tag !== 'Double') return null
+  const n = (v as Double).valueOf()
+  return Number.isInteger(n) ? BigInt(n) : null
+}
+
+function u32(v: unknown): number | null {
+  const n = whole(v)
+  return n !== null && n >= 0n && n <= 0xffffffffn ? Number(n) : null
+}
+
+function fields(v: unknown, ...names: string[]): unknown[] | null {
+  if (!(v instanceof ODoc) || v.entries.length !== names.length || !names.every((n) => v.has(n))) return null
+  return names.map((n) => v.get(n))
+}
+
+/** A whole string of base64, or null: Buffer.from would skip bad characters without a word. */
+function fromBase64(s: unknown): Buffer | null {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9+/_-]*={0,2}$/.test(s)) return null
+  return Buffer.from(s, 'base64')
+}
+
+/**
+ * The value a document of type markers stands for (`{ "$oid": … }`, v1 and v2 spellings); undefined when it is an
+ * ordinary document. Malformed markers stay documents: that is what the file says.
+ */
+function ejsonValue(o: ODoc): { v: unknown } | undefined {
+  const e = o.entries
+  if (!e.length || e.length > 2) return undefined
+  if (!EJSON_KEYS.has(e[0][0]) && !(e.length === 2 && EJSON_KEYS.has(e[1][0]))) return undefined
+  try {
+    if (e.length === 2) {
+      const regex = fields(o, '$regex', '$options')
+      if (regex) return typeof regex[0] === 'string' && typeof regex[1] === 'string' ? { v: new ORegex(regex[0], bsonRegexFlags(regex[1])) } : undefined
+      const code = fields(o, '$code', '$scope')
+      if (code) return typeof code[0] === 'string' && code[1] instanceof ODoc ? { v: new Code(code[0], code[1] as never) } : undefined
+      const bin = fields(o, '$binary', '$type')
+      const data = bin && fromBase64(bin[0])
+      if (!bin || !data) return undefined
+      const type = typeof bin[1] === 'string' ? parseInt(bin[1], 16) : u32(bin[1])
+      return type !== null && type >= 0 && type <= 255 ? { v: new Binary(data, type) } : undefined
+    }
+    const [key, x] = e[0]
+    const text = typeof x === 'string' ? x : null
+    switch (key) {
+      case '$oid':
+        return text && /^[0-9a-fA-F]{24}$/.test(text) ? { v: new ObjectId(text) } : undefined
+      case '$date': {
+        if (text !== null) return { v: /^-?\d+$/.test(text) ? dateFromMs(BigInt(text)) : isoDate(text) }
+        const ms = whole(x)
+        return ms === null ? undefined : { v: dateFromMs(ms) }
+      }
+      case '$numberInt':
+        return text ? { v: int32(text) } : undefined
+      case '$numberLong': {
+        if (text) return { v: int64(text) }
+        const n = whole(x)
+        return n === null ? undefined : { v: Long.fromBigInt(n) }
+      }
+      case '$numberDouble':
+        return text && /^(?:NaN|-?Infinity|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)$/.test(text) ? { v: new Double(Number(text)) } : undefined
+      case '$numberDecimal':
+        return text ? { v: Decimal128.fromString(text) } : undefined
+      case '$uuid':
+        return text ? { v: new UUID(text).toBinary() } : undefined
+      case '$binary': {
+        const f = fields(x, 'base64', 'subType')
+        const data = f && fromBase64(f[0])
+        return data && typeof f![1] === 'string' && /^[0-9a-fA-F]{1,2}$/.test(f![1]) ? { v: new Binary(data, parseInt(f![1], 16)) } : undefined
+      }
+      case '$regularExpression': {
+        const f = fields(x, 'pattern', 'options')
+        return f && typeof f[0] === 'string' && typeof f[1] === 'string' ? { v: new ORegex(f[0], f[1]) } : undefined
+      }
+      case '$regex':
+        return text !== null ? { v: new ORegex(text, '') } : undefined
+      case '$timestamp': {
+        const f = fields(x, 't', 'i')?.map(u32)
+        return f && f[0] !== null && f[1] !== null ? { v: new Timestamp({ t: f[0], i: f[1] }) } : undefined
+      }
+      case '$symbol':
+        return text !== null ? { v: new BSONSymbol(text) } : undefined
+      case '$code':
+        return text !== null ? { v: new Code(text) } : undefined
+      case '$dbPointer': {
+        const f = fields(x, '$ref', '$id')
+        return f && typeof f[0] === 'string' && bsonTypeTag(f[1]) === 'ObjectId' ? { v: new ODbPointer(f[0], f[1] as ObjectId) } : undefined
+      }
+      case '$minKey':
+        return whole(x) === 1n ? { v: new MinKey() } : undefined
+      case '$maxKey':
+        return whole(x) === 1n ? { v: new MaxKey() } : undefined
+      case '$undefined':
+        return x === true ? { v: undefined } : undefined
+    }
+  } catch {
+    // Not a valid value of that type: an ordinary document.
+  }
+  return undefined
+}
+
+// ---------------------------------------------------------------------------
+// Parser for JSON, extended JSON and shell syntax
+// ---------------------------------------------------------------------------
+
 class ShellParser {
   private i = 0
-  constructor(private s: string) {}
+  constructor(
+    private s: string,
+    private notes?: LossNotes
+  ) {}
 
   fail(msg: string): never {
     const before = this.s.slice(0, this.i)
     const line = before.split('\n').length
     throw new ShellParseError(`${msg} at line ${line}, near '${this.s.slice(this.i, this.i + 20)}'`)
+  }
+
+  private match(re: RegExp): string | null {
+    re.lastIndex = this.i
+    const m = re.exec(this.s)
+    return m ? m[0] : null
   }
 
   ws(): void {
@@ -419,17 +268,26 @@ class ShellParser {
   }
 
   string(): string {
-    const q = this.s[this.i++]
+    const s = this.s
+    const q = s[this.i++]
+    const close = s.indexOf(q, this.i)
+    if (close < 0) this.fail('Unterminated string')
+    // Usual case: no escapes before the closing quote.
+    const plain = s.slice(this.i, close)
+    if (!plain.includes('\\')) {
+      this.i = close + 1
+      return plain
+    }
     let out = ''
     for (;;) {
-      const c = this.s[this.i++]
+      const c = s[this.i++]
       if (c === undefined) this.fail('Unterminated string')
       if (c === q) return out
       if (c !== '\\') {
         out += c
         continue
       }
-      const e = this.s[this.i++]
+      const e = s[this.i++]
       switch (e) {
         case 'n':
           out += '\n'
@@ -453,12 +311,14 @@ class ShellParser {
           out += '\0'
           break
         case 'u': {
-          if (this.s[this.i] === '{') {
-            const end = this.s.indexOf('}', this.i)
-            out += String.fromCodePoint(parseInt(this.s.slice(this.i + 1, end), 16))
+          if (s[this.i] === '{') {
+            const end = s.indexOf('}', this.i)
+            const hex = s.slice(this.i + 1, end)
+            if (end < 0 || !/^[0-9a-fA-F]{1,6}$/.test(hex) || parseInt(hex, 16) > 0x10ffff) this.fail('Bad \\u escape')
+            out += String.fromCodePoint(parseInt(hex, 16))
             this.i = end + 1
           } else {
-            const h = this.s.slice(this.i, this.i + 4)
+            const h = s.slice(this.i, this.i + 4)
             if (!/^[0-9a-fA-F]{4}$/.test(h)) this.fail('Bad \\u escape')
             out += String.fromCharCode(parseInt(h, 16))
             this.i += 4
@@ -466,14 +326,14 @@ class ShellParser {
           break
         }
         case 'x': {
-          const h = this.s.slice(this.i, this.i + 2)
+          const h = s.slice(this.i, this.i + 2)
           if (!/^[0-9a-fA-F]{2}$/.test(h)) this.fail('Bad \\x escape')
           out += String.fromCharCode(parseInt(h, 16))
           this.i += 2
           break
         }
         case '\r':
-          if (this.s[this.i] === '\n') this.i++
+          if (s[this.i] === '\n') this.i++
           break
         case '\n':
           break
@@ -486,7 +346,7 @@ class ShellParser {
     }
   }
 
-  regex(): BSONRegExp {
+  regex(): ORegex {
     // at '/'
     this.i++
     let pattern = ''
@@ -505,27 +365,23 @@ class ShellParser {
       else if (c === '/' && !inClass) break
       pattern += c
     }
-    const m = /^[a-z]*/.exec(this.s.slice(this.i))!
-    this.i += m[0].length
-    return new BSONRegExp(pattern, bsonRegexFlags(m[0]))
+    const flags = this.match(/[a-z]*/y) ?? ''
+    this.i += flags.length
+    return new ORegex(pattern, bsonRegexFlags(flags))
   }
 
   key(): string {
     const c = this.peek()
     if (c === '"' || c === "'") return this.string()
-    const m = KEY_RE.exec(this.s.slice(this.i, this.i + 1024)) ?? /^\d+/.exec(this.s.slice(this.i, this.i + 64))
+    const m = this.match(KEY_RE)
     if (!m) this.fail('Expected a field name')
-    this.i += m[0].length
-    return m[0]
+    this.i += m.length
+    return m
   }
 
   object(): unknown {
     this.expect('{')
-    const out: Doc = {}
-    if (this.peek() === '}') {
-      this.i++
-      return this.postObject(out)
-    }
+    const out: [string, unknown][] = []
     for (;;) {
       if (this.peek() === '}') {
         this.i++
@@ -533,78 +389,38 @@ class ShellParser {
       }
       const k = this.key()
       this.expect(':')
-      out[k] = this.value()
+      out.push([k, this.value()])
       const c = this.peek()
-      if (c === ',') {
-        this.i++
-        continue
-      }
-      if (c === '}') {
-        this.i++
-        break
-      }
-      this.fail("Expected ',' or '}'")
+      if (c === ',') this.i++
+      else if (c !== '}') this.fail("Expected ',' or '}'")
     }
-    return this.postObject(out)
+    const o = new ODoc(out)
+    const typed = ejsonValue(o)
+    return typed ? typed.v : o
   }
 
-  /** `{ "$oid": … }` and friends: extended JSON embedded in shell syntax. */
-  postObject(o: Doc): unknown {
-    const keys = Object.keys(o)
-    if (keys.length && keys.length <= 3 && keys.some((k) => EJSON_KEYS.has(k)) && isJsonData(o)) {
-      try {
-        return EJSON.deserialize(o, { relaxed: false })
-      } catch {
-        return o
+  private list(end: string, raw: boolean): unknown[] {
+    const out: unknown[] = []
+    for (;;) {
+      if (this.peek() === end) {
+        this.i++
+        return out
       }
+      out.push(this.value(raw))
+      const c = this.peek()
+      if (c === ',') this.i++
+      else if (c !== end) this.fail(`Expected ',' or '${end}'`)
     }
-    return o
   }
 
   array(): unknown[] {
     this.expect('[')
-    const out: unknown[] = []
-    for (;;) {
-      if (this.peek() === ']') {
-        this.i++
-        break
-      }
-      out.push(this.value())
-      const c = this.peek()
-      if (c === ',') {
-        this.i++
-        continue
-      }
-      if (c === ']') {
-        this.i++
-        break
-      }
-      this.fail("Expected ',' or ']'")
-    }
-    return out
+    return this.list(']', false)
   }
 
   args(): unknown[] {
     this.expect('(')
-    const out: unknown[] = []
-    for (;;) {
-      if (this.peek() === ')') {
-        this.i++
-        break
-      }
-      out.push(this.value(true))
-      const c = this.peek()
-      if (c === ',') {
-        this.i++
-        continue
-      }
-      if (c === ')') {
-        this.i++
-        break
-      }
-      this.fail("Expected ',' or ')'")
-    }
-    return out
+    return this.list(')', true)
   }
 
   value(raw = false): unknown {
@@ -613,21 +429,19 @@ class ShellParser {
     if (c === '[') return this.array()
     if (c === '"' || c === "'") return this.string()
     if (c === '/') return this.regex()
-    const rest = this.s.slice(this.i, this.i + 400)
-    if (/^[-+]?Infinity\b/.test(rest)) {
-      const neg = rest[0] === '-'
-      this.i += rest[0] === '-' || rest[0] === '+' ? 9 : 8
-      return raw ? new NumLit(neg ? '-Infinity' : 'Infinity') : new Double(neg ? -Infinity : Infinity)
+    if (c === '-' || c === '+' || c === '.' || (c >= '0' && c <= '9') || c === 'I') {
+      const inf = this.match(INFINITY_RE)
+      const num = inf ?? this.match(NUM_RE)
+      if (num) {
+        this.i += num.length
+        if (raw) return new NumLit(num)
+        return inf ? new Double(Number(inf)) : numberValue(num, this.notes)
+      }
     }
-    const num = NUM_RE.exec(rest)
-    if (num && /^[-+]?[.\d]/.test(rest)) {
-      this.i += num[0].length
-      return raw ? new NumLit(num[0]) : numberValue(num[0])
-    }
-    const id = IDENT_RE.exec(rest)
+    const id = this.match(IDENT_RE)
     if (!id) this.fail('Unexpected character')
-    this.i += id[0].length
-    let name = id[0]
+    this.i += id.length
+    let name = id
     switch (name) {
       case 'true':
         return true
@@ -641,7 +455,7 @@ class ShellParser {
         return raw ? new NumLit('NaN') : new Double(NaN)
       case 'new':
         this.ws()
-        name = IDENT_RE.exec(this.s.slice(this.i, this.i + 64))?.[0] ?? this.fail('Expected a constructor')
+        name = this.match(IDENT_RE) ?? this.fail('Expected a constructor')
         this.i += name.length
         break
       case 'MinKey':
@@ -661,6 +475,10 @@ class ShellParser {
       return String(a)
     }
     const num = (i: number): number => Number(text(i))
+    const bytes = (i: number, encoding: 'base64' | 'hex'): Buffer => {
+      const data = encoding === 'base64' ? fromBase64(text(i)) : /^(?:[0-9a-fA-F]{2})*$/.test(text(i)) ? Buffer.from(text(i), 'hex') : null
+      return data ?? this.fail(`${name}(): not valid ${encoding}`)
+    }
     try {
       switch (name) {
         case 'ObjectId':
@@ -674,18 +492,17 @@ class ShellParser {
             return new Date(Date.UTC(p[0], p[1] ?? 0, p[2] ?? 1, p[3] ?? 0, p[4] ?? 0, p[5] ?? 0, p[6] ?? 0))
           }
           const a = args[0]
-          if (a instanceof NumLit) return new Date(Number(a.text))
-          // Some shell-style exporters write offsets as +0000; Date() wants +00:00.
-          const d = new Date(text(0).replace(/(T[\d:.]+)([+-]\d{2})(\d{2})$/, '$1$2:$3'))
-          if (Number.isNaN(d.getTime())) this.fail(`Invalid date '${text(0)}'`)
-          return d
+          if (!(a instanceof NumLit)) return isoDate(text(0))
+          if (/^[-+]?\d+$/.test(a.text)) return dateFromMs(BigInt(a.text.replace(/^\+/, '')))
+          const d = new Date(Number(a.text))
+          return Number.isNaN(d.getTime()) ? this.fail(`Invalid date '${a.text}'`) : d
         }
         case 'NumberInt':
         case 'Int32':
-          return new Int32(num(0))
+          return int32(text(0))
         case 'NumberLong':
         case 'Long':
-          return Long.fromString(text(0).replace(/^\+/, '').replace(/\.0*$/, ''))
+          return int64(text(0))
         case 'NumberDecimal':
         case 'Decimal128':
           return Decimal128.fromString(text(0))
@@ -693,28 +510,28 @@ class ShellParser {
         case 'Number':
           return new Double(num(0))
         case 'BinData':
-          return new Binary(Buffer.from(text(1), 'base64'), num(0))
+          return new Binary(bytes(1, 'base64'), num(0))
         case 'HexData':
-          return new Binary(Buffer.from(text(1), 'hex'), num(0))
+          return new Binary(bytes(1, 'hex'), num(0))
         case 'UUID':
           return args.length ? new UUID(text(0)).toBinary() : new UUID().toBinary()
         case 'MD5':
-          return new Binary(Buffer.from(text(0), 'hex'), 5)
+          return new Binary(bytes(0, 'hex'), 5)
         case 'Timestamp': {
-          const a = args[0]
-          if (a && typeof a === 'object' && !(a instanceof NumLit)) {
-            const o = a as { t?: unknown; i?: unknown }
-            return new Timestamp({ t: Number(String(o.t?.valueOf())), i: Number(String(o.i?.valueOf())) })
-          }
+          const f = fields(args[0], 't', 'i')
+          if (f) return new Timestamp({ t: u32(f[0]) ?? this.fail('Bad Timestamp'), i: u32(f[1]) ?? this.fail('Bad Timestamp') })
           return new Timestamp({ t: args.length ? num(0) : 0, i: args.length > 1 ? num(1) : 0 })
         }
         case 'RegExp':
+          return new ORegex(text(0), bsonRegexFlags(args.length > 1 ? text(1) : ''))
         case 'BSONRegExp':
-          return new BSONRegExp(text(0), bsonRegexFlags(args.length > 1 ? text(1) : ''))
+          return new ORegex(text(0), args.length > 1 ? text(1) : '')
         case 'Code':
-          return new Code(text(0), (args[1] as Doc | undefined) ?? null)
-        case 'DBRef':
-          return new DBRef(text(0), args[1] as ObjectId, args.length > 2 ? text(2) : undefined)
+          return new Code(text(0), (args[1] as never) ?? null)
+        case 'DBRef': {
+          const id = args[1] instanceof NumLit ? numberValue(args[1].text) : args[1]
+          return new ODoc([['$ref', text(0)], ['$id', id], ...(args.length > 2 ? ([['$db', text(2)]] as [string, unknown][]) : [])])
+        }
         case 'MinKey':
           return new MinKey()
         case 'MaxKey':
@@ -724,62 +541,54 @@ class ShellParser {
           return new BSONSymbol(text(0))
       }
     } catch (e) {
-      if (e instanceof ShellParseError) throw e
-      this.fail(`${name}(): ${(e as Error).message}`)
+      let err = e
+      if (!(e instanceof ShellParseError)) {
+        try {
+          this.fail(`${name}(): ${(e as Error).message}`)
+        } catch (positioned) {
+          err = positioned
+        }
+      }
+      ;(err as ShellParseError).badValue = true
+      throw err
     }
     this.fail(`Unsupported function '${name}'`)
   }
 }
 
-/** Parse one document written in mongo shell syntax (also accepts JSON / EJSON). */
-export function parseShellDoc(text: string): Doc {
-  const p = new ShellParser(text)
+function parseText(text: string, notes?: LossNotes): ODoc {
+  const p = new ShellParser(text, notes)
   if (p.peek() !== '{') p.fail("Expected '{'")
   const v = p.value()
   if (!p.eof()) p.fail('Unexpected text after the document')
-  if (v === null || typeof v !== 'object' || Array.isArray(v) || bsonType(v)) throw new ShellParseError('Not a document')
-  return v as Doc
+  if (!(v instanceof ODoc)) throw new ShellParseError('Not a document')
+  return v
 }
 
-export type DocSyntax = 'ejson' | 'shell'
-
 /**
- * Parse one document of unknown flavour: (E)JSON first (canonical, relaxed, legacy, pure — numbers stay
- * Int32 / Long / Double), then mongo-shell syntax, then mongodb-query-parser as a last resort.
- * `prefer` lets callers stick with the syntax that worked for the previous document.
+ * Parse one document of any flavour: pure, relaxed, canonical or legacy extended JSON and mongo shell syntax, with
+ * mongodb-query-parser as a last resort for expressions. Numbers without a type become Int32, Int64 or Double.
  */
-export function parseDocText(text: string, prefer: DocSyntax = 'ejson'): { doc: Doc; syntax: DocSyntax } {
-  const ejson = (): Doc => {
-    const v = EJSON.parse(text, { relaxed: false }) as unknown
-    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new ShellParseError('Not a document')
-    return v as Doc
-  }
-  if (prefer === 'ejson') {
-    try {
-      return { doc: ejson(), syntax: 'ejson' }
-    } catch {
-      /* try shell */
-    }
-  }
+export function parseOrdered(text: string, notes?: LossNotes): ODoc {
   try {
-    return { doc: parseShellDoc(text), syntax: 'shell' }
+    return parseText(text, notes)
   } catch (shellErr) {
-    if (prefer === 'shell') {
-      try {
-        return { doc: ejson(), syntax: 'ejson' }
-      } catch {
-        /* fall through */
-      }
-    }
+    if ((shellErr as ShellParseError).badValue) throw shellErr
     try {
       const v = parseFilter(text) as unknown
-      if (v && typeof v === 'object' && !Array.isArray(v)) return { doc: v as Doc, syntax: 'shell' }
+      if (isDocValue(v)) return new ODoc(Object.entries(v))
     } catch {
-      /* report the shell parser's error, it is the most precise */
+      /* report the first error, it is the most precise */
     }
     throw shellErr
   }
 }
+
+/** Parse one document written in mongo shell syntax (also accepts JSON / EJSON) into a plain object. */
+export const parseShellDoc = (text: string): Doc => toPlainDoc(parseText(text))
+
+/** `parseOrdered` as a plain object. */
+export const parseDocText = (text: string): { doc: Doc } => ({ doc: toPlainDoc(parseOrdered(text)) })
 
 // ---------------------------------------------------------------------------
 // Streaming document splitter

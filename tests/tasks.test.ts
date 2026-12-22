@@ -519,6 +519,7 @@ describe('task service (MongoDB)', () => {
   let server: MongoMemoryServer
   let client: MongoClient
   let mgr: ConnectionManager
+  let transfers: Transfers
   let watcher: JobWatcher
   let svc: TaskService
   let dir: string
@@ -535,7 +536,7 @@ describe('task service (MongoDB)', () => {
     cfg = { ...parseUri(server.getUri()), id: 'cfg-mem', name: 'Memory' }
     mgr = new ConnectionManager()
     watcher = new JobWatcher()
-    const transfers = new Transfers(mgr, { getSettings: async () => DEFAULT_SETTINGS }, join(dir, 'userData'), watcher.feed)
+    transfers = new Transfers(mgr, { getSettings: async () => DEFAULT_SETTINGS }, join(dir, 'userData'), watcher.feed)
     const comparisons = new Comparisons(mgr, watcher.feed)
     svc = new TaskService({
       userData: join(dir, 'userData'),
@@ -587,6 +588,33 @@ describe('task service (MongoDB)', () => {
     expect(lines[0]).toContain('"$numberInt":"4"')
     connect.mockRestore()
     disconnect.mockRestore()
+  })
+
+  it('incremental export task: only new documents, position kept, reset starts again', async () => {
+    const { connId } = await mgr.connect(cfg)
+    const feed = client.db('shop').collection('feed')
+    await feed.insertMany([1, 2, 3].map((n) => ({ _id: new Int32(n) as never })))
+    const out = join(dir, 'feed')
+    const t = await svc.create(
+      exportInput({
+        job: { kind: 'export', request: { connId, db: 'shop', collections: ['feed'], format: 'csv', target: join(out, 'feed-{counter}.csv'), ifExists: 'number', csv: { fields: ['_id'], delimiter: ',', header: false, recordSeparator: '\n' }, incremental: { field: '_id' } } }
+      })
+    )
+    const run = async (): Promise<string[]> => {
+      await svc.runNow(t.id)
+      await svc.idle()
+      const [r] = await svc.runsOf(t.id)
+      expect(r.status, r.summary).toBe('success')
+      const names = (await fs.readdir(out)).sort()
+      return Promise.all(names.map((n) => fs.readFile(join(out, n), 'utf8')))
+    }
+    expect(await run()).toEqual(['1\n2\n3\n'])
+    await feed.insertOne({ _id: new Int32(4) as never })
+    expect(await run()).toEqual(['1\n2\n3\n', '4\n'])
+    expect(transfers.exportMarks(t.id)).toMatchObject([{ ns: 'shop.feed', field: '_id' }])
+    await transfers.resetExportMarks(t.id)
+    expect((await run())[2]).toBe('1\n2\n3\n4\n')
+    await mgr.disconnect(connId)
   })
 
   it('import task: reuses the live connection', async () => {

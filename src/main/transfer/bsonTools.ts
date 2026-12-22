@@ -231,6 +231,7 @@ export function nsEscape(s: string): string {
 }
 
 export interface DumpPlan {
+  /** '' = the whole server. */
   db: string
   /** Collections to dump; empty or `all` = the whole database. */
   collections: string[]
@@ -242,6 +243,10 @@ export interface DumpPlan {
   archive: boolean
   gzip: boolean
   target: string
+  usersAndRoles?: boolean
+  /** One point in time; whole server of a replica set only. */
+  oplog?: boolean
+  parallel?: number
 }
 
 /**
@@ -250,14 +255,18 @@ export interface DumpPlan {
  * for both folder and archive output in a single run.
  */
 export function dumpArgs(p: DumpPlan, queryFile?: string): string[] {
-  const args = [`--db=${p.db}`]
-  if (p.collections.length === 1 && !p.all) {
+  const args = p.db ? [`--db=${p.db}`] : []
+  if (!p.db) {
+    if (p.oplog) args.push('--oplog')
+  } else if (p.collections.length === 1 && !p.all) {
     args.push(`--collection=${p.collections[0]}`)
     if (queryFile) args.push(`--queryFile=${queryFile}`)
   } else if (!p.all) {
     const keep = new Set(p.collections)
     for (const c of p.existing) if (!keep.has(c)) args.push(`--excludeCollection=${c}`)
   }
+  if (p.db && p.usersAndRoles) args.push('--dumpDbUsersAndRoles')
+  if (p.parallel) args.push(`--numParallelCollections=${p.parallel}`)
   args.push(p.archive ? `--archive=${p.target}` : `--out=${p.target}`)
   if (p.gzip) args.push('--gzip')
   return args
@@ -276,6 +285,14 @@ export interface RestorePlan {
   namespaces?: string[]
   drop: boolean
   stopOnError: boolean
+  usersAndRoles?: boolean
+  oplogReplay?: boolean
+  parallel?: number
+  noIndexes?: boolean
+  noOptions?: boolean
+  bypassValidation?: boolean
+  keepOrder?: boolean
+  preserveUUID?: boolean
 }
 
 /**
@@ -287,7 +304,18 @@ export async function restoreArgs(p: RestorePlan): Promise<string[]> {
   const args: string[] = []
   let source = p.source
   let include = (p.nsInclude ?? []).filter(Boolean)
-  if (!p.archive) {
+  if (p.usersAndRoles) {
+    // The tool takes users only with --db, which cannot rename anything and wants the folder of that database.
+    if (p.collection) throw new Error('A restore with users and roles cannot rename a collection')
+    if (!p.archive) {
+      const layout = await dumpFolderLayout(p.source)
+      if (layout.kind === 'root') source = join(p.source, p.db)
+      if (layout.kind === 'db' ? layout.db !== p.db : !layout.namespaces.some((n) => n.startsWith(`${p.db}.`))) {
+        throw new Error(`Users and roles can only be restored into a database of the same name, and the dump holds no database "${p.db}"`)
+      }
+    }
+    args.push(`--db=${p.db}`, '--restoreDbUsersAndRoles')
+  } else if (!p.archive) {
     const layout = await dumpFolderLayout(p.source)
     if (layout.kind === 'db') {
       source = dirname(p.source)
@@ -297,7 +325,9 @@ export async function restoreArgs(p: RestorePlan): Promise<string[]> {
   for (const ns of include) args.push(`--nsInclude=${ns}`)
   const selected = include.length ? include : (p.namespaces ?? [])
   const single = selected.length === 1 && !/[*]/.test(selected[0].replace(/\\\*/g, '')) ? selected[0] : undefined
-  if (p.collection && single) {
+  if (p.usersAndRoles) {
+    // Names stay as they are.
+  } else if (p.collection && single) {
     if (!p.db) throw new Error('A target database is required to rename a collection')
     args.push(`--nsFrom=${single}`, `--nsTo=${nsEscape(p.db)}.${nsEscape(p.collection)}`)
   } else if (p.db) {
@@ -305,10 +335,30 @@ export async function restoreArgs(p: RestorePlan): Promise<string[]> {
   }
   if (p.drop) args.push('--drop')
   if (p.stopOnError) args.push('--stopOnError')
+  if (p.oplogReplay) args.push('--oplogReplay')
+  if (p.parallel) args.push(`--numParallelCollections=${p.parallel}`)
+  if (p.noIndexes) args.push('--noIndexRestore')
+  if (p.noOptions) args.push('--noOptionsRestore')
+  if (p.bypassValidation) args.push('--bypassDocumentValidation')
+  if (p.keepOrder) args.push('--maintainInsertionOrder')
+  if (p.preserveUUID && p.drop) args.push('--preserveUUID')
   if (p.gzip) args.push('--gzip')
   if (p.archive) args.push(`--archive=${source}`)
   else args.push(source)
   return args
+}
+
+/** Collections a restore writes to: the ones of the dump that are included, under their new names. */
+export function restoredNamespaces(namespaces: string[], p: Pick<RestorePlan, 'db' | 'collection' | 'nsInclude'>): { db: string; coll: string }[] {
+  const include = (p.nsInclude ?? []).filter(Boolean).map((pattern) => {
+    const source = pattern.replace(/\\([\s\S])|([\s\S])/g, (_, escaped: string | undefined, c: string) => (c === '*' ? '[\\s\\S]*' : (escaped ?? c).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    return new RegExp(`^${source}$`)
+  })
+  const chosen = include.length ? namespaces.filter((ns) => include.some((i) => i.test(ns))) : namespaces
+  return chosen.map((ns) => {
+    const dot = ns.indexOf('.')
+    return { db: p.db || ns.slice(0, dot), coll: chosen.length === 1 && p.collection ? p.collection : ns.slice(dot + 1) }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -346,12 +396,15 @@ export function parseToolLine(line: string): ToolEvent {
 // Dump inspection (namespaces)
 // ---------------------------------------------------------------------------
 
+/** Users and roles of a database, written by --dumpDbUsersAndRoles. */
+const USERS_FILE = /^\$admin\.system\.(?:users|roles|version)\.(?:bson|metadata\.json)(?:\.gz)?$/
 const BSON_FILE = /^(.+?)\.(?:bson|metadata\.json)(?:\.gz)?$/
 
 async function collectionsIn(dir: string): Promise<string[]> {
   const out = new Set<string>()
   for (const e of await fs.readdir(dir, { withFileTypes: true })) {
     if (!e.isFile()) continue
+    if (USERS_FILE.test(e.name) || e.name.startsWith('oplog.bson')) continue
     const m = BSON_FILE.exec(e.name)
     if (m && m[1] !== 'prelude') out.add(decodeDumpName(m[1]))
   }
@@ -368,21 +421,25 @@ function decodeDumpName(n: string): string {
   }
 }
 
-export type FolderLayout = { kind: 'root'; namespaces: string[] } | { kind: 'db'; db: string; namespaces: string[] }
+export type FolderLayout = { namespaces: string[]; hasUsers: boolean; hasOplog: boolean } & ({ kind: 'root' } | { kind: 'db'; db: string })
+
+const holds = async (dir: string, re: RegExp): Promise<boolean> => (await fs.readdir(dir)).some((n) => re.test(n))
 
 /** Is `dir` a dump root (db sub-folders) or a single database folder (.bson files directly inside)? */
 export async function dumpFolderLayout(dir: string): Promise<FolderLayout> {
   const direct = await collectionsIn(dir)
   if (direct.length) {
     const db = basename(dir)
-    return { kind: 'db', db, namespaces: direct.map((c) => `${db}.${c}`) }
+    return { kind: 'db', db, namespaces: direct.map((c) => `${db}.${c}`), hasUsers: await holds(dir, USERS_FILE), hasOplog: false }
   }
   const namespaces: string[] = []
+  let hasUsers = false
   for (const e of await fs.readdir(dir, { withFileTypes: true })) {
     if (!e.isDirectory()) continue
     for (const c of await collectionsIn(join(dir, e.name))) namespaces.push(`${e.name}.${c}`)
+    if (await holds(join(dir, e.name), USERS_FILE)) hasUsers = true
   }
-  return { kind: 'root', namespaces: namespaces.sort() }
+  return { kind: 'root', namespaces: namespaces.sort(), hasUsers, hasOplog: await holds(dir, /^oplog\.bson(?:\.gz)?$/) }
 }
 
 const ARCHIVE_MAGIC = 0x8199e26d

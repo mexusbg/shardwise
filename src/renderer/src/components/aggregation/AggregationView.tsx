@@ -24,7 +24,7 @@ import {
   templateFor
 } from '@shared/pipeline'
 import type { FindTexts, Stage } from '@shared/pipeline'
-import type { AggregateOptions, AggregateResult, Doc } from '@shared/api'
+import type { AggregateOptions, AggregateResult, Doc, ExportPipeline } from '@shared/api'
 import { pipelineKey, stagesFromDocs, viewPipelineError } from '@shared/viewEdit'
 import { splitterProps } from '../../lib/splitter'
 import { useKeepInit } from '../../state/keepInit'
@@ -36,6 +36,7 @@ import { api } from '../../lib/api'
 import { useCommandHandlers, useShortcut, withShortcuts } from '../../lib/commands'
 import { CodeEditor } from '../CodeEditor'
 import { confirmDialog, promptDialog } from '../Modal'
+import { openExportResult } from '../transfer/TransferDialogs'
 import { Icon } from '../Icon'
 import { StageList } from './StageList'
 import type { StageCount, StageListActions } from './StageList'
@@ -62,6 +63,8 @@ interface RunState {
   docs?: Doc[]
   truncated?: boolean
   ms?: number
+  /** What was run, to export its result; not for pipelines that write. */
+  source?: ExportPipeline
   error?: string
   running?: boolean
 }
@@ -517,7 +520,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
       if (my !== runSeq.current) return
       const truncated = r.docs.length > MAX_RESULT_DOCS
       const shown = truncated ? r.docs.slice(0, MAX_RESULT_DOCS) : r.docs
-      setRun({ docs: shown, truncated, ms: r.ms })
+      setRun({ docs: shown, truncated, ms: r.ms, source: out ? undefined : { stages: docs, ...aggOpts() } })
       if (out) {
         toast(`Pipeline results written to ${outputTarget(out)}`, 'success')
         cache.current.clear()
@@ -968,6 +971,11 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                 <button className="btn ghost small" onClick={copyResults} title="Copy the results as shell JSON" disabled={!run.docs.length}>
                   <Icon name="copy" size={13} /> Copy JSON
                 </button>
+                {run.source && (
+                  <button className="btn ghost small" title="Export everything the pipeline returns" onClick={() => void openExportResult({ connId, db, coll, title: coll || db, pipeline: run.source })}>
+                    <Icon name="export" size={13} /> Export…
+                  </button>
+                )}
               </>
             )}
           </div>

@@ -13,7 +13,7 @@ export class AbortError extends Error {
   }
 }
 
-/** Progress of one background job, emitted at most every 100 ms plus the final update (as in transfer/jobs.ts). */
+/** Progress of one background job, emitted at most every 100 ms plus the final update. */
 export class Job {
   readonly ctrl = new AbortController()
   done = 0
@@ -26,6 +26,8 @@ export class Job {
   /** The first of them, for the job card. */
   problem?: string
   private readonly startedAt = Date.now()
+  /** Files the job wrote, under their final names. */
+  files: string[] = []
   private log: string[] = []
   private dropped = 0
   private lastEmit = 0
@@ -77,6 +79,7 @@ export class Job {
     if (this.problem !== undefined) p.problem = this.problem
     p.startedAt = this.startedAt
     if (state !== 'running') p.endedAt = Date.now()
+    if (this.files.length) p.files = [...this.files]
     return p
   }
 
