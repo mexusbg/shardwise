@@ -338,8 +338,9 @@ describe('changes by someone else during the copy', () => {
       during(() => h.b.db('gone2').collection('orders').drop()),
       'gone2'
     )
-    expect(g.problems).toBeGreaterThan(0)
-    expect(g.message).toMatch(/changed by something else/)
+    // Its count and its identity are both wrong; it is still one collection.
+    expect(g.problems).toBe(1)
+    expect(g.message).toMatch(/, 1 collection changed by something else$/)
     expect(logText(g)).toMatch(/gone2\.orders was dropped/)
   })
 

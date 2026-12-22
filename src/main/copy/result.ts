@@ -1,5 +1,6 @@
 import type { CollationOptions, Document, Filter, MongoClient } from 'mongodb'
 import type { CopyResultSource } from '@shared/copyApi'
+import type { SourceInfo } from './collections'
 import type { RawCursor } from './documents'
 import { brief } from './errors'
 
@@ -58,9 +59,23 @@ class StartedCursor implements RawCursor {
     return rest
   }
 
+  get id(): RawCursor['id'] {
+    return this.first ? undefined : this.cursor.id
+  }
+
   close(): Promise<void> {
     return this.cursor.close()
   }
+}
+
+/**
+ * Can the result be read again by `_id` after a failure? Only the plain documents of a collection can: an order,
+ * a limit or a pipeline would give other documents from the middle on, and a view has no `_id` index.
+ */
+export function canReadById(s: CopyResultSource, from: SourceInfo | null | undefined): boolean {
+  if (s.kind !== 'find' || given(s.sort) || s.skip || s.limit || given(s.collation)) return false
+  if (Object.entries(s.projection ?? {}).some(([k, v]) => (k === '_id' && v !== 1 && v !== true) || k.startsWith('_id.'))) return false
+  return from?.type === 'collection' && !from.options.capped
 }
 
 /** `sorted`: the result has an order of its own, which the target should keep. */
