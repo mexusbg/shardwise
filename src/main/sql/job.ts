@@ -4,7 +4,7 @@ const EMIT_INTERVAL_MS = 100
 const MAX_LOG_LINES = 500
 
 export const fmt = (n: number): string => n.toLocaleString('en-US')
-export const plural = (n: number, w: string): string => `${fmt(n)} ${w}${n === 1 ? '' : 's'}`
+export const plural = (n: number, w: string, many = `${w}s`): string => `${fmt(n)} ${n === 1 ? w : many}`
 
 export class AbortError extends Error {
   name = 'AbortError'
@@ -13,7 +13,7 @@ export class AbortError extends Error {
   }
 }
 
-/** Progress of one migration job, emitted at most every 100 ms plus the final update (as in transfer/jobs.ts). */
+/** Progress of one background job, emitted at most every 100 ms plus the final update (as in transfer/jobs.ts). */
 export class Job {
   readonly ctrl = new AbortController()
   done = 0
@@ -23,6 +23,9 @@ export class Job {
   timestamps = false
   /** Things that went wrong without stopping the job (set before it ends). */
   problems = 0
+  /** The first of them, for the job card. */
+  problem?: string
+  private readonly startedAt = Date.now()
   private log: string[] = []
   private dropped = 0
   private lastEmit = 0
@@ -52,6 +55,11 @@ export class Job {
     this.touch()
   }
 
+  /** Remembers the first thing that went wrong; it is shown without opening the log. */
+  noteProblem(text: string): void {
+    this.problem ??= text
+  }
+
   update(p: { done?: number; total?: number; message?: string }): void {
     if (p.done !== undefined) this.done = p.done
     if (p.total !== undefined) this.total = p.total
@@ -66,6 +74,9 @@ export class Job {
     if (this.message !== undefined) p.message = this.message
     if (error !== undefined) p.error = error
     if (this.problems) p.problems = this.problems
+    if (this.problem !== undefined) p.problem = this.problem
+    p.startedAt = this.startedAt
+    if (state !== 'running') p.endedAt = Date.now()
     return p
   }
 

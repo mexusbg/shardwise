@@ -25,6 +25,12 @@ export function toSavedJob(j: TaskJobInput, configOf: (connId: string) => string
       const target: SavedMaskTarget = t.kind === 'collection' ? swap(t) : { ...t }
       return { kind: 'mask', request: { source: swap(j.request.source), rules: j.request.rules, salt: j.request.salt, target } }
     }
+    case 'copy': {
+      const { source, target, security, ...rest } = j.request
+      // New passwords are for one run; they are never written to disk.
+      const kept = security?.roles ? { security: { roles: true, users: [] } } : {}
+      return { kind: 'copy', request: { ...rest, ...kept, source: swap(source), target: swap(target) } }
+    }
   }
 }
 
@@ -52,6 +58,8 @@ export function toLiveJob(j: TaskJob, connOf: (configId: string) => string): Tas
       const target: MaskTarget = t.kind === 'collection' ? swap(t) : { ...t }
       return { kind: 'mask', request: { source: swap(j.request.source), rules: j.request.rules, salt: j.request.salt, target } }
     }
+    case 'copy':
+      return { kind: 'copy', request: { ...j.request, source: swap(j.request.source), target: swap(j.request.target) } }
   }
 }
 
@@ -65,6 +73,9 @@ export function jobConfigIds(j: TaskJob): string[] {
     case 'mask':
       ids.push(j.request.source.configId)
       if (j.request.target.kind === 'collection') ids.push(j.request.target.configId)
+      break
+    case 'copy':
+      ids.push(j.request.source.configId, j.request.target.configId)
       break
     default:
       ids.push(j.request.configId)

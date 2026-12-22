@@ -577,6 +577,11 @@ export interface JobProgress {
   error?: string
   /** `done`, but this many things failed on the way (documents, indexes, collections); the log names them. */
   problems?: number
+  /** The first of them in words. */
+  problem?: string
+  /** Epoch milliseconds; jobs that do not report them are timed from their first event. */
+  startedAt?: number
+  endedAt?: number
   log?: string[]
 }
 

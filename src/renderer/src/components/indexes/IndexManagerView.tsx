@@ -9,6 +9,7 @@ import { showMenu } from '../ContextMenu'
 import type { MenuItem } from '../ContextMenu'
 import { Icon } from '../Icon'
 import { confirmDialog } from '../Modal'
+import { openCopyIndexesDialog } from '../copy/CopyIndexesDialog'
 import { openCreateIndexDialog } from './CreateIndexDialog'
 import './indexes.css'
 import { fmtDate, fmtDateTime } from '../../lib/datetime'
@@ -255,6 +256,12 @@ export function IndexManagerView({ tab }: { tab: ToolTab }): ReactElement {
     const items: MenuItem[] = [
       { label: 'Copy createIndex command', icon: 'copy', onClick: () => void copy(ix) },
       { label: 'Copy name', icon: 'copy', onClick: () => void api.copyText(ix.name).then(() => toast('Name copied', 'success')) },
+      {
+        label: 'Copy to another collection…',
+        icon: 'paste',
+        disabled: isId,
+        onClick: () => void openCopyIndexesDialog({ connId, db, coll }, list ?? [], [ix.name])
+      },
       { separator: true },
       ix.hidden
         ? { label: 'Unhide index', icon: 'view', disabled: isId || ix.building !== undefined, onClick: () => void setHidden(ix, false) }

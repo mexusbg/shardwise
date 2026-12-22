@@ -18,7 +18,8 @@ export const TASK_KIND_ICONS: Record<TaskKind, string> = {
   compareSync: 'compare',
   sqlExport: 'sql',
   sqlImport: 'sql',
-  mask: 'mask'
+  mask: 'mask',
+  copy: 'paste'
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -178,6 +179,10 @@ interface FormProps {
   submitLabel: string
   /** Read-only job request shown in edit mode. */
   request?: unknown
+  /** What runs will do that the user should know before saving. */
+  notes?: string[]
+  /** The user has to agree to this before the task can be saved (create mode). */
+  consent?: string
   /** Compare & sync: dry-run toggle (create mode). */
   dryRun?: { value: boolean }
   onSubmit: (s: TaskSettings, dryRun: boolean) => Promise<void>
@@ -191,11 +196,12 @@ function TaskForm(p: FormProps): ReactElement {
   const [catchUp, setCatchUp] = useState<CatchUpPolicy>(p.initial.catchUp)
   const [notify, setNotify] = useState<TaskNotify>(p.initial.notify)
   const [dryRun, setDryRun] = useState(p.dryRun?.value ?? false)
+  const [agreed, setAgreed] = useState(false)
   const [showRequest, setShowRequest] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const schedule = scheduleOf(draft)
-  const problem = !name.trim() ? 'Enter a name' : validateSchedule(schedule)
+  const problem = !name.trim() ? 'Enter a name' : (validateSchedule(schedule) ?? (p.consent && !agreed ? 'Confirm what every run deletes' : null))
   const requestText = useMemo(() => (p.request === undefined ? '' : shellText(p.request, 2)), [p.request])
 
   const submit = async (): Promise<void> => {
@@ -279,6 +285,18 @@ function TaskForm(p: FormProps): ReactElement {
         )}
       </div>
 
+      {p.notes?.map((n) => (
+        <div key={n} className="notice tk-form-notice">
+          {n}
+        </div>
+      ))}
+      {p.consent && (
+        <label className="check notice error tk-form-notice">
+          <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+          <span>{p.consent}</span>
+        </label>
+      )}
+
       <div className="tk-form-note faint">
         Scheduled tasks run while Shardwise is open. Connections that are not open are connected for the run and closed afterwards.
       </div>
@@ -303,13 +321,14 @@ const DEFAULT_SETTINGS: Omit<TaskSettings, 'name'> = {
 }
 
 /** "Save as task…" from a job dialog: name, schedule and notifications for the request, then saved. */
-export function openSaveTaskDialog(job: TaskJobInput, defaultName: string): Promise<TaskInfo | null> {
+export function openSaveTaskDialog(job: TaskJobInput, defaultName: string, more: Pick<FormProps, 'notes' | 'consent'> = {}): Promise<TaskInfo | null> {
   return openModal<TaskInfo | null>((close) => (
     <TaskForm
       title="Save as task"
       kind={job.kind}
       initial={{ ...DEFAULT_SETTINGS, name: defaultName }}
       submitLabel="Save task"
+      {...more}
       dryRun={job.kind === 'compareSync' ? { value: job.request.dryRun } : undefined}
       onClose={() => close(null)}
       onSubmit={async (s, dryRun) => {

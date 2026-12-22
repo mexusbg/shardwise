@@ -312,7 +312,7 @@ describe('copying to a server where the user may not write', () => {
   })
 
   it('stops at the first refused write with the reason instead of trying every document', async () => {
-    const id = await copies.start({ ...req({ opts: { conflict: 'merge', batchSize: 10, views: false } }), target: { connId: connRO, db: 'shop' } })
+    const id = await copies.start({ ...req({ opts: { conflict: 'merge', batchSize: 10, views: false, collectionsAtOnce: 1 } }), target: { connId: connRO, db: 'shop' } })
     const f = await wait(id)
     expect(f.state).toBe('error')
     // The first collection with documents (log) stops the copy: no "N failed" for each batch of each collection.
@@ -488,7 +488,7 @@ describe('what a copy must not do silently', () => {
     expect(f.state).toBe('done')
     expect(f.message).toMatch(/1 collection failed/)
     expect(f.problems).toBe(1)
-    expect((f.log ?? []).join('\n')).toMatch(/partial\.log not copied: cannot create it on the target: unknown field/)
+    expect((f.log ?? []).join('\n')).toMatch(/Cannot create partial\.log on the target: unknown field/)
     expect(await db.collection('products').countDocuments()).toBe(250)
   })
 })

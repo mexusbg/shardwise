@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import type { JobProgress, TransferFormat } from '@shared/api'
+import { COPY_CONFLICT_LABELS } from '@shared/copyApi'
 import { scheduleText } from '@shared/taskSchedule'
 import { TASK_KIND_LABELS } from '@shared/tasksApi'
 import type { TaskInfo, TaskRun, TaskRunStatus, TaskTrigger } from '@shared/tasksApi'
@@ -74,6 +75,12 @@ function describe(t: TaskInfo): string {
       const r = t.request
       const to = r.target.kind === 'collection' ? `${r.target.db}.${r.target.coll}` : r.target.kind === 'file' ? fileName(r.target.path) : 'in place'
       return `${r.source.db}.${r.source.coll} → ${to}`
+    }
+    case 'copy': {
+      const r = t.request
+      const one = r.items?.length === 1 ? r.items[0] : null
+      const what = one ? `${r.source.db}.${one.source} → ${r.target.db}.${one.target}` : `${r.source.db}${r.items ? ` (${r.items.length} collections)` : ''} → ${r.target.db}`
+      return `${what} · ${COPY_CONFLICT_LABELS[one?.conflict ?? r.options.conflict].toLowerCase()}${r.items?.some((i) => i.filter) ? ' · with filter' : ''}`
     }
   }
 }

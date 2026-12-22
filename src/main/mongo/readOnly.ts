@@ -1,6 +1,7 @@
 import type { Admin, Collection, Db, Document, MongoClient } from 'mongodb'
 import type { ConnectionConfig } from '@shared/connection'
 import type { ImportRequest } from '@shared/api'
+import type { CopyRequest } from '@shared/copyApi'
 import type { FromSqlRequest } from '@shared/migrationApi'
 import type { MaskRequest, ReschemaRequest } from '@shared/maskingApi'
 
@@ -32,6 +33,7 @@ export type WriteJob =
   | { kind: 'sqlImport'; request: FromSqlRequest }
   | { kind: 'mask'; request: MaskRequest }
   | { kind: 'reschema'; request: ReschemaRequest }
+  | { kind: 'copy'; request: CopyRequest }
 
 /** The connection a job writes into, or null when it writes nowhere in MongoDB (masking to a file). */
 export function jobWriteTarget(j: WriteJob): { connId: string; action: string } | null {
@@ -40,6 +42,8 @@ export function jobWriteTarget(j: WriteJob): { connId: string; action: string } 
       return { connId: j.request.connId, action: `importing into ${j.request.db}` }
     case 'sqlImport':
       return { connId: j.request.connId, action: `importing from SQL into ${j.request.db}` }
+    case 'copy':
+      return { connId: j.request.target.connId, action: `pasting into ${j.request.target.db}` }
     case 'reschema':
       return { connId: j.request.connId, action: `restructuring ${j.request.db}.${j.request.coll}` }
     case 'mask': {
@@ -136,6 +140,7 @@ const WRITE_COMMANDS = new Set(
     'moveChunk',
     'movePrimary',
     'splitChunk',
+    'updateZoneKeyRange',
     'setFeatureCompatibilityVersion',
     'setParameter',
     'shutdown',
