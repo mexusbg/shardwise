@@ -11,7 +11,7 @@ import { confirmDialog, promptDialog } from '../Modal'
 import { jobMeta } from '../transfer/TransferDialogs'
 import { gridfsApi } from './gridfsClient'
 import { openMetadataDialog, openUploadDialog } from './GridFsDialogs'
-import { SensitiveCover } from '../sensitive/Sensitive'
+import { SensitiveCover, useSensitive } from '../sensitive/Sensitive'
 import './gridfs.css'
 import { fmtDateTime } from '../../lib/datetime'
 
@@ -94,6 +94,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
   const connected = useStore((s) => !!s.live[connId])
   const jobs = useStore((s) => s.jobs)
+  const { hidden } = useSensitive(connId, tab.id)
   const [buckets, setBuckets] = useState<GridFsBucketInfo[] | null>(null)
   const [bucket, setBucket] = useState<string>(tab.coll ?? '')
   const [search, setSearch] = useState('')
@@ -437,7 +438,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
           )}
         </span>
         <span className="spacer" />
-        {chosen.length > 0 && (
+        {chosen.length > 0 && !hidden && (
           <>
             <span className="gfs-small muted">{chosen.length} selected</span>
             <button className="btn small" onClick={() => void download(chosen)}>
