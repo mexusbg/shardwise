@@ -7,6 +7,7 @@ import { api, modKey } from '../lib/api'
 import { fontFamilyCss } from '../lib/uiPrefs'
 import { highlightParts, hitsByTab, PREF_TABS, searchPrefs } from '@shared/prefSearch'
 import type { PrefEntry, PrefTab } from '@shared/prefSearch'
+import { useFieldLabel } from '../lib/fieldLabel'
 import { errorText, saveSettings, toast, useStore } from '../state/store'
 import { Modal, openModal } from './Modal'
 import { Icon } from './Icon'
@@ -56,10 +57,11 @@ function Field({ id, label, hint, top, children }: { id: string; label: ReactNod
   const key = id as keyof AppSettings
   const known = !!ctx && Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)
   const changed = known && !sameValue(ctx.s[key], DEFAULT_SETTINGS[key])
+  const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
   return (
     <div className={`field pref-row ${top ? 'top' : ''} ${changed ? 'changed' : ''}`} data-pref={id}>
       <div className="pref-row-label">
-        <label>
+        <label id={labelId} onClick={onLabelClick}>
           {label}
           {changed && <span className="pref-dot" title="Changed from the default" />}
         </label>
@@ -70,7 +72,9 @@ function Field({ id, label, hint, top, children }: { id: string; label: ReactNod
           </button>
         )}
       </div>
-      <div className="pref-row-control">{children}</div>
+      <div className="pref-row-control" ref={box}>
+        {children}
+      </div>
     </div>
   )
 }
@@ -88,7 +92,7 @@ function Segmented<T extends string | number>({ value, options, onChange }: { va
   return (
     <div className="segmented">
       {options.map(([v, label]) => (
-        <button key={String(v)} className={value === v ? 'on' : ''} onClick={() => onChange(v)}>
+        <button key={String(v)} className={value === v ? 'on' : ''} aria-pressed={value === v} onClick={() => onChange(v)}>
           {label}
         </button>
       ))}
@@ -624,8 +628,10 @@ function Settings({ close, initialTab }: { close: () => void; initialTab?: PrefT
           />
         </div>
       }
+      label="Settings"
       icon="settings"
       onClose={close}
+      dirty={pending > 0}
       width={960}
       footer={
         <>
@@ -642,11 +648,12 @@ function Settings({ close, initialTab }: { close: () => void; initialTab?: PrefT
     >
       <SettingsCtx.Provider value={ctx}>
         <div ref={bodyRef} className="pref-layout">
-          <nav className={`pref-nav ${searching ? 'searching' : ''}`}>
+          <nav className={`pref-nav ${searching ? 'searching' : ''}`} aria-label="Sections">
             {PREF_TABS.map(([id, label]) => (
               <button
                 key={id}
                 className={`${tab === id && !searching ? 'on' : ''} ${hits[id] ? 'hit' : ''}`}
+                aria-current={tab === id && !searching ? 'page' : undefined}
                 onClick={() => {
                   setQuery('')
                   setTab(id)

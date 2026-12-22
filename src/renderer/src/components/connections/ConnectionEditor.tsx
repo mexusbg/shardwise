@@ -5,6 +5,7 @@ import type { AuthMechanism, ConnectionConfig, ReadConcernLevel } from '@shared/
 import type { TestResult } from '@shared/api'
 import { api } from '../../lib/api'
 import { errorText, useStore } from '../../state/store'
+import { useFieldLabel } from '../../lib/fieldLabel'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
 import { changesApi } from '../changes/changesClient'
@@ -15,13 +16,27 @@ import { collationLabel } from '@shared/collation'
 
 type TabId = 'server' | 'auth' | 'tls' | 'ssh' | 'proxy' | 'driver' | 'behavior' | 'advanced'
 
-const COLORS = ['', '#13aa52', '#1f6feb', '#8a3ffc', '#d1242f', '#e36209', '#bf8700', '#0aa198']
+const COLORS: [string, string][] = [
+  ['', 'No colour'],
+  ['#13aa52', 'Green'],
+  ['#1f6feb', 'Blue'],
+  ['#8a3ffc', 'Purple'],
+  ['#d1242f', 'Red'],
+  ['#e36209', 'Orange'],
+  ['#bf8700', 'Yellow'],
+  ['#0aa198', 'Teal']
+]
 
 function Field({ label, children, top }: { label: string; children: ReactNode; top?: boolean }): ReactElement {
+  const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
   return (
     <div className={`field ${top ? 'top' : ''}`}>
-      <label>{label}</label>
-      <div className="row">{children}</div>
+      <label id={labelId} onClick={onLabelClick}>
+        {label}
+      </label>
+      <div className="row" ref={box}>
+        {children}
+      </div>
     </div>
   )
 }
@@ -103,18 +118,19 @@ function TagSets({ tags, onChange, disabled }: { tags: string[]; onChange: (t: s
           </span>
           <input
             className="input grow mono"
+            aria-label={`Tag set ${i + 1}`}
             value={t}
             placeholder="empty = any member   e.g. dc:east,rack:1"
             disabled={disabled}
             onChange={(e) => set(tags.map((x, j) => (j === i ? e.target.value : x)))}
           />
-          <button className="btn ghost icon small" title="Try earlier" disabled={disabled || i === 0} onClick={() => move(i, -1)}>
+          <button className="btn ghost icon small" title="Try earlier" aria-label={`Try tag set ${i + 1} earlier`} disabled={disabled || i === 0} onClick={() => move(i, -1)}>
             <Icon name="chevronUp" size={12} />
           </button>
-          <button className="btn ghost icon small" title="Try later" disabled={disabled || i === tags.length - 1} onClick={() => move(i, 1)}>
+          <button className="btn ghost icon small" title="Try later" aria-label={`Try tag set ${i + 1} later`} disabled={disabled || i === tags.length - 1} onClick={() => move(i, 1)}>
             <Icon name="chevronDown" size={12} />
           </button>
-          <button className="btn ghost icon small" title="Remove tag set" disabled={disabled} onClick={() => set(tags.filter((_, j) => j !== i))}>
+          <button className="btn ghost icon small" title="Remove tag set" aria-label={`Remove tag set ${i + 1}`} disabled={disabled} onClick={() => set(tags.filter((_, j) => j !== i))}>
             <Icon name="minus" size={12} />
           </button>
         </div>
@@ -138,10 +154,11 @@ const PEM = [
 
 const ASKED = 'Asked for every time you connect; never saved.'
 
-function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: ConnectionConfig | null) => void }): ReactElement {
+function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onDone: (c: ConnectionConfig | null) => void; onConnect?: (c: ConnectionConfig) => void }): ReactElement {
   const [c, setC] = useState<ConnectionConfig>(initial)
   const [tab, setTab] = useState<TabId>('server')
-  const [uriText, setUriText] = useState(initial.mode === 'uri' ? (initial.uri ?? '') : '')
+  const startUri = initial.mode === 'uri' ? (initial.uri ?? '') : ''
+  const [uriText, setUriText] = useState(startUri)
   const [uriError, setUriError] = useState<string | null>(null)
   const [test, setTest] = useState<TestResult | 'running' | null>(null)
   const [saving, setSaving] = useState(false)
@@ -207,10 +224,12 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
     }
   }
 
-  const save = async (): Promise<void> => {
+  const save = async (thenConnect = false): Promise<void> => {
     setSaving(true)
     try {
-      onDone(await api.saveConnection(c))
+      const saved = await api.saveConnection(c)
+      onDone(saved)
+      if (thenConnect) onConnect?.(saved)
     } catch (e) {
       setTest({ ok: false, steps: [], error: errorText(e) })
       setSaving(false)
@@ -234,6 +253,7 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
       title={initial.id ? `Edit connection — ${initial.name}` : 'New connection'}
       icon="server"
       onClose={() => onDone(null)}
+      dirty={() => JSON.stringify(c) !== JSON.stringify(initial) || uriText !== startUri}
       width={760}
       footer={
         <>
@@ -244,24 +264,32 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
           <button className="btn" onClick={() => onDone(null)}>
             Cancel
           </button>
-          <button className="btn primary" onClick={save} disabled={saving || !c.name.trim()}>
+          {onConnect && (
+            <button className="btn" onClick={() => save(true)} disabled={saving || !c.name.trim()}>
+              Save &amp; connect
+            </button>
+          )}
+          <button className="btn primary" onClick={() => save()} disabled={saving || !c.name.trim()}>
             Save
           </button>
         </>
       }
     >
       <div className="field">
-        <label>Connection name</label>
+        <label htmlFor="conn-name">Connection name</label>
         <div className="row">
-          <input className="input grow" value={c.name} onChange={(e) => patch({ name: e.target.value })} autoFocus />
-          <div className="row" title="Colour">
-            {COLORS.map((col) => (
+          <input id="conn-name" className="input grow" value={c.name} onChange={(e) => patch({ name: e.target.value })} autoFocus />
+          <div className="row conn-colors" role="group" aria-label="Colour">
+            {COLORS.map(([col, colName]) => (
               <button
                 key={col || 'none'}
+                title={colName}
+                aria-label={colName}
+                aria-pressed={(c.color ?? '') === col}
                 onClick={() => patch({ color: col || undefined })}
                 style={{
-                  width: 18,
-                  height: 18,
+                  width: 24,
+                  height: 24,
                   borderRadius: '50%',
                   border: `2px solid ${(c.color ?? '') === col ? 'var(--text)' : 'var(--border)'}`,
                   background: col || 'transparent',
@@ -287,9 +315,11 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
       </div>
 
       <div className="field" style={{ marginBottom: 16 }}>
-        <label>Import from URI</label>
+        <label htmlFor="conn-uri">Import from URI</label>
         <div className="row">
           <input
+            id="conn-uri"
+            aria-invalid={!!uriError}
             className={`input grow mono ${uriError ? 'invalid' : ''}`}
             placeholder="mongodb+srv://user:pass@cluster0.example.net/db  or  mongodb://host:27017"
             value={uriText}
@@ -316,7 +346,7 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
             ['advanced', 'Advanced']
           ] as [TabId, string][]
         ).map(([id, label]) => (
-          <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
+          <button key={id} className={tab === id ? 'on' : ''} aria-pressed={tab === id} onClick={() => setTab(id)}>
             {label}
             {id === 'ssh' && c.ssh.enabled ? ' ●' : ''}
             {id === 'proxy' && c.proxy && c.proxy.mode !== 'default' ? ' ●' : ''}
@@ -339,7 +369,7 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
                     ['uri', 'Raw URI']
                   ] as [ConnectionConfig['mode'], string][]
                 ).map(([m, label]) => (
-                  <button key={m} className={c.mode === m ? 'on' : ''} onClick={() => patch({ mode: m, ...(m === 'srv' ? { tls: { ...c.tls, enabled: true } } : {}) })}>
+                  <button key={m} className={c.mode === m ? 'on' : ''} aria-pressed={c.mode === m} onClick={() => patch({ mode: m, ...(m === 'srv' ? { tls: { ...c.tls, enabled: true } } : {}) })}>
                     {label}
                   </button>
                 ))}
@@ -360,17 +390,19 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
                         className="input grow mono"
                         value={h.host}
                         placeholder="hostname"
+                        aria-label={c.mode === 'standalone' ? 'Host name' : `Host name of member ${i + 1}`}
                         onChange={(e) => patch({ hosts: c.hosts.map((x, j) => (j === i ? { ...x, host: e.target.value } : x)) })}
                       />
                       <span className="faint">:</span>
                       <input
                         className="input mono"
                         style={{ width: 80 }}
+                        aria-label={c.mode === 'standalone' ? 'Port' : `Port of member ${i + 1}`}
                         value={h.port}
                         onChange={(e) => patch({ hosts: c.hosts.map((x, j) => (j === i ? { ...x, port: Number(e.target.value.replace(/\D/g, '')) || 0 } : x)) })}
                       />
                       {c.mode === 'replicaSet' && c.hosts.length > 1 && (
-                        <button className="btn ghost icon" title="Remove member" onClick={() => patch({ hosts: c.hosts.filter((_, j) => j !== i) })}>
+                        <button className="btn ghost icon" title="Remove member" aria-label={`Remove member ${i + 1}`} onClick={() => patch({ hosts: c.hosts.filter((_, j) => j !== i) })}>
                           <Icon name="minus" />
                         </button>
                       )}
@@ -541,17 +573,17 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
               <Field label="SSH host">
                 <input className="input grow mono" value={c.ssh.host ?? ''} onChange={(e) => patchSsh({ host: e.target.value || undefined })} />
                 <span className="faint">:</span>
-                <input className="input mono" style={{ width: 70 }} value={c.ssh.port ?? 22} onChange={(e) => patchSsh({ port: Number(e.target.value.replace(/\D/g, '')) || 22 })} />
+                <input className="input mono" style={{ width: 70 }} aria-label="SSH port" value={c.ssh.port ?? 22} onChange={(e) => patchSsh({ port: Number(e.target.value.replace(/\D/g, '')) || 22 })} />
               </Field>
               <Field label="SSH user">
                 <input className="input grow" value={c.ssh.username ?? ''} onChange={(e) => patchSsh({ username: e.target.value || undefined })} />
               </Field>
               <Field label="Authentication">
                 <div className="segmented">
-                  <button className={c.ssh.method !== 'key' ? 'on' : ''} onClick={() => patchSsh({ method: 'password' })}>
+                  <button className={c.ssh.method !== 'key' ? 'on' : ''} aria-pressed={c.ssh.method !== 'key'} onClick={() => patchSsh({ method: 'password' })}>
                     Password
                   </button>
-                  <button className={c.ssh.method === 'key' ? 'on' : ''} onClick={() => patchSsh({ method: 'key' })}>
+                  <button className={c.ssh.method === 'key' ? 'on' : ''} aria-pressed={c.ssh.method === 'key'} onClick={() => patchSsh({ method: 'key' })}>
                     Private key
                   </button>
                 </div>
@@ -698,10 +730,10 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
             )}
             <Field label="Databases to show">
               <div className="segmented">
-                <button className={c.databases?.mode !== 'manual' ? 'on' : ''} onClick={() => setDbMode('auto')}>
+                <button className={c.databases?.mode !== 'manual' ? 'on' : ''} aria-pressed={c.databases?.mode !== 'manual'} onClick={() => setDbMode('auto')}>
                   Automatic
                 </button>
-                <button className={c.databases?.mode === 'manual' ? 'on' : ''} onClick={() => setDbMode('manual')}>
+                <button className={c.databases?.mode === 'manual' ? 'on' : ''} aria-pressed={c.databases?.mode === 'manual'} onClick={() => setDbMode('manual')}>
                   Only this list
                 </button>
               </div>
@@ -819,7 +851,7 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
       </div>
 
       {test && (
-        <div className={`notice ${test !== 'running' && !test.ok ? 'error' : ''}`} style={{ marginTop: 12, background: test !== 'running' && test.ok ? 'var(--bg-2)' : undefined }}>
+        <div role="status" className={`notice ${test !== 'running' && !test.ok ? 'error' : ''}`} style={{ marginTop: 12, background: test !== 'running' && test.ok ? 'var(--bg-2)' : undefined }}>
           {test === 'running' ? (
             'Testing connection…'
           ) : (
@@ -843,6 +875,7 @@ function Editor({ initial, onDone }: { initial: ConnectionConfig; onDone: (c: Co
   )
 }
 
-export function editConnection(initial: ConnectionConfig): Promise<ConnectionConfig | null> {
-  return openModal<ConnectionConfig | null>((close) => <Editor initial={initial} onDone={close} />)
+/** `onConnect` adds a "Save & connect" button and gets the saved connection when it is used. */
+export function editConnection(initial: ConnectionConfig, onConnect?: (c: ConnectionConfig) => void): Promise<ConnectionConfig | null> {
+  return openModal<ConnectionConfig | null>((close) => <Editor initial={initial} onDone={close} onConnect={onConnect} />)
 }
