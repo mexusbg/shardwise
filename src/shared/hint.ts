@@ -21,7 +21,13 @@ export function parseHint(text: string): QueryHint | null {
   return Object.keys(v).length ? v : null
 }
 
-export const hintText = (h: QueryHint | null | undefined): string => (!h ? '' : typeof h === 'string' ? h : writeShell(h))
+export function hintText(h: QueryHint | null | undefined): string {
+  if (!h || typeof h === 'string') return h ?? ''
+  // One key at a time: the text of a whole document has no spaces.
+  return `{ ${Object.entries(h)
+    .map(([k, v]) => writeShell({ [k]: v }).replace(/^\{\s*(.*?)\s*\}$/s, '$1').replace(/:\s*(?=[^:]*$)/, ': '))
+    .join(', ')} }`
+}
 
 const natural = (h: QueryHint): number => (typeof h === 'object' && h.$natural !== undefined ? Number(String(h.$natural)) : 0)
 

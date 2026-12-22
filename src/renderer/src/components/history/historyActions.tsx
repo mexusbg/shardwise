@@ -99,7 +99,7 @@ export async function openInAggregation(e: AnyEntry, fallbackConnId?: string): P
   if (!connId) return
   const p = e.payload
   if (p.kind === 'aggregate') openAggregationTab(connId, e.db, e.coll, { pipeline: p.pipeline })
-  else openAggregationTab(connId, e.db, e.coll, { query: { query: p.query, projection: p.projection, sort: p.sort, skip: p.skip, limit: p.limit }, collation: p.collation?.trim() || undefined })
+  else openAggregationTab(connId, e.db, e.coll, { query: { query: p.query, projection: p.projection, sort: p.sort, skip: p.skip, limit: p.limit }, collation: p.collation?.trim() || undefined, hint: p.hint?.trim() || undefined })
 }
 
 export const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim()

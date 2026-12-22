@@ -133,7 +133,7 @@ export interface CopyIndexesRequest {
 /** A query or pipeline whose result is copied. */
 export type CopyResultSource = { connId: string; db: string; coll: string } & (
   | { kind: 'find'; filter?: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null; hint?: QueryHint | null }
-  | { kind: 'aggregate'; pipeline: Doc[]; allowDiskUse?: boolean; collation?: Doc | null }
+  | { kind: 'aggregate'; pipeline: Doc[]; allowDiskUse?: boolean; collation?: Doc | null; hint?: QueryHint | null }
 )
 
 export interface CopyResultRequest {

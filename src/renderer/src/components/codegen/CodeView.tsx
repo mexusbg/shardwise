@@ -62,7 +62,7 @@ export function CodeView({ build, deps }: { build: () => CodeQuery; deps: unknow
     <div className="col" style={{ flex: 1, minHeight: 0, gap: 0 }}>
       <div className="result-toolbar">
         <span className="muted">Language</span>
-        <select className="select small" value={lang} onChange={(e) => choose(e.target.value as Lang)}>
+        <select className="select small" aria-label="Language" value={lang} onChange={(e) => choose(e.target.value as Lang)}>
           {LANGS.map((l) => (
             <option key={l} value={l}>
               {LABELS[l]}

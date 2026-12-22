@@ -171,6 +171,8 @@ describe('copying a result', () => {
       expect(f.error).toMatch(/\$nope/)
     }
     expect(await docs('keep')).toEqual([{ _id: 'mine' }])
+    // The index hint goes to the server, which knows no such index.
+    expect((await run({ kind: 'aggregate', pipeline: [{ $match: {} }], hint: 'missing_1' }, 'hinted')).state).toBe('error')
     await expect(start({ kind: 'aggregate', pipeline: [{ $match: {} }, { $out: 'x' }] }, 'x')).rejects.toThrow(/\(\$out\)/)
     const ro = (await h.mgr.connect({ ...parseUri(h.uriB), name: 'Prod', readOnly: true })).connId
     await expect(start({ kind: 'find' }, 'x', { target: { connId: ro, db: 'res', coll: 'x' } })).rejects.toThrow(/read-only connection/)

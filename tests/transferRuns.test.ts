@@ -208,6 +208,9 @@ describe('export sources', () => {
     const p = await exp({ collections: ['agg'], format: 'csv', target, pipeline: { stages: [{ $group: { _id: '$k', sum: { $sum: '$n' } } }, { $sort: { _id: 1 } }] } })
     expect(p.message).toBe('Exported 2 documents')
     expect(await read(target)).toBe('_id,sum\na,3\nb,3\n')
+    // The index hint goes to the server, which knows no such index.
+    const hinted = await exp({ collections: ['agg'], format: 'csv', target: join(dir, 'hinted.csv'), pipeline: { stages: [{ $match: {} }], hint: 'missing_1' } })
+    expect(hinted.state).toBe('error')
     const db = await exp({ collections: [''], target: join(dir, 'aggdb.json'), pipeline: { stages: [{ $documents: [{ x: 1 }] }] } })
     expect(db.message, db.error).toBe('Exported 1 document')
     expect(() => transfers.startExport({ connId, db: DB, collections: ['agg'], format: 'json', target, pipeline: { stages: [{ $out: 'x' }] } })).toThrow(/writes to a collection/)

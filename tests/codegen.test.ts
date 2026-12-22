@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Decimal128, Int32, Long, ObjectId } from 'bson'
+import { Binary, DBRef, Decimal128, Int32, Long, ObjectId, Timestamp } from 'bson'
 import { CODE_LANGUAGES, generateCode } from '@shared/codegen'
 import type { CodeQuery } from '@shared/codegen'
 
@@ -50,5 +50,62 @@ describe('generateCode', () => {
     const q: CodeQuery = { kind: 'find', db: 'd', coll: 'c', filter: { "it's": 'say "hi"' } }
     expect(generateCode(q, 'mongosh')).toContain(`'it\\'s': 'say "hi"'`)
     expect(generateCode(q, 'java')).toContain('"say \\"hi\\""')
+  })
+})
+
+describe('generateCode: index hint', () => {
+  const byName: CodeQuery = { kind: 'find', db: 'shop', coll: 'orders', filter: {}, hint: 'status_1' }
+  const natural: CodeQuery = { kind: 'find', db: 'shop', coll: 'orders', filter: {}, hint: { $natural: 1 } }
+
+  it('is part of the query in every language', () => {
+    for (const lang of CODE_LANGUAGES) {
+      expect(generateCode(byName, lang), lang).toMatch(/hint[^\n]*status_1/i)
+      expect(generateCode(natural, lang), lang).toMatch(/hint[^\n]*\$natural/i)
+    }
+  })
+
+  it('is left out when none is chosen', () => {
+    for (const lang of CODE_LANGUAGES) expect(generateCode({ ...byName, hint: null }, lang), lang).not.toMatch(/hint/i)
+  })
+})
+
+describe('generateCode: values without a literal', () => {
+  const uuid = new Binary(Uint8Array.from({ length: 16 }, (_, i) => i), 4)
+  const text = '00010203-0405-0607-0809-0a0b0c0d0e0f'
+  const one = (v: unknown): CodeQuery => ({ kind: 'find', db: 'shop', coll: 'orders', filter: { a: v } })
+
+  it('writes a UUID with the constructor of the language', () => {
+    expect(generateCode(one(uuid), 'mongosh')).toContain(`UUID('${text}')`)
+    expect(generateCode(one(uuid), 'node')).toContain(`new UUID('${text}')`)
+    expect(generateCode(one(uuid), 'node')).toMatch(/const \{[^}]*UUID[^}]*\} = require/)
+    expect(generateCode(one(uuid), 'mongoose')).toContain('const { UUID } = mongoose.mongo')
+    expect(generateCode(one(uuid), 'python')).toContain(`Binary.from_uuid(uuid.UUID('${text}'))`)
+    expect(generateCode(one(uuid), 'python')).toContain('import uuid\n')
+    expect(generateCode(one(uuid), 'python')).toMatch(/from bson import .*Binary/)
+    expect(generateCode(one(uuid), 'java')).toContain(`new BsonBinary(UUID.fromString("${text}"))`)
+    expect(generateCode(one(uuid), 'csharp')).toContain(`new BsonBinaryData(new Guid("${text}"), GuidRepresentation.Standard)`)
+    expect(generateCode(one(uuid), 'go')).toContain('mustHex("000102030405060708090a0b0c0d0e0f")')
+    expect(generateCode(one(uuid), 'go')).toContain('"encoding/hex"')
+    expect(generateCode(one(uuid), 'php')).toContain("new MongoDB\\BSON\\Binary(hex2bin('000102030405060708090a0b0c0d0e0f'), 4)")
+    expect(generateCode(one(uuid), 'ruby')).toContain(`BSON::Binary.from_uuid('${text}')`)
+  })
+
+  it('keeps the bytes and the subtype of other binary data', () => {
+    const old = new Binary(uuid.buffer, 3)
+    expect(generateCode(one(old), 'mongosh')).toContain("BinData(3, 'AAECAwQFBgcICQoLDA0ODw==')")
+    expect(generateCode(one(old), 'node')).toContain("new Binary(Buffer.from('AAECAwQFBgcICQoLDA0ODw==', 'base64'), 3)")
+    expect(generateCode(one(old), 'ruby')).toContain(':uuid_old')
+  })
+
+  it('writes timestamps, and DBRefs as documents', () => {
+    const ts = new Timestamp({ t: 1700000000, i: 2 })
+    expect(generateCode(one(ts), 'mongosh')).toContain('Timestamp({ t: 1700000000, i: 2 })')
+    expect(generateCode(one(ts), 'php')).toContain('Timestamp(2, 1700000000)')
+    expect(generateCode(one(new DBRef('users', id)), 'mongosh')).toContain("$ref: 'users', $id: ObjectId('650000000000000000000001')")
+  })
+
+  it('imports nothing extra for ordinary queries', () => {
+    expect(generateCode(find, 'node')).toContain('const { MongoClient, ObjectId, Long, Decimal128 } = require')
+    expect(generateCode(find, 'python')).not.toContain('import uuid')
   })
 })

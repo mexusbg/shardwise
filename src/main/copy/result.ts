@@ -85,7 +85,7 @@ export async function openResult(client: MongoClient, s: CopyResultSource, batch
     })
   } else {
     sorted = s.pipeline.some((stage) => '$sort' in stage || '$sortByCount' in stage)
-    cursor = coll.aggregate(s.pipeline as Document[], { raw: true, batchSize, signal, ...collation, ...(s.allowDiskUse ? { allowDiskUse: true } : {}) })
+    cursor = coll.aggregate(s.pipeline as Document[], { raw: true, batchSize, signal, ...collation, ...(s.allowDiskUse ? { allowDiskUse: true } : {}), ...hintOption(s.hint) })
   }
   const started = new StartedCursor(cursor as RawCursor)
   try {

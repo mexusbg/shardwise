@@ -68,7 +68,7 @@ export async function* readRaw(client: MongoClient, db: string, coll: string, sp
     const common = { raw: true, session, signal: o.signal, collation: collationOption(spec.collation) }
     if (spec.pipeline) {
       const p = spec.pipeline
-      const options = { ...common, collation: collationOption(p.collation), allowDiskUse: p.allowDiskUse, maxTimeMS: p.maxTimeMS || undefined }
+      const options = { ...common, collation: collationOption(p.collation), allowDiskUse: p.allowDiskUse, maxTimeMS: p.maxTimeMS || undefined, ...hintOption(p.hint) }
       return (coll ? client.db(db).collection(coll).aggregate(p.stages as Document[], options) : client.db(db).aggregate(p.stages as Document[], options)) as unknown as AbstractCursor<unknown>
     }
     const c: Collection<Document> = client.db(db).collection(coll)

@@ -582,6 +582,7 @@ export interface ExportPipeline {
   allowDiskUse?: boolean
   maxTimeMS?: number
   collation?: Doc | null
+  hint?: QueryHint | null
 }
 
 export interface XlsxExportOptions {
