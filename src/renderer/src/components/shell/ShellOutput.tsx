@@ -186,6 +186,7 @@ function tableTab(id: number, docs: Doc[]): QueryTab {
     skipText: '',
     limitText: '',
     collationText: '',
+    hintText: '',
     pageSize: Math.max(1, docs.length),
     page: 0,
     docs,

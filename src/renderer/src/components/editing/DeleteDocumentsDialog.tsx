@@ -9,7 +9,8 @@ import type { QueryTab } from '../../state/store'
 import { historyWrites } from '../changes/changesClient'
 import { Icon } from '../Icon'
 import { confirmDialog, Modal, openModal } from '../Modal'
-import { canWrite, withHistoryFallback } from './dialogs'
+import { canWrite, targetName, withHistoryFallback } from './dialogs'
+import { doneToast } from './undo'
 import { defaultPreset, presetCollation, presetText, QueryScopeEditor, useMatchCount } from './QueryScopeEditor'
 import type { QueryPreset } from './QueryScopeEditor'
 
@@ -29,7 +30,8 @@ function DeleteDocuments({ tab, initial, onDone }: { tab: QueryTab; initial: Que
   const fields = useMemo(() => collectPaths(tab.docs ?? []), [tab.docs])
   const filter = tryParse('query', text)
   const collation = presetCollation(tab, preset)
-  const matches = useMatchCount(tab, filter, collation)
+  const [initialText] = useState(text)
+  const { n: matches, error: countError } = useMatchCount(tab, filter, collation)
   const everything = !!filter && !Object.keys(filter).length
 
   const run = async (): Promise<void> => {
@@ -39,10 +41,10 @@ function DeleteDocuments({ tab, initial, onDone }: { tab: QueryTab; initial: Que
         title: 'Delete every document?',
         message: (
           <>
-            The query is empty: this deletes <b>all {matches.toLocaleString()} documents</b> of {tab.db}.{tab.coll}.
+            The query is empty: this deletes <b>all {plural(matches, 'document')}</b> of <b>{targetName(tab)}</b>.
           </>
         ),
-        confirmLabel: 'Delete all',
+        confirmLabel: `Delete all ${plural(matches, 'document')}`,
         danger: true
       })
       if (!ok) return
@@ -50,12 +52,12 @@ function DeleteDocuments({ tab, initial, onDone }: { tab: QueryTab; initial: Que
     setBusy(true)
     try {
       const scope: DocScope = everything ? { kind: 'all' } : { kind: 'filter', filter, ...(collation ? { collation } : {}) }
-      const n = await withHistoryFallback((o) => historyWrites.deleteDocuments(tab.connId, tab.db, tab.coll, scope, history ? o : { ...o, skipHistory: true }))
-      if (n === null) return
+      const r = await withHistoryFallback((o) => historyWrites.deleteDocuments(tab.connId, tab.db, tab.coll, scope, history ? o : { ...o, skipHistory: true }))
+      if (!r) return
       onDone()
       patchTab(tab.id, { selection: [] })
       await refreshPage(tab.id)
-      toast(`${plural(n, 'document')} deleted`, 'success')
+      doneToast(tab, `${plural(r.deleted, 'document')} deleted`, r.undo, r.deleted)
     } catch (e) {
       toast(errorText(e), 'error')
     } finally {
@@ -65,13 +67,14 @@ function DeleteDocuments({ tab, initial, onDone }: { tab: QueryTab; initial: Que
 
   return (
     <Modal
-      title={`Delete Documents — ${tab.coll}`}
+      title={`Delete Documents — ${targetName(tab)}`}
       icon="trash"
       onClose={onDone}
+      dirty={text !== initialText}
       width={680}
       footer={
         <>
-          <span className="faint ud-affected">{filter === undefined ? 'The query is not valid' : matches === null ? 'Counting…' : matches ? `${plural(matches, 'document')} will be deleted` : 'No documents match'}</span>
+          <span className="faint ud-affected" role="status">{filter === undefined ? 'The query is not valid' : countError ? `Not counted: ${countError}` : matches === null ? 'Counting…' : matches ? `${plural(matches, 'document')} will be deleted` : 'No documents match'}</span>
           <span className="spacer" />
           <button className="btn" onClick={onDone}>
             Cancel

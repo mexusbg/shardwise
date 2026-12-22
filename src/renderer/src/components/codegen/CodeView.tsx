@@ -1,3 +1,4 @@
+import { parseHint } from '@shared/hint'
 import { useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import { CODE_LANGUAGE_LABELS, CODE_LANGUAGES, generateCode } from '@shared/codegen'
@@ -92,8 +93,8 @@ export function CodeView({ build, deps }: { build: () => CodeQuery; deps: unknow
 }
 
 /** Code view for a find query typed in a query tab. */
-export function findCodeQuery(db: string, coll: string, texts: { query: string; projection: string; sort: string; skip: string; limit: string; collation?: string }): CodeQuery {
+export function findCodeQuery(db: string, coll: string, texts: { query: string; projection: string; sort: string; skip: string; limit: string; collation?: string; hint?: string }): CodeQuery {
   const p = parseQueryParts(texts.query, texts.projection, texts.sort)
   const collation = parseCollationPart(texts.collation ?? '')
-  return { kind: 'find', db, coll, filter: p.filter, projection: p.projection, sort: p.sort, skip: Number(texts.skip) || 0, limit: Number(texts.limit) || 0, collation }
+  return { kind: 'find', db, coll, filter: p.filter, projection: p.projection, sort: p.sort, skip: Number(texts.skip) || 0, limit: Number(texts.limit) || 0, collation, hint: parseHint(texts.hint ?? '') }
 }

@@ -50,6 +50,7 @@ function resultTab(tab: PlaygroundTab, docs: Doc[], view: ViewMode, rev: number)
     skipText: '',
     limitText: '',
     collationText: '',
+    hintText: '',
     pageSize: Math.max(1, docs.length),
     page: 0,
     docs,

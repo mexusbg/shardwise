@@ -72,6 +72,8 @@ interface Props {
   invalid?: boolean
   className?: string
   autoFocus?: boolean
+  /** Name for screen readers. */
+  label?: string
   /** Autocomplete preference that applies (default: query editors). */
   area?: EditorArea
   /** Show only the first line, cut with an ellipsis, until the editor gets focus (query bar). */
@@ -123,7 +125,8 @@ export function CodeEditor(p: Props): ReactElement {
         ...historyKeymap,
         ...completionKeymap,
         ...foldKeymap,
-        indentWithTab
+        // One-line editors (query bar, small values) let Tab go to the next control.
+        ...(p.full ? [indentWithTab] : [])
       ]),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) latest.current.onChange?.(u.state.doc.toString())
@@ -135,6 +138,7 @@ export function CodeEditor(p: Props): ReactElement {
       // Read-only editors stay focusable (not `editable: false`): selecting, copying and Ctrl+F need keyboard focus.
       readOnlyComp.current.of(EditorState.readOnly.of(!!p.readOnly))
     ]
+    if (p.label) exts.push(EditorView.contentAttributes.of({ 'aria-label': p.label }))
     if (p.placeholder) exts.push(cmPlaceholder(p.placeholder))
     if (p.full) exts.push(lineNumbers(), foldGutter(), bracketFolding(), highlightActiveLine(), editorSearch())
     const style: Record<string, string> = {}

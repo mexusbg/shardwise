@@ -229,7 +229,7 @@ export const TableView = memo(function TableView({ tab }: { tab: QueryTab }): Re
         if (focus) {
           e.preventDefault()
           const { v, missing } = cellValue(focus.row, columns[focus.col])
-          if (!missing) void copyValue(v)
+          if (!missing) void copyValue(v, tab.connId)
         }
         return
       case 'table.selectAll':

@@ -28,6 +28,7 @@ export function docsTab(id: string, connId: string, db: string, docs: Doc[], vie
     skipText: '',
     limitText: '',
     collationText: '',
+    hintText: '',
     pageSize: Math.max(1, docs.length),
     page: 0,
     docs,

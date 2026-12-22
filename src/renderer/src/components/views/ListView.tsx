@@ -198,7 +198,7 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
                     <button className="btn ghost icon small" title="Edit as JSON" onClick={() => void editDocumentDialog(only(i), i)}>
                       <Icon name="edit" size={13} />
                     </button>
-                    <button className="btn ghost icon small" title="Copy document" onClick={() => void copyDocs([d])}>
+                    <button className="btn ghost icon small" title="Copy document" onClick={() => void copyDocs([d], tab.connId)}>
                       <Icon name="copy" size={13} />
                     </button>
                     <button className="btn ghost icon small" title="Duplicate…" onClick={() => void duplicateDocument(only(i), i)}>

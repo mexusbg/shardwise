@@ -118,6 +118,7 @@ function openSaved(t: SavedTab, connId: string): string {
       skipText: t.query.skip,
       limitText: t.query.limit,
       ...collation,
+      hintText: t.query.hint ?? '',
       view: (t.view as string) === 'tree' ? 'list' : t.view,
       pageSize: t.pageSize
     })
@@ -188,6 +189,7 @@ export function duplicateTab(t: AnyTab): void {
       skipText: t.skipText,
       limitText: t.limitText,
       collationText: t.collationText,
+      hintText: t.hintText,
       pageSize: t.pageSize,
       view: t.view,
       readOnly: t.readOnly

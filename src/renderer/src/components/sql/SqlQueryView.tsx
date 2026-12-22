@@ -117,6 +117,7 @@ function resultTab(id: string, connId: string, db: string, coll: string, docs: D
     skipText: '',
     limitText: '',
     collationText: '',
+    hintText: '',
     pageSize: Math.max(1, docs.length),
     page: 0,
     docs,

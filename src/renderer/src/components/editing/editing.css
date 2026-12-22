@@ -1,0 +1,56 @@
+.bin-edit,
+.ts-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.bin-edit textarea {
+  resize: vertical;
+  word-break: break-all;
+}
+.edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.edit-row .input.sub {
+  width: 64px;
+}
+.edit-row .input.num {
+  width: 130px;
+}
+.edit-note {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.issue-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.edit-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ud-query {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ud-query:hover {
+  background: var(--bg-hover);
+}

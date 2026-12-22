@@ -66,6 +66,7 @@ export function sameResultTab(a: { tab: QueryTab }, b: { tab: QueryTab }): boole
       x.isView === y.isView &&
       x.readOnly === y.readOnly &&
       x.docs === y.docs &&
+      x.issues === y.issues &&
       x.rev === y.rev &&
       x.applied === y.applied &&
       x.page === y.page &&
@@ -143,11 +144,11 @@ export function docMenu(tab: QueryTab, docIndex: number, path: string, extra: Me
       submenu: [
         ...(isField
           ? ([
-              { label: 'Copy Value', shortcut: key('table.copyValue'), onClick: () => copyValue(v) },
+              { label: 'Copy Value', shortcut: key('table.copyValue'), onClick: () => copyValue(v, tab.connId) },
               { label: 'Copy Path', onClick: () => copyPath(path) }
             ] as MenuItem[])
           : []),
-        { label: many ? `Copy Selected Documents (${selectedDocs.length})` : 'Copy Document', onClick: () => copyDocs(selectedDocs) }
+        { label: many ? `Copy Selected Documents (${selectedDocs.length})` : 'Copy Document', onClick: () => copyDocs(selectedDocs, tab.connId) }
       ]
     },
     // The query result, this page, the selection or the whole collection, as JSON, CSV, Excel or BSON.

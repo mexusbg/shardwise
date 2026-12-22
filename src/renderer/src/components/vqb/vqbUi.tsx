@@ -16,6 +16,10 @@ export const TYPE_COLOR: Record<EditableType, string> = {
   objectId: 'var(--t-oid)',
   null: 'var(--t-null)',
   regex: 'var(--t-regex)',
+  uuid: 'var(--t-oid)',
+  binary: 'var(--t-object)',
+  timestamp: 'var(--t-date)',
+  code: 'var(--t-regex)',
   array: 'var(--t-object)',
   object: 'var(--t-object)'
 }
@@ -31,6 +35,10 @@ const TYPE_SHORT: Record<EditableType, string> = {
   objectId: 'oid',
   null: 'null',
   regex: 'regex',
+  uuid: 'uuid',
+  binary: 'bin',
+  timestamp: 'ts',
+  code: 'code',
   array: 'arr',
   object: 'obj'
 }

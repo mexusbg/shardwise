@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
 import type { HistoryEntry, HistoryFilter, QueryPayload, SavedQueryEntry } from '@shared/api'
+import { hintLabel } from '@shared/hint'
 import { api } from '../../lib/api'
 import { connect, dbKey, errorText, openAggregationTab, openCollectionTab, patchTab, toast, useStore } from '../../state/store'
 import { runQuery, syncTextToVqb } from '../../state/queryActions'
@@ -69,7 +70,7 @@ export async function resolveConn(configId: string | undefined, fallbackConnId?:
 export function applyFind(tabId: string, p: FindPayload, run = true): void {
   // Payloads without a collation (older entries, queries from other tools) keep the tab's collation.
   const collation = typeof p.collation === 'string' ? { collationText: p.collation } : {}
-  patchTab(tabId, { queryText: p.query, projectionText: p.projection, sortText: p.sort, skipText: p.skip, limitText: p.limit, ...collation, error: undefined })
+  patchTab(tabId, { queryText: p.query, projectionText: p.projection, sortText: p.sort, skipText: p.skip, limitText: p.limit, ...collation, hintText: p.hint ?? '', error: undefined })
   syncTextToVqb(tabId, 'query')
   syncTextToVqb(tabId, 'projection')
   syncTextToVqb(tabId, 'sort')
@@ -112,6 +113,7 @@ export function previewOf(p: QueryPayload): string {
   if (p.skip.trim()) parts.push(`skip ${p.skip.trim()}`)
   if (p.limit.trim()) parts.push(`limit ${p.limit.trim()}`)
   if (p.collation?.trim()) parts.push(`collation ${oneLine(p.collation)}`)
+  if (p.hint?.trim()) parts.push(`index ${hintLabel(p.hint)}`)
   return parts.join('  ·  ')
 }
 
@@ -125,6 +127,7 @@ export function shellText(db: string, coll: string, p: QueryPayload): string {
   const proj = p.projection.trim()
   let s = `${collRef(coll)}.find(${q}${proj ? `, ${proj}` : ''})`
   if (p.collation?.trim()) s += `.collation(${p.collation.trim()})`
+  if (p.hint?.trim()) s += `.hint(${p.hint.trim().startsWith('{') ? p.hint.trim() : JSON.stringify(p.hint.trim())})`
   if (p.sort.trim()) s += `.sort(${p.sort.trim()})`
   if (p.skip.trim()) s += `.skip(${p.skip.trim()})`
   if (p.limit.trim()) s += `.limit(${p.limit.trim()})`
@@ -164,7 +167,7 @@ export function matches(e: AnyEntry, f: HistoryFilter, conn = ''): boolean {
   const text = f.text?.trim().toLowerCase()
   if (!text) return true
   const p = e.payload
-  const body = p.kind === 'aggregate' ? p.pipeline : [p.query, p.projection, p.sort, p.skip, p.limit, p.collation ?? ''].join('\n')
+  const body = p.kind === 'aggregate' ? p.pipeline : [p.query, p.projection, p.sort, p.skip, p.limit, p.collation ?? '', p.hint ?? ''].join('\n')
   const hay = [isSaved(e) ? `${e.name}\n${e.folder ?? ''}` : e.connName, conn, e.db, e.coll, `${e.db}.${e.coll}`, body].join('\n').toLowerCase()
   return hay.includes(text)
 }
