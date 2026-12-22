@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -288,10 +288,68 @@ describe('importing files over existing documents', () => {
     onProgress = (p) => {
       if (p.state === 'running' && /^Checking/.test(p.message ?? '')) transfers.cancel(p.jobId)
     }
-    const p = await imp({ source: await file('many.json', lines(20_000)), dropFirst: true })
+    // Large enough that the check outlasts the interval between two progress messages.
+    const p = await imp({ source: await file('many.json', lines(200_000)), dropFirst: true })
     onProgress = null
     expect(p.state).toBe('cancelled')
     expect(await coll('x').countDocuments()).toBe(500)
+  })
+})
+
+describe('cancelling right before the drop', () => {
+  it('leaves the collection alone', async () => {
+    await coll('late').deleteMany({})
+    await coll('late').insertMany(numbers(40))
+    const target = mgr.get(connId)
+    const real = target.db.bind(target)
+    let jobId = ''
+    // The indexes are the last thing read before the drop: the first run counts how often, the second cancels there.
+    let reads = 0
+    let readsBeforeDrop = 0
+    let cancelAt = 0
+    const spy = vi.spyOn(mgr, 'get').mockReturnValue(
+      new Proxy(target, {
+        get(t, k) {
+          if (k === 'db')
+            return (name: string) =>
+              new Proxy(real(name), {
+                get(d, q) {
+                  if (q === 'collection')
+                    return (c: string) =>
+                      new Proxy(d.collection(c), {
+                        get(x, m) {
+                          const v = Reflect.get(x, m, x) as unknown
+                          if (m === 'indexes')
+                            return async () => {
+                              const list = await x.indexes()
+                              if (c === 'late' && ++reads === cancelAt) transfers.cancel(jobId)
+                              return list
+                            }
+                          if (m === 'drop' && c === 'late') readsBeforeDrop = reads
+                          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(x) : v
+                        }
+                      })
+                  const v = Reflect.get(d, q, d) as unknown
+                  return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(d) : v
+                }
+              })
+          const v = Reflect.get(t, k, t) as unknown
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v
+        }
+      })
+    )
+    onProgress = (p) => (jobId = p.jobId)
+    const run = async (): Promise<JobProgress> => imp({ collection: 'late', source: await file('late.json', '{"_id": 1}'), dropFirst: true })
+    expect((await run()).state).toBe('done')
+    expect(readsBeforeDrop).toBeGreaterThan(0)
+    await coll('late').insertMany(numbers(39, 100))
+    cancelAt = readsBeforeDrop
+    reads = 0
+    const p = await run().finally(() => spy.mockRestore())
+    onProgress = null
+    expect(reads).toBe(cancelAt)
+    expect(p.state).toBe('cancelled')
+    expect(await coll('late').countDocuments()).toBe(40)
   })
 })
 

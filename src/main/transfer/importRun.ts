@@ -179,6 +179,8 @@ async function emptyTarget(job: Job, client: MongoClient, db: string, coll: stri
   }
   const info = await importTargetInfo(client, db, coll).catch(() => null)
   const definitions = info?.exists === false || info?.type === 'view' ? [] : await c.indexes().catch(() => null)
+  // Reading that takes a moment, in which the job can be cancelled.
+  job.signal.throwIfAborted()
   await c.drop().catch((e: { code?: number; codeName?: string }) => {
     if (!isMissing(e)) throw e
   })
