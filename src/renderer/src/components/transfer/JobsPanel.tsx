@@ -4,7 +4,7 @@ import type { JobProgress } from '@shared/api'
 import { api } from '../../lib/api'
 import { announcement, elapsedMs, jobOutcome, jobPercent, jobText, remainingMs, remainingText, summary, timeText, trackJob } from '@shared/jobProgress'
 import type { JobOutcome, JobTrack } from '@shared/jobProgress'
-import { dismissJob, errorText, refreshCollections, refreshDatabases, toast, useStore } from '../../state/store'
+import { dismissJob, errorText, refreshConnection, toast, useStore } from '../../state/store'
 import { Icon } from '../Icon'
 import { jobMeta, Spinner } from './TransferDialogs'
 import './transfer.css'
@@ -217,8 +217,8 @@ export function JobsPanel(): ReactElement {
       if (m?.kind !== 'import' || j.state === 'running' || refreshed.has(j.jobId)) continue
       refreshed.add(j.jobId)
       if (!useStore.getState().live[m.connId]) continue
-      void refreshDatabases(m.connId)
-      void refreshCollections(m.connId, m.db)
+      // A dump can hold several databases.
+      void refreshConnection(m.connId)
     }
   }, [jobs])
 

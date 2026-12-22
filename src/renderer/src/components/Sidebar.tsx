@@ -9,7 +9,7 @@ import { connectionUsage } from '../lib/connectionUsage'
 import { withShortcut } from '../lib/commands'
 import { databaseLabel, searchAllDatabases, stopSearch, useCollectionIndex } from '../state/collectionIndex'
 import { useFolds } from '../state/folds'
-import { connect, refreshDatabases, toggleStarred, useStore } from '../state/store'
+import { connect, refreshConnection, toggleStarred, useStore } from '../state/store'
 import type { LiveConn } from '../state/store'
 import { Icon } from './Icon'
 import { openConnectionManager } from './connections/ConnectionManager'
@@ -168,7 +168,7 @@ export function Sidebar(): ReactElement {
         <button className="btn ghost icon small" title="Connection Manager" aria-label="Connection Manager" onClick={() => openConnectionManager()}>
           <Icon name="plug" size={14} />
         </button>
-        <button className="btn ghost icon small" title="Refresh all" aria-label="Refresh all connections" onClick={() => lives.forEach((l) => refreshDatabases(l.connId))} disabled={!lives.length}>
+        <button className="btn ghost icon small" title="Refresh all" aria-label="Refresh all connections" onClick={() => lives.forEach((l) => void refreshConnection(l.connId))} disabled={!lives.length}>
           <Icon name="refresh" size={14} />
         </button>
         <button

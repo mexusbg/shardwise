@@ -535,6 +535,13 @@ export async function refreshCollections(connId: string, db: string): Promise<vo
   }
 }
 
+/** Reads the databases again and the collections of those the tree has listed. */
+export async function refreshConnection(connId: string): Promise<void> {
+  await refreshDatabases(connId)
+  const { live, collections } = get()
+  await Promise.all((live[connId]?.databases ?? []).filter((d) => collections[dbKey(connId, d.name)]).map((d) => refreshCollections(connId, d.name)))
+}
+
 export function toggleExpanded(key: string, value?: boolean): void {
   set((s) => ({ expanded: { ...s.expanded, [key]: value ?? !s.expanded[key] } }))
 }

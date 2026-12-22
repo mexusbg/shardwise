@@ -12,6 +12,7 @@ import {
   openMigrationTab,
   openSearchTab,
   refreshCollections,
+  refreshConnection,
   refreshDatabases,
   reloadConnections,
   toast,
@@ -152,7 +153,7 @@ export function connMenu(l: LiveConn): MenuItem[] {
     pasteItem(l.connId),
     { label: 'Import…', icon: 'import', disabled: ro, hint: readOnlyHint(ro), onClick: () => openImportDialog({ connId: l.connId }) },
     SEPARATOR,
-    { label: 'Refresh', icon: 'refresh', onClick: () => refreshDatabases(l.connId) },
+    { label: 'Refresh', icon: 'refresh', onClick: () => refreshConnection(l.connId) },
     {
       label: 'Edit connection…',
       icon: 'edit',

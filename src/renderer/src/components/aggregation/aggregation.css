@@ -685,4 +685,22 @@
   .agg-preview-bar > .ellipsis {
     min-width: 0;
   }
+  /* The stage list names the operator too. */
+  .agg-editor-head .agg-op-name {
+    display: none;
+  }
+}
+.agg-editor-head > b {
+  white-space: nowrap;
+}
+
+/* Low windows: without results yet, the stage and its previews get the room. */
+@media (max-height: 720px) {
+  .agg-top:has(~ .agg-results > .result-area > .result-empty) {
+    height: auto !important;
+    flex: 1;
+  }
+  .agg-results:has(> .result-area > .result-empty) {
+    flex: 0 0 84px;
+  }
 }
