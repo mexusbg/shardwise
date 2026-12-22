@@ -153,7 +153,7 @@ export interface SystemDateFormat {
 }
 
 /** Open tabs saved between launches (connections by saved config id). */
-export type SavedTab =
+export type SavedTab = (
   | {
       kind: 'query'
       configId: string
@@ -165,15 +165,23 @@ export type SavedTab =
       view: 'table' | 'list' | 'json' | 'explain' | 'code'
       pageSize: number
     }
-  | { kind: 'playground'; configId: string; db: string; title: string; code: string; language: 'javascript' | 'typescript'; filePath?: string }
+  | { kind: 'playground'; configId: string; db: string; title: string; code: string; language: 'javascript' | 'typescript'; filePath?: string; /** Edited since it was last saved to its file. */ dirty?: boolean }
   | { kind: 'profiler'; configId: string; db: string }
   | { kind: 'tool'; tool: string; configId: string; db: string; coll?: string; title: string; icon: string; init?: unknown }
+) & {
+  /** Name given by the user. */
+  label?: string
+}
 
 export interface SavedSession {
   savedAt: Date
   tabs: SavedTab[]
   /** Index of the active tab, -1 when none. */
   active: number
+  /** Indexes of the tabs in the right group (two groups side by side). */
+  right?: number[]
+  /** Index of the tab the other group showed. */
+  other?: number
 }
 
 /** Query bar contents saved as the default for a connection, database or collection. */
@@ -740,6 +748,8 @@ export type ApiResponse = { ok: true; value: string } | { ok: false; error: stri
 export interface ApiEvents extends AiEvents, TasksEvents, SearchEvents {
   'job:progress': JobProgress
   'connection:lost': { connId: string; error: string }
+  /** A command chosen in the application menu (a command id). */
+  'menu:command': { id: string }
   'connect:progress': ConnectProgress
   'playground:log': { runId: string; log: PlaygroundLog }
   'shell:log': { sessionId: string; log: PlaygroundLog }
