@@ -184,13 +184,13 @@ export function createApi(
     listIndexes: (connId, db, coll) => ops.listIndexes(mgr.get(connId), db, coll),
     createIndex: (connId, db, coll, keys, options) => ops.createIndex(mgr.get(connId), db, coll, keys, options),
 
-    aggregate: async (connId, db, coll, pipeline, opts) => aggregation.aggregate(mgr.get(connId), db, coll, pipeline, { maxTimeMS: (await timeout(connId)) || undefined, ...opts }),
+    aggregate: (connId, db, coll, pipeline, opts) => objects.runs.run(opts?.runId, async (signal) => aggregation.aggregate(mgr.get(connId), db, coll, pipeline, { maxTimeMS: (await timeout(connId)) || undefined, ...opts }, signal)),
     checkForUpdates: () => checkLatestRelease(updateRepo(), app.getVersion(), appFetch, { platform: process.platform, arch: process.arch, appImage: !!process.env['APPIMAGE'] }),
     analyzeSample: async (connId, db, coll, size, opts) => {
       const res = await aggregation.aggregate(mgr.get(connId), db, coll, [{ $sample: { size } }], { maxTimeMS: (await timeout(connId)) || undefined })
       return analyzeSchema(res.docs, opts)
     },
-    explainAggregate: (connId, db, coll, pipeline, opts, verbosity) => aggregation.explainAggregate(mgr.get(connId), db, coll, pipeline, opts, verbosity),
+    explainAggregate: (connId, db, coll, pipeline, opts, verbosity) => objects.runs.run(opts?.runId, async (signal) => aggregation.explainAggregate(mgr.get(connId), db, coll, pipeline, { maxTimeMS: (await timeout(connId)) || undefined, ...opts }, verbosity, signal)),
     createView: (connId, db, name, viewOn, pipeline, collation) => aggregation.createView(mgr.get(connId), db, name, viewOn, pipeline, collation),
 
     indexDetails: (connId, db, coll) => indexes.indexDetails(mgr.get(connId), db, coll),

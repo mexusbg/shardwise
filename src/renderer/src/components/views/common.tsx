@@ -115,6 +115,25 @@ export function docMenu(tab: QueryTab, docIndex: number, path: string, extra: Me
   const isField = !!path
   const many = tab.selection.length > 1
   const selectedDocs = many ? tab.selection.map((i) => tab.docs![i]) : [doc]
+  if (tab.resultOf)
+    return [
+      ...(isField
+        ? ([
+            { label: 'Copy Value', icon: 'copy', onClick: () => copyValue(v) },
+            { label: 'Copy Path', onClick: () => copyPath(path) }
+          ] as MenuItem[])
+        : []),
+      { label: 'Copy Document', icon: isField ? undefined : 'copy', onClick: () => copyDocs([doc]) },
+      { separator: true },
+      { label: 'Show as JSON…', icon: 'json', onClick: () => viewDocumentDialog(tab, docIndex) },
+      {
+        label: 'coll' in tab.resultOf ? `Edit in ${tab.resultOf.coll}…` : 'Edit as JSON…',
+        icon: 'edit',
+        disabled: 'why' in tab.resultOf,
+        hint: 'why' in tab.resultOf ? tab.resultOf.why : undefined,
+        onClick: () => editDocumentDialog(tab, docIndex)
+      }
+    ]
   // Keyboard shortcuts of the table grid (the List view has its own fixed keys).
   const key = (id: 'table.copyValue' | 'table.delete'): string | undefined => (tab.view === 'table' ? shortcutLabel(id) || undefined : undefined)
   return [

@@ -34,6 +34,8 @@ import { api } from '../lib/api'
 export interface LiveConn {
   connId: string
   configId: string
+  /** host:port when only this member of the replica set was opened (see connectMember). */
+  member?: string
   name: string
   color?: string
   serverVersion: string
@@ -94,6 +96,8 @@ export interface QueryTab extends TabBase {
   db: string
   coll: string
   isView: boolean
+  /** Set on the stand-in for a pipeline result: the collection its documents can be edited in, or why they cannot. */
+  resultOf?: { coll: string } | { why: string }
   queryText: string
   projectionText: string
   sortText: string
@@ -311,7 +315,7 @@ export async function reloadConnections(): Promise<void> {
     live: Object.fromEntries(
       Object.entries(s.live).map(([id, l]) => {
         const c = connections.find((x) => x.id === l.configId)
-        return [id, c ? { ...l, name: c.name, color: c.color, readOnly: !!c.readOnly } : l]
+        return [id, c ? { ...l, name: l.member ? memberName(c.name, l.member) : c.name, color: c.color, readOnly: !!c.readOnly } : l]
       })
     ),
     tabs: s.tabs.map((t) => {
@@ -349,6 +353,29 @@ export function guardWrite(connId: string, what = 'Changes'): boolean {
 export const dbKey = (connId: string, db: string): string => `${connId}/${db}`
 export const collKey = (connId: string, db: string, coll: string): string => `${connId}/${db}/${coll}`
 
+/** The open connection of a saved one; not one to a single member of its replica set. */
+export const liveOf = (configId: string): LiveConn | undefined => Object.values(get().live).find((l) => l.configId === configId && !l.member)
+
+const memberName = (name: string, member: string): string => `${name} · ${member}`
+
+/** Opens one member of a replica set beside the connection to the whole set, or goes to it when it is open. */
+export async function connectMember(connId: string, member: string): Promise<void> {
+  const from = get().live[connId]
+  if (!from) throw new Error('Not connected')
+  const existing = Object.values(get().live).find((l) => l.configId === from.configId && l.member === member)
+  let id = existing?.connId
+  if (!id) {
+    const r = await api.connectMember(connId, member)
+    id = r.connId
+    const saved = get().connections.find((c) => c.id === from.configId)?.name ?? from.name
+    const live: LiveConn = { ...from, connId: id, member, name: memberName(saved, member), serverVersion: r.serverVersion, topology: r.topology, databases: undefined, loading: undefined, error: undefined }
+    set((s) => ({ live: { ...s.live, [live.connId]: live } }))
+  }
+  const shown = id
+  set((s) => ({ expanded: { ...s.expanded, [shown]: true }, treeSelection: shown, treeMulti: [] }))
+  if (!existing) await refreshDatabases(shown)
+}
+
 /** Connects in progress, by saved connection: a second click while one is opening waits for it instead. */
 const connecting = new Map<string, Promise<string | null>>()
 
@@ -363,7 +390,7 @@ export function connect(configId: string): Promise<string | null> {
 async function openConnection(configId: string): Promise<string | null> {
   const cfg = get().connections.find((c) => c.id === configId)
   if (!cfg) return null
-  const existing = Object.values(get().live).find((l) => l.configId === configId)
+  const existing = liveOf(configId)
   if (existing) {
     set((s) => ({ expanded: { ...s.expanded, [existing.connId]: true }, treeSelection: existing.connId }))
     return existing.connId
@@ -717,7 +744,8 @@ export const openTasksTab = (connId: string): string => openToolTab({ kind: 'tas
 export const openGridFsTab = (connId: string, db: string, bucket?: string): string =>
   openToolTab({ kind: 'gridfs', connId, db, coll: bucket, title: toolTitle('gridfs', { coll: bucket }), icon: 'files' }, true)
 
-export const openSearchTab = (connId: string, db: string): string => openToolTab({ kind: 'search', connId, db, title: toolTitle('search', { db }), icon: 'search' })
+/** Without a database the tab starts with all databases of the server. */
+export const openSearchTab = (connId: string, db = ''): string => openToolTab({ kind: 'search', connId, db, title: toolTitle('search', { db }), icon: 'search' })
 
 export const openServerStatusTab = (connId: string): string => openToolTab({ kind: 'server', connId, db: 'admin', title: toolTitle('server'), icon: 'activity' }, true)
 

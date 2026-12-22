@@ -8,7 +8,7 @@ import { shortcutLabel, useShortcut } from '../../lib/commands'
 import { openInBrowser, README_URL } from '../../lib/help'
 import { recentCollections } from '../../lib/recents'
 import { restoreSession } from '../../lib/session'
-import { connect, openCollectionTab, reloadConnections, useStore } from '../../state/store'
+import { connect, liveOf, openCollectionTab, reloadConnections, useStore } from '../../state/store'
 import { reopenClosedTabs } from '../../state/tabs'
 import { editConnection } from '../connections/ConnectionEditor'
 import { openConnectionManager } from '../connections/ConnectionManager'
@@ -58,7 +58,7 @@ async function newConnection(): Promise<void> {
 }
 
 async function openRecent(r: RecentCollection): Promise<void> {
-  const connId = Object.values(useStore.getState().live).find((l) => l.configId === r.configId)?.connId ?? (await connect(r.configId))
+  const connId = liveOf(r.configId)?.connId ?? (await connect(r.configId))
   if (connId) openCollectionTab(connId, r.db, r.coll, !!r.view)
 }
 

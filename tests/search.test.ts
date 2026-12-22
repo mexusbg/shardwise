@@ -4,7 +4,8 @@ import { Double, Int32, MongoClient, ObjectId } from 'mongodb'
 import type { SearchCollectionResult, SearchEvent, SearchRequest } from '@shared/searchApi'
 import { parseUri } from '@shared/connection'
 import { ConnectionManager } from '../src/main/mongo/manager'
-import { buildProbes, matchDoc, Searches } from '../src/main/search/search'
+import { hitsCsv, hitsJson } from '@shared/searchExport'
+import { buildNameTest, buildProbes, matchDoc, matchNames, Searches } from '../src/main/search/search'
 
 let server: MongoMemoryServer
 let client: MongoClient
@@ -177,5 +178,47 @@ describe('search', () => {
     searches.cancel(id)
     const c = await collect(id)
     expect(c.state).toBe('cancelled')
+  })
+})
+
+describe('field names and several databases', () => {
+  const run = async (p: Partial<SearchRequest>): Promise<SearchCollectionResult[]> => {
+    const id = searches.start({ connId: conn, db: 'find', text: '', type: 'auto', match: 'contains', caseSensitive: false, collections: null, maxPerCollection: 50, deep: false, ...p })
+    const results: SearchCollectionResult[] = []
+    await new Promise<void>((resolve, reject) => {
+      const on = (e: SearchEvent): void => {
+        if (e.kind === 'collection') results.push(e.result)
+        if (e.kind === 'done') e.state === 'done' ? resolve() : reject(new Error(e.error ?? e.state))
+      }
+      listeners.set(id, on)
+      early.filter((e) => e.searchId === id).forEach(on)
+    })
+    return results.sort((a, b) => a.db.localeCompare(b.db) || a.coll.localeCompare(b.coll))
+  }
+  const found = (rs: SearchCollectionResult[]): string[] => [...new Set(rs.flatMap((r) => r.hits.flatMap((h) => h.matches.map((m) => `${r.db}.${r.coll}:${m.path}:${m.type}`))))].sort()
+
+  beforeAll(async () => {
+    await client.db('other').collection('places').insertMany([{ cityCode: 'X1', at: { city: 'Rome' } }, { stops: [{ city: 1 }, { city: 2 }] }])
+    await client.db('admin').collection('zzz').insertOne({ city: 'Rome' })
+  })
+
+  it('names: nested, in arrays once, not in values', async () => {
+    expect(matchNames({ stops: [{ city: 1 }, { city: 2 }], city: { city: 3 } }, buildNameTest({ text: 'city', type: 'auto', match: 'exact', caseSensitive: true })).map((m) => m.path)).toEqual(['stops.0.city', 'city', 'city.city'])
+    expect(() => buildNameTest({ text: '4', type: 'number', match: 'exact', caseSensitive: true })).toThrow(/Field names are text/)
+    expect(found(await run({ text: 'city', in: 'names' }))).toEqual(['find.people:address.city:name'])
+    expect(found(await run({ text: 'secret', in: 'names', deep: true }))).toEqual(['find.rare:secret:name'])
+    expect(found(await run({ text: 'city', in: 'names', field: 'address.city' }))).toEqual(['find.people:address.city:name'])
+    expect(await run({ text: 'milan', in: 'names' })).toEqual([])
+  })
+  it('all databases without those of the server, or the chosen ones', async () => {
+    expect(found(await run({ text: 'rome', databases: null, match: 'exact' }))).toEqual(['find.people:address.city:string', 'other.places:at.city:string'])
+    expect(found(await run({ text: 'city', databases: ['other'], in: 'both' }))).toEqual(['other.places:at.city:name', 'other.places:cityCode:name', 'other.places:stops.0.city:name'])
+    expect(found(await run({ text: 'rome', databases: ['admin'] }))).toEqual(['admin.zzz:city:string'])
+  })
+  it('exports one line per match', async () => {
+    const rs = await run({ text: 'ORD-42', databases: null })
+    expect(hitsCsv(rs)).toBe("database,collection,_id,field,found,value\r\nfind,orders,NumberInt('1'),code,value,ORD-42\r\n")
+    expect(JSON.parse(hitsJson(rs))).toEqual([{ database: 'find', collection: 'orders', _id: "NumberInt('1')", field: 'code', found: 'value', value: 'ORD-42' }])
+    expect(hitsCsv([{ db: 'd', coll: 'c', hits: [{ _id: 1, matches: [{ path: 'a', value: '=1+1', type: 'string' }] }], truncated: false, paths: 1, ms: 1 }])).toContain("'=1+1")
   })
 })

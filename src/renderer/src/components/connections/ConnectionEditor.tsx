@@ -13,19 +13,9 @@ import { askSecrets } from './askSecrets'
 import { ConnectionProxyTab } from '../network/ConnectionProxyTab'
 import { CollationForm } from '../collation/CollationPicker'
 import { collationLabel } from '@shared/collation'
+import { MARK_COLORS } from '@shared/marks'
 
 type TabId = 'server' | 'auth' | 'tls' | 'ssh' | 'proxy' | 'driver' | 'behavior' | 'advanced'
-
-const COLORS: [string, string][] = [
-  ['', 'No colour'],
-  ['#13aa52', 'Green'],
-  ['#1f6feb', 'Blue'],
-  ['#8a3ffc', 'Purple'],
-  ['#d1242f', 'Red'],
-  ['#e36209', 'Orange'],
-  ['#bf8700', 'Yellow'],
-  ['#0aa198', 'Teal']
-]
 
 function Field({ label, children, top }: { label: string; children: ReactNode; top?: boolean }): ReactElement {
   const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
@@ -280,7 +270,7 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
         <div className="row">
           <input id="conn-name" className="input grow" value={c.name} onChange={(e) => patch({ name: e.target.value })} autoFocus />
           <div className="row conn-colors" role="group" aria-label="Colour">
-            {COLORS.map(([col, colName]) => (
+            {MARK_COLORS.map(([col, colName]) => (
               <button
                 key={col || 'none'}
                 title={colName}

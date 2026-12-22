@@ -363,3 +363,25 @@
   white-space: pre-wrap;
   font-size: 12px;
 }
+
+.obj-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.obj-color {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid var(--border-strong);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.obj-color[aria-pressed='true'] {
+  border-color: var(--bg);
+  outline: 2px solid var(--text);
+}
+.obj-note {
+  width: 100%;
+  resize: vertical;
+}

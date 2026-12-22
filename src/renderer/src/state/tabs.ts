@@ -13,6 +13,7 @@ import {
   errorText,
   isSplitShown,
   isToolTab,
+  liveOf,
   openCollectionTab,
   openPlaygroundTab,
   openProfilerTab,
@@ -140,7 +141,7 @@ export async function connectFor(tabs: readonly SavedTab[]): Promise<Map<string,
   const known = new Set(get().connections.map((c) => c.id))
   const out = new Map<string, string>()
   for (const id of new Set(tabs.map((t) => t.configId))) {
-    const connId = known.has(id) ? (Object.values(get().live).find((l) => l.configId === id)?.connId ?? (await connect(id))) : null
+    const connId = known.has(id) ? (liveOf(id)?.connId ?? (await connect(id))) : null
     if (connId) out.set(id, connId)
   }
   return out

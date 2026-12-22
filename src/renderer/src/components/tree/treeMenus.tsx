@@ -9,6 +9,7 @@ import {
   openAggregationTab,
   openCollectionTab,
   openMigrationTab,
+  openSearchTab,
   refreshCollections,
   refreshDatabases,
   reloadConnections,
@@ -23,6 +24,9 @@ import type { MenuItem } from '../ContextMenu'
 import { promptDialog } from '../Modal'
 import { openCreateCollectionDialog, openCreateViewDialog } from '../objects/CreateCollectionDialog'
 import { editConnection } from '../connections/ConnectionEditor'
+import { markDialog } from '../objects/MarkDialog'
+import { memberDialog } from '../objects/MemberDialog'
+import { markRenamed } from '../../state/marks'
 import { openPasteDialog } from '../copy/PasteDialog'
 import { openInMongosh } from '../shell/openInMongosh'
 import { toolItem } from '../tools/collectionTools'
@@ -72,6 +76,7 @@ async function renameCollection(connId: string, db: string, name: string): Promi
   if (!next || next === name) return
   try {
     await api.renameCollection(connId, db, name, next)
+    await markRenamed(connId, db, name, next).catch(() => toast('The colour and note stay with the old name.', 'info'))
     await refreshCollections(connId, db)
   } catch (e) {
     toast(errorText(e), 'error')
@@ -132,7 +137,15 @@ export function connMenu(l: LiveConn): MenuItem[] {
     tool('shell', 'Open shell'),
     { label: 'Open in mongosh', icon: 'terminal', onClick: () => void openInMongosh(l.connId) },
     tool('playground', 'Open playground'),
+    { label: 'Find in databases…', icon: 'search', onClick: () => void openSearchTab(l.connId) },
     { label: 'Server tools', icon: 'builder', submenu: [tool('users'), tool('server'), tool('profiler'), tool('tasks'), tool('queries')] },
+    {
+      label: 'Connect to one member…',
+      icon: 'plug',
+      disabled: !l.topology.startsWith('Replica set'),
+      hint: l.topology.startsWith('Replica set') ? undefined : 'Not a replica set',
+      onClick: () => void memberDialog(l.connId)
+    },
     SEPARATOR,
     { label: 'Add database…', icon: 'plus', disabled: ro, hint: readOnlyHint(ro), onClick: () => addDatabase(l.connId) },
     pasteItem(l.connId),
@@ -185,6 +198,7 @@ export function dbMenu(connId: string, db: string): MenuItem[] {
     SEPARATOR,
     { label: 'Refresh', icon: 'refresh', onClick: () => refreshCollections(connId, db) },
     { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(db) },
+    { label: 'Colour and note…', icon: 'bookmark', onClick: () => markDialog(connId, db) },
     SEPARATOR,
     { label: 'Drop database…', icon: 'trash', danger: true, disabled: ro || system, hint: system ? 'The server needs this database' : readOnlyHint(ro), onClick: () => void dropDatabases(connId, [db]) }
   ]
@@ -216,6 +230,7 @@ export function collMenu(connId: string, db: string, c: CollectionInfo): MenuIte
     { label: `${TOOL_NAMES.toSql}…`, icon: 'sql', disabled: isView, hint: isView ? viewHint : undefined, onClick: () => openMigrationTab(connId, db, { direction: 'toSql', collections: [c.name] }) },
     SEPARATOR,
     { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(c.name) },
+    { label: 'Colour and note…', icon: 'bookmark', onClick: () => markDialog(connId, db, c.name) },
     { label: 'Rename…', icon: 'edit', disabled: isView || ro, hint: viewHint, onClick: () => void renameCollection(connId, db, c.name) },
     SEPARATOR,
     ...(isView

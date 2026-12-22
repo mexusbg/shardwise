@@ -38,6 +38,12 @@ export function dataMembers(hello: Document): string[] {
   return hello.setName ? [...((hello.hosts as string[] | undefined) ?? []), ...((hello.passives as string[] | undefined) ?? [])] : []
 }
 
+/** `hello`, or its older name on servers before 5.0. */
+export const hello = (client: MongoClient): Promise<Document> => {
+  const admin = client.db('admin')
+  return admin.command({ hello: 1 }).catch(() => admin.command({ isMaster: 1 }))
+}
+
 export type ReadMember = <T>(host: string, read: (client: MongoClient) => Promise<T>) => Promise<T>
 
 /** Reads from one member over a connection of its own, which is closed afterwards. */

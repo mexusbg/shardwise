@@ -43,7 +43,7 @@ beforeAll(async () => {
 beforeEach(() => reset())
 
 describe('views', () => {
-  it.each([['openIndexesTab'], ['openSchemaTab'], ['openCollstatsTab'], ['openSearchindexesTab'], ['openUsersTab'], ['openServerStatusTab'], ['openValidationTab']])('%s: every control has a name', (open) => {
+  it.each([['openIndexesTab'], ['openSchemaTab'], ['openCollstatsTab'], ['openSearchindexesTab'], ['openUsersTab'], ['openServerStatusTab'], ['openSearchTab'], ['openAggregationTab'], ['openValidationTab']])('%s: every control has a name', (open) => {
     ;(store[open] as Fn)(...(['c1', 'shop', 'orders'] as never[]))
     expect(unnamedControls(page())).toEqual([])
   })
@@ -90,6 +90,16 @@ describe('dialogs', () => {
     expect(button(copy, 'Add roles')).toContain('disabled')
     expect(dialog(() => d.showRoleHolders(...(['c1', { role: 'read', db: 'shop' }] as never[])))).toContain('Who has read@shop')
     expect(dialog(() => d.showUserRights(...(['c1', user, ['shop']] as never[])))).toContain('Rights of ann')
+  })
+  it('colour and note, and one member of a replica set', async () => {
+    const m = await renderer<Record<string, Fn>>('components/objects/MarkDialog.tsx')
+    const mark = dialog(() => m.markDialog(...(['c1', 'shop', 'orders'] as never[])))
+    expect(unnamedControls(mark)).toEqual([])
+    expect(mark).toContain('Colour and note of orders')
+    expect(mark).toContain('not on the server')
+    expect(button(mark, 'Save')).toContain('disabled')
+    const d = await renderer<Record<string, Fn>>('components/objects/MemberDialog.tsx')
+    expect(dialog(() => d.memberDialog(...(['c1'] as never[])))).toContain('Connect to one member')
   })
   it('delete all documents: names the target and does not focus the delete button', async () => {
     const { emptyCollectionsDialog } = await renderer<{ emptyCollectionsDialog: (c: string, d: string, l: string[]) => unknown }>('components/tree/emptyDialog.tsx')

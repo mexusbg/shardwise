@@ -24,13 +24,14 @@ import {
   templateFor
 } from '@shared/pipeline'
 import type { FindTexts, Stage } from '@shared/pipeline'
+import { identityLostAt } from '@shared/resultSource'
 import type { AggregateOptions, AggregateResult, Doc, ExportPipeline } from '@shared/api'
 import { pipelineKey, stagesFromDocs, viewPipelineError } from '@shared/viewEdit'
 import { splitterProps } from '../../lib/splitter'
 import { useKeepInit } from '../../state/keepInit'
 import { TOOL_NAMES } from '@shared/toolNames'
 import { connName, dbKey, errorText, patchToolTab, refreshCollections, toast, useStore } from '../../state/store'
-import type { ToolTab, ViewMode } from '../../state/store'
+import type { QueryTab, ToolTab, ViewMode } from '../../state/store'
 import { serverApi } from '../server/serverClient'
 import { api } from '../../lib/api'
 import { useCommandHandlers, useShortcut, withShortcuts } from '../../lib/commands'
@@ -65,6 +66,8 @@ interface RunState {
   ms?: number
   /** What was run, to export its result; not for pipelines that write. */
   source?: ExportPipeline
+  /** Pipeline of the documents shown. */
+  pipeline?: Doc[]
   error?: string
   running?: boolean
 }
@@ -74,6 +77,8 @@ interface ExplainState {
   error?: string
   loading?: boolean
 }
+
+type ResultOf = NonNullable<QueryTab['resultOf']>
 
 const SAMPLE_SIZES = [5, 10, 20, 50, 100, 500, 1000]
 const lsGet = (k: string): string | null => {
@@ -159,10 +164,10 @@ function docsKey(docs: Doc[]): number {
 const sameStage = (a: Stage | undefined, b: Stage | undefined): boolean =>
   !!a && !!b && a.id === b.id && a.op === b.op && a.body === b.body && a.enabled === b.enabled
 
-function PreviewPane({ title, p, view, tabId, connId, db, hint }: { title: string; p: Preview; view: ViewMode; tabId: string; connId: string; db: string; hint: string }): ReactElement {
-  const fake = useMemo(() => (p.docs ? docsTab(tabId, connId, db, p.docs, view) : null), [p.docs, view, tabId, connId, db])
+function PreviewPane({ title, p, view, tabId, connId, db, hint, resultOf }: { title: string; p: Preview; view: ViewMode; tabId: string; connId: string; db: string; hint: string; resultOf: ResultOf }): ReactElement {
+  const fake = useMemo(() => (p.docs ? docsTab(tabId, connId, db, p.docs, view, resultOf) : null), [p.docs, view, tabId, connId, db, resultOf])
   return (
-    <div className="agg-preview">
+    <div className="agg-preview" role="region" aria-label={title}>
       <div className="agg-preview-head" title={hint}>
         <span>{title}</span>
         {p.docs && !p.error && <span className="badge">{p.docs.length.toLocaleString()} docs</span>}
@@ -227,6 +232,20 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
   const previewSeq = useRef(0)
   const runSeq = useRef(0)
   const cache = useRef(new Map<string, Promise<AggregateResult>>())
+  /** Previews on the server: request key → run id. */
+  const previewRuns = useRef(new Map<string, string>())
+  /** Full run and explain on the server; `writes`: with $out or $merge. */
+  const active = useRef<{ run?: { id: string; writes: boolean }; explain?: string }>({})
+
+  // Closing the tab stops what only it would have shown; a pipeline that writes goes on.
+  useEffect(
+    () => () => {
+      const { run: r, explain: x } = active.current
+      const ids = [...previewRuns.current.values(), ...(r && !r.writes ? [r.id] : []), ...(x ? [x] : [])]
+      for (const id of ids) void api.cancelRun(id).catch(() => {})
+    },
+    []
+  )
 
   useEffect(() => {
     if (init.error) toast(init.error, 'error')
@@ -376,19 +395,38 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
   // ---- previews -----------------------------------------------------------
 
   const optsKey = JSON.stringify([opts.allowDiskUse, opts.maxTimeMS, collation.value ? shellText(collation.value) : ''])
+  const requestKey = useCallback((pipeline: Doc[]): string => `${shellText(pipeline)}|${optsKey}`, [optsKey])
+  /** Stops previews nobody waits for any more. */
+  const stopPreviews = (...wanted: string[]): void => {
+    for (const [key, id] of previewRuns.current) {
+      if (wanted.includes(key)) continue
+      previewRuns.current.delete(key)
+      cache.current.delete(key)
+      void api.cancelRun(id).catch(() => {})
+    }
+  }
   const fetchDocs = useCallback(
     (pipeline: Doc[]): Promise<AggregateResult> => {
-      const key = `${shellText(pipeline)}|${optsKey}`
+      const key = requestKey(pipeline)
       let p = cache.current.get(key)
       if (!p) {
         if (cache.current.size > 60) cache.current.clear()
-        p = api.aggregate(connId, db, coll, pipeline, aggOpts())
-        cache.current.set(key, p)
-        p.catch(() => cache.current.delete(key))
+        const runId = crypto.randomUUID()
+        const mine = (p = api.aggregate(connId, db, coll, pipeline, { ...aggOpts(), runId }))
+        cache.current.set(key, mine)
+        previewRuns.current.set(key, runId)
+        const over = (failed: boolean): void => {
+          if (previewRuns.current.get(key) === runId) previewRuns.current.delete(key)
+          if (failed && cache.current.get(key) === mine) cache.current.delete(key)
+        }
+        mine.then(
+          () => over(false),
+          () => over(true)
+        )
       }
       return p
     },
-    [connId, db, coll, aggOpts, optsKey]
+    [connId, db, coll, aggOpts, requestKey]
   )
 
   const previewKey =
@@ -396,6 +434,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
 
   useEffect(() => {
     if (previewKey === null) {
+      stopPreviews()
       setInput({})
       setOutput({})
       return
@@ -422,11 +461,22 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
       try {
         inPipe = previewPipeline(st, idx, n, 'input')
       } catch (e) {
+        stopPreviews()
         const se = e as StageError
         setInput({ error: `Fix stage ${se.index + 1} first. ${errorText(e)}` })
         setOutput({ error: `Fix stage ${se.index + 1} first.` })
         return
       }
+      const s = st[idx]
+      const passes = !s.enabled || OUTPUT_STAGES.has(s.op)
+      let outPipe: Doc[] | null = null
+      let outError = ''
+      try {
+        if (!passes) outPipe = previewPipeline(st, idx, n, 'output')
+      } catch (e) {
+        outError = errorText(e)
+      }
+      stopPreviews(requestKey(inPipe), ...(outPipe ? [requestKey(outPipe)] : []))
       const inReq = fetchDocs(inPipe)
       inReq.then(
         (r) => {
@@ -436,8 +486,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
         },
         (e) => current() && setInput({ error: serverError(e) })
       )
-      const s = st[idx]
-      if (!s.enabled || OUTPUT_STAGES.has(s.op)) {
+      if (passes) {
         const note = !s.enabled ? 'This stage is disabled: documents pass through unchanged.' : `${s.op} writes to a collection and is not run in previews. Output shows the stage input.`
         inReq.then(
           (r) => current() && setOutput({ docs: r.docs, note }),
@@ -445,13 +494,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
         )
         return
       }
-      let outPipe: Doc[]
-      try {
-        outPipe = previewPipeline(st, idx, n, 'output')
-      } catch (e) {
-        setOutput({ error: errorText(e) })
-        return
-      }
+      if (!outPipe) return setOutput({ error: outError })
       fetchDocs(outPipe).then(
         (r) => {
           if (!current()) return
@@ -493,7 +536,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
 
   const runPipeline = async (): Promise<void> => {
     if (!live) return toast('Not connected', 'error')
-    if (!ready) return
+    if (!ready || active.current.run) return
     const docs = enabledDocs()
     if (!docs || !checkOptions()) return
     const out = docs.find((d) => OUTPUT_STAGES.has(Object.keys(d)[0]))
@@ -513,14 +556,16 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
       if (!ok) return
     }
     const my = ++runSeq.current
+    const runId = crypto.randomUUID()
+    active.current.run = { id: runId, writes: !!out }
     setPane('results')
     setRun((r) => ({ ...r, running: true, error: undefined }))
     try {
-      const r = await api.aggregate(connId, db, coll, docs, aggOpts())
+      const r = await api.aggregate(connId, db, coll, docs, { ...aggOpts(), runId })
       if (my !== runSeq.current) return
       const truncated = r.docs.length > MAX_RESULT_DOCS
       const shown = truncated ? r.docs.slice(0, MAX_RESULT_DOCS) : r.docs
-      setRun({ docs: shown, truncated, ms: r.ms, source: out ? undefined : { stages: docs, ...aggOpts() } })
+      setRun({ docs: shown, truncated, ms: r.ms, pipeline: docs, source: out ? undefined : { stages: docs, ...aggOpts() } })
       if (out) {
         toast(`Pipeline results written to ${outputTarget(out)}`, 'success')
         cache.current.clear()
@@ -538,7 +583,15 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
         })
         .catch(() => {})
     } catch (e) {
-      if (my === runSeq.current) setRun({ error: serverError(e) })
+      if (my !== runSeq.current) return
+      if (errorText(e) !== 'Stopped') return setRun({ error: serverError(e) })
+      setRun((r) => ({ ...r, running: false }))
+      if (out) {
+        toast(`Stopped. Part of the result may already be in ${outputTarget(out)}.`, 'info')
+        void refreshCollections(connId, db)
+      } else toast('Pipeline stopped', 'info')
+    } finally {
+      if (active.current.run?.id === runId) active.current.run = undefined
     }
   }
 
@@ -547,16 +600,25 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
     if (!ready) return
     const docs = enabledDocs()
     if (!docs || !checkOptions()) return
+    const runId = crypto.randomUUID()
+    active.current.explain = runId
     setPane('explain')
     setExplain((x) => ({ ...x, loading: true, error: undefined }))
     try {
       // executionStats runs the pipeline; avoid that for pipelines that write.
       const verbosity = hasOutputStage(stages) ? 'queryPlanner' : 'executionStats'
-      const doc = await api.explainAggregate(connId, db, coll, docs, aggOpts(), verbosity)
+      const doc = await api.explainAggregate(connId, db, coll, docs, { ...aggOpts(), runId }, verbosity)
       setExplain({ doc })
     } catch (e) {
-      setExplain({ error: serverError(e) })
+      if (errorText(e) === 'Stopped') setExplain((x) => ({ ...x, loading: false }))
+      else setExplain({ error: serverError(e) })
+    } finally {
+      if (active.current.explain === runId) active.current.explain = undefined
     }
+  }
+
+  const stop = (id: string | undefined): void => {
+    if (id) api.cancelRun(id).catch((e) => toast(errorText(e), 'error'))
   }
 
   const copyToCollection = (): void => {
@@ -701,7 +763,30 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
     window.addEventListener('mouseup', up)
   }
 
-  const resultTab = useMemo(() => (run.docs ? docsTab(`${tab.id}:results`, connId, db, run.docs, resultView) : null), [run.docs, resultView, tab.id, connId, db])
+  const sourceIsView = useStore((s) => s.collections[dbKey(connId, db)]?.find((c) => c.name === coll)?.type === 'view')
+  const resultOf = useCallback(
+    (pipeline: Doc[] | undefined): ResultOf => {
+      if (sourceIsView) return { why: `${coll} is a view: its documents cannot be edited here.` }
+      const lost = identityLostAt(pipeline ?? [])
+      return lost ? { why: `After ${lost} the documents are no longer those of ${coll}, so they cannot be edited.` } : { coll }
+    },
+    [coll, sourceIsView]
+  )
+  const resultTab = useMemo(
+    () => (run.docs ? docsTab(`${tab.id}:results`, connId, db, run.docs, resultView, resultOf(run.pipeline)) : null),
+    [run.docs, run.pipeline, resultView, tab.id, connId, db, resultOf]
+  )
+  /** For the documents before (0) and after (1) the selected stage. */
+  const [inputOf, outputOf] = useMemo((): ResultOf[] => {
+    const upTo = (n: number): ResultOf => {
+      try {
+        return resultOf(pipelineDocs(stages.slice(0, n)).filter((d) => !OUTPUT_STAGES.has(Object.keys(d)[0])))
+      } catch {
+        return { why: 'Fix the stages first.' }
+      }
+    }
+    return [upTo(selIndex), upTo(selIndex + 1)]
+  }, [stages, selIndex, resultOf])
   const enabledCount = stages.filter((s) => s.enabled).length
   const template = sel ? STAGE_TEMPLATES.find((t) => t.op === sel.op) : undefined
   const sampleHint = `Previews run the pipeline on the first ${opts.sampleSize} documents of ${coll} (a $limit is added before the first stage), so $group, $sort and $count results only reflect that sample.`
@@ -762,12 +847,24 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
       )}
 
       <div className="agg-toolbar">
-        <button className="btn primary" onClick={() => void runPipeline()} disabled={!live || !ready || run.running} title={withShortcuts('Run the full pipeline', 'pipeline.run')}>
-          <Icon name="play" size={12} /> Run
-        </button>
-        <button className="btn" onClick={() => void runExplain()} disabled={!live || !ready || explain.loading} title="Explain the pipeline (execution stats)">
-          <Icon name="gauge" size={13} /> Explain
-        </button>
+        {run.running ? (
+          <button className="btn agg-run" onClick={() => stop(active.current.run?.id)} title="Stop the pipeline on the server">
+            <Icon name="close" size={12} /> Stop
+          </button>
+        ) : (
+          <button className="btn primary agg-run" onClick={() => void runPipeline()} disabled={!live || !ready} title={withShortcuts('Run the full pipeline', 'pipeline.run')}>
+            <Icon name="play" size={12} /> Run
+          </button>
+        )}
+        {explain.loading ? (
+          <button className="btn" onClick={() => stop(active.current.explain)} title="Stop the explain on the server">
+            <Icon name="close" size={13} /> Stop explain
+          </button>
+        ) : (
+          <button className="btn" onClick={() => void runExplain()} disabled={!live || !ready} title="Explain the pipeline (execution stats)">
+            <Icon name="gauge" size={13} /> Explain
+          </button>
+        )}
         <span className="agg-sep" />
         <label className="check agg-opt" title="Let blocking stages ($sort, $group) write temporary files">
           <input
@@ -818,7 +915,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
           </select>
         </label>
         <span className="agg-sep" />
-        <button className={`btn small ${textMode ? 'active' : ''}`} onClick={() => setTextModeOn(!textMode)} title="Edit the whole pipeline as shell-syntax text">
+        <button className={`btn small ${textMode ? 'active' : ''}`} aria-pressed={textMode} onClick={() => setTextModeOn(!textMode)} title="Edit the whole pipeline as shell-syntax text">
           <Icon name="code" size={13} /> Pipeline as text
         </button>
         <button className="btn small" onClick={() => void generatePipeline()} disabled={!live} title="Describe the result and let Claude write the stages">
@@ -930,13 +1027,13 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                   lsSet('agg.previewView', v)
                 }}
               />
-              <button className="btn ghost icon small" title="Refresh previews" onClick={refreshPreviews} disabled={!sel}>
+              <button className="btn ghost icon small" title="Refresh previews" aria-label="Refresh previews" onClick={refreshPreviews} disabled={!sel}>
                 <Icon name="refresh" size={13} />
               </button>
             </div>
             <div className="agg-previews">
-              <PreviewPane title="Stage input" p={input} view={previewView} tabId={`${tab.id}:in`} connId={connId} db={db} hint={sampleHint} />
-              <PreviewPane title="Stage output" p={output} view={previewView} tabId={`${tab.id}:out`} connId={connId} db={db} hint={sampleHint} />
+              <PreviewPane title="Stage input" p={input} view={previewView} tabId={`${tab.id}:in`} connId={connId} db={db} hint={sampleHint} resultOf={inputOf} />
+              <PreviewPane title="Stage output" p={output} view={previewView} tabId={`${tab.id}:out`} connId={connId} db={db} hint={sampleHint} resultOf={outputOf} />
             </div>
           </div>
         </div>
@@ -949,7 +1046,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
         <div className="agg-results">
           <div className="result-toolbar agg-results-bar">
             <div className="agg-tabs">
-              <button className={pane === 'results' ? 'on' : ''} onClick={() => setPane('results')}>
+              <button className={pane === 'results' ? 'on' : ''} aria-pressed={pane === 'results'} onClick={() => setPane('results')}>
                 Results
                 {run.docs && (
                   <span className="agg-tab-count">
@@ -958,7 +1055,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                 )}
                 {run.error && <span className="agg-tab-count bad">error</span>}
               </button>
-              <button className={pane === 'explain' ? 'on' : ''} onClick={() => setPane('explain')}>
+              <button className={pane === 'explain' ? 'on' : ''} aria-pressed={pane === 'explain'} onClick={() => setPane('explain')}>
                 Explain
                 {explain.error && <span className="agg-tab-count bad">error</span>}
               </button>

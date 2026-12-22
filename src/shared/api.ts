@@ -368,6 +368,8 @@ export interface AggregateOptions {
   allowDiskUse?: boolean
   maxTimeMS?: number
   collation?: Doc | null
+  /** Chosen by the caller, to stop the run with `cancelRun`. */
+  runId?: string
 }
 
 export interface AggregateResult {

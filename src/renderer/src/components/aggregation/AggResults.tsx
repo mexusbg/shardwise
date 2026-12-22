@@ -14,7 +14,7 @@ import { JsonView } from '../views/JsonView'
 import '../profiler/profiler.css'
 
 /** Read-only stand-in so the collection result views can render aggregation documents. */
-export function docsTab(id: string, connId: string, db: string, docs: Doc[], view: ViewMode): QueryTab {
+export function docsTab(id: string, connId: string, db: string, docs: Doc[], view: ViewMode, resultOf: NonNullable<QueryTab['resultOf']>): QueryTab {
   return {
     kind: 'query',
     id,
@@ -22,6 +22,7 @@ export function docsTab(id: string, connId: string, db: string, docs: Doc[], vie
     db,
     coll: 'aggregation',
     isView: true,
+    resultOf,
     queryText: '',
     projectionText: '',
     sortText: '',
@@ -61,7 +62,7 @@ export function ViewSwitch({ value, onChange, views = VIEWS }: { value: ViewMode
   return (
     <div className="segmented small">
       {views.map(([v, label, icon]) => (
-        <button key={v} className={value === v ? 'on' : ''} onClick={() => onChange(v)} title={`${label} View`}>
+        <button key={v} className={value === v ? 'on' : ''} aria-pressed={value === v} onClick={() => onChange(v)} title={`${label} View`}>
           <Icon name={icon} size={13} /> {label}
         </button>
       ))}
@@ -119,10 +120,10 @@ export function AggExplain({ doc }: { doc: Doc }): ReactElement {
     <div className="agg-explain">
       <div className="agg-explain-bar">
         <div className="segmented small">
-          <button className={mode === 'visual' ? 'on' : ''} onClick={() => setMode('visual')}>
+          <button className={mode === 'visual' ? 'on' : ''} aria-pressed={mode === 'visual'} onClick={() => setMode('visual')}>
             <Icon name="gauge" size={12} /> Summary
           </button>
-          <button className={mode === 'raw' ? 'on' : ''} onClick={() => setMode('raw')}>
+          <button className={mode === 'raw' ? 'on' : ''} aria-pressed={mode === 'raw'} onClick={() => setMode('raw')}>
             <Icon name="json" size={12} /> Raw JSON
           </button>
         </div>
@@ -165,7 +166,7 @@ export function AggExplain({ doc }: { doc: Doc }): ReactElement {
               const isOpen = open === n.id
               return (
                 <div key={n.id} className={`agg-plan-step ${stageTone(n.stage)}`} style={{ marginLeft: depth * 18 }}>
-                  <button className="agg-plan-head" onClick={() => setOpen(isOpen ? null : n.id)}>
+                  <button className="agg-plan-head" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : n.id)}>
                     <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={11} />
                     <b>{n.stage}</b>
                     {n.label && <span className="xp-label">{n.label}</span>}

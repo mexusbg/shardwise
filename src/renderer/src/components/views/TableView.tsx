@@ -179,7 +179,8 @@ export const TableView = memo(function TableView({ tab }: { tab: QueryTab }): Re
       { label: 'Rename Field…', disabled: c === SCALAR_COL || p === '_id', onClick: () => fieldOpDialog(tab, 'rename', p) },
       { label: 'Remove Field…', icon: 'trash', danger: true, disabled: c === SCALAR_COL || p === '_id', onClick: () => fieldOpDialog(tab, 'remove', p) }
     ]
-    showMenu(e, items)
+    // The stand-in tab of a pipeline result keeps no columns, sorting or filter.
+    showMenu(e, tab.resultOf ? items.filter((i) => 'label' in i && (i.label === 'Fit Column Width' || i.label === 'Copy Path')) : items)
   }
 
   const cellMenu = (e: React.MouseEvent, row: number, c: string): void => {

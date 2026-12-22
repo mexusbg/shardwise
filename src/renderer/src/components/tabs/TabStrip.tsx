@@ -23,6 +23,7 @@ import {
   tabLabel,
   tabPlace
 } from '../../state/tabs'
+import { useMark } from '../../state/marks'
 import { showMenu, showMenuAt } from '../ContextMenu'
 import type { MenuItem } from '../ContextMenu'
 import { Icon } from '../Icon'
@@ -40,6 +41,13 @@ export async function renameTabDialog(t: AnyTab): Promise<void> {
     confirmLabel: 'Rename'
   })
   if (name !== null) renameTab(t.id, name)
+}
+
+/** The icon, in the colour given to the tab's collection or, without one, its database. */
+function TabIcon({ t }: { t: AnyTab }): ReactElement {
+  const coll = useMark(t.connId, t.db, 'coll' in t && t.coll ? t.coll : undefined)
+  const db = useMark(t.connId, t.db)
+  return <Icon name={tabIcon(t)} size={13} style={coll?.color || db?.color ? { color: coll?.color ?? db?.color } : undefined} />
 }
 
 function tabMenu(t: AnyTab, side: TabSide): MenuItem[] {
@@ -245,7 +253,7 @@ export function TabStrip({ side, tabs, shown }: { side: TabSide; tabs: AnyTab[];
                   <Icon name="lock" size={11} />
                 </span>
               )}
-              <Icon name={tabIcon(t)} size={13} />
+              <TabIcon t={t} />
               <span className="ellipsis">
                 {label}
                 {unsaved && <span title="Not saved"> •</span>}

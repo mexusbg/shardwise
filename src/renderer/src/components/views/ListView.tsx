@@ -195,18 +195,24 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
                         <Icon name={keys.every(isOpen) ? 'chevronUp' : 'chevronDown'} size={13} />
                       </button>
                     )}
-                    <button className="btn ghost icon small" title="Edit as JSON" onClick={() => void editDocumentDialog(only(i), i)}>
-                      <Icon name="edit" size={13} />
-                    </button>
+                    {!(tab.resultOf && 'why' in tab.resultOf) && (
+                      <button className="btn ghost icon small" title="Edit as JSON" onClick={() => void editDocumentDialog(only(i), i)}>
+                        <Icon name="edit" size={13} />
+                      </button>
+                    )}
                     <button className="btn ghost icon small" title="Copy document" onClick={() => void copyDocs([d])}>
                       <Icon name="copy" size={13} />
                     </button>
-                    <button className="btn ghost icon small" title="Duplicate…" onClick={() => void duplicateDocument(only(i), i)}>
-                      <Icon name="duplicate" size={13} />
-                    </button>
-                    <button className="btn ghost icon small" title="Delete document…" onClick={() => void deleteSelected(only(i), i)}>
-                      <Icon name="trash" size={13} />
-                    </button>
+                    {!tab.resultOf && (
+                      <button className="btn ghost icon small" title="Duplicate…" onClick={() => void duplicateDocument(only(i), i)}>
+                        <Icon name="duplicate" size={13} />
+                      </button>
+                    )}
+                    {!tab.resultOf && (
+                      <button className="btn ghost icon small" title="Delete document…" onClick={() => void deleteSelected(only(i), i)}>
+                        <Icon name="trash" size={13} />
+                      </button>
+                    )}
                   </div>
                   {fields(i, base, '', d, 0)}
                 </div>

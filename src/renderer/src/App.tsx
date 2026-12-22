@@ -10,6 +10,7 @@ import type { CommandId } from './lib/commands'
 import { ISSUES_URL, openInBrowser, README_URL } from './lib/help'
 import { initSession } from './lib/session'
 import { splitterProps } from './lib/splitter'
+import { loadMarks } from './state/marks'
 import { activateTab, connect, connName, disconnect, guardWrite, isSplitShown, loadInitial, reloadConnections, tabLayout, toast, updateJob, useStore } from './state/store'
 import type { AnyTab } from './state/store'
 import { useFolds } from './state/folds'
@@ -342,6 +343,7 @@ export function App(): ReactElement {
   useShortcut('app.connectionManager')
 
   useEffect(() => {
+    void loadMarks()
     loadInitial()
       .then(() => initSession())
       .then(() => {

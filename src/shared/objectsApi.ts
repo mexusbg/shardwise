@@ -1,7 +1,8 @@
-import type { Doc, RoleRef, UserInfo } from './api'
+import type { ConnectResult, Doc, RoleRef, UserInfo } from './api'
 import type { CollStats } from './collStats'
 import type { IndexUsageReport } from './indexAdvice'
 import type { DuplicateReport, IndexEditRequest, IndexEditResult, KeyPairs, SavedIndex, WantedIndex } from './indexEdit'
+import type { Mark, MarkTarget } from './marks'
 import type { CopyMode, RoleHolders, UserRef, UserRights } from './roleGraph'
 import type { SchemaReport } from './schema'
 import type { SchemaRequest, SchemaRunResult, SchemaSnapshot } from './schemaRun'
@@ -26,6 +27,22 @@ export interface ObjectsApi {
   /** Notes of the user by field path, kept in the app. */
   fieldNotes(connId: string, db: string, coll: string): Record<string, string>
   setFieldNote(connId: string, db: string, coll: string, path: string, note: string): void
+
+  // --- Colours and notes, kept in the app ---
+  marks(): Mark[]
+  /** Without colour and note the mark is removed. Resolves with all marks, like the next one. */
+  setMark(mark: Mark): Mark[]
+  renameMark(target: MarkTarget, name: string): Mark[]
+
+  // --- Members of a replica set ---
+  /** The ones that hold data, as host:port; empty when it is no replica set. */
+  replicaMembers(connId: string): string[]
+  /** Opens another connection, to this member only. */
+  connectMember(connId: string, member: string): ConnectResult
+
+  // --- Pipelines ---
+  /** Stops a pipeline or its explain on the server; the call that started it fails with 'Stopped'. */
+  cancelRun(runId: string): void
 
   // --- Users and roles ---
   allUsers(connId: string): UserInfo[]

@@ -722,6 +722,12 @@ textarea.input:focus {
   color: var(--text-3);
   padding-left: 8px;
 }
+.tree-note {
+  flex: none;
+  display: inline-flex;
+  margin-left: 4px;
+  color: var(--text-2);
+}
 /* Read-only connection markers (tree, tabs, tool banner) */
 .ro-badge {
   display: inline-flex;

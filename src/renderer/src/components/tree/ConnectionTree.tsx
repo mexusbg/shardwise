@@ -7,6 +7,7 @@ import type { TreeRow } from '@shared/treeKeys'
 import { TYPE_AHEAD_RESET_MS, typeAheadTarget } from '@shared/typeAhead'
 import { openCollectionTab, refreshCollections, revealTabInTree, toggleExpanded, useStore } from '../../state/store'
 import type { LiveConn } from '../../state/store'
+import { useMark } from '../../state/marks'
 import { useCollectionIndex } from '../../state/collectionIndex'
 import { showMenu } from '../ContextMenu'
 import { Icon } from '../Icon'
@@ -134,14 +135,20 @@ function ConnLabel({ connId }: { connId: string }): ReactNode {
 
 function PlainLabel({ row: r }: { row: TreeRow }): ReactElement {
   const count = useStore((s) => (r.kind === 'coll' ? s.counts[r.key] : undefined))
+  const mark = useMark(r.connId, r.db ?? r.name, r.kind === 'coll' ? r.name : undefined)
   return (
     <>
-      <span className="ico">
+      <span className="ico" style={mark?.color ? { color: mark.color } : undefined}>
         <Icon name={r.kind === 'db' ? 'database' : r.view ? 'view' : 'collection'} />
       </span>
       <span className="label" style={r.name.startsWith('system.') ? { color: 'var(--text-3)' } : undefined}>
         {r.name}
       </span>
+      {mark?.note && (
+        <span className="tree-note" role="img" aria-label={`Note: ${mark.note}`} title={mark.note}>
+          <Icon name="bookmark" size={11} />
+        </span>
+      )}
       {r.kind === 'coll' && <span className="count">{fmtCount(count)}</span>}
     </>
   )

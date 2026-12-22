@@ -44,6 +44,10 @@ function collationNote(scope: DocScope): string {
 const plural = (n: number, w: string): string => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`
 
 export function canWrite(tab: QueryTab): boolean {
+  if (tab.resultOf) {
+    toast('why' in tab.resultOf ? tab.resultOf.why : `This is a result. Right-click the document and choose “Edit in ${tab.resultOf.coll}…”.`, 'why' in tab.resultOf ? 'error' : 'info')
+    return false
+  }
   if (tab.isView) {
     toast('Views are read-only', 'error')
     return false
@@ -462,7 +466,7 @@ function DocEditorBody({ tab, docIndex, doc, onDone, readOnly }: { tab: QueryTab
     try {
       await api.replaceDocument(tab.connId, tab.db, tab.coll, doc._id, next)
       await reloadDoc(tab.id, docIndex)
-      toast('Document updated', 'success')
+      toast(tab.resultOf ? 'Document updated. Run the pipeline again to see it in the result.' : 'Document updated', 'success')
       onDone()
     } catch (e) {
       setErr(errorText(e))
@@ -528,7 +532,20 @@ async function fullDocument(tab: QueryTab, docIndex: number): Promise<Doc | null
   }
 }
 
-export async function editDocumentDialog(tab: QueryTab, docIndex: number): Promise<void> {
+/** Result documents may lack fields or have computed ones: the document of the collection is read and edited. */
+function sourceTab(tab: QueryTab): QueryTab | null {
+  const r = tab.resultOf
+  if (!r) return tab
+  if ('why' in r) {
+    toast(r.why, 'error')
+    return null
+  }
+  return { ...tab, coll: r.coll, isView: false, readOnly: false, applied: { filter: {}, projection: { _id: 1 }, sort: null, skip: 0, limit: 0, collation: null } }
+}
+
+export async function editDocumentDialog(shown: QueryTab, docIndex: number): Promise<void> {
+  const tab = sourceTab(shown)
+  if (!tab) return
   if (!canWrite(tab)) return
   const doc = await fullDocument(tab, docIndex)
   if (doc) void openModal<void>((close) => <DocEditorBody tab={tab} docIndex={docIndex} doc={doc} onDone={() => close()} />)
