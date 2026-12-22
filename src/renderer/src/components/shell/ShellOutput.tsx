@@ -11,6 +11,7 @@ import { emptyVqb, toast } from '../../state/store'
 import type { QueryTab } from '../../state/store'
 import { api } from '../../lib/api'
 import { Icon } from '../Icon'
+import { openExportResult } from '../transfer/TransferDialogs'
 import { TableView } from '../views/TableView'
 
 export interface CmdEntry {
@@ -49,6 +50,9 @@ export interface OutputPrefs {
 }
 
 export const OutputPrefsContext = createContext<OutputPrefs>({ print: DEFAULT_PRINT, maxLines: 500, maxChars: 100_000 })
+
+/** Connection of the shell, for exporting a result. */
+export const ShellConnContext = createContext('')
 
 export function fmtMs(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`
@@ -204,6 +208,8 @@ function copy(text: string): void {
 
 function ResultBlock({ id, r }: { id: number; r: ShellResult }): ReactElement | null {
   const [table, setTable] = useState(false)
+  const connId = useContext(ShellConnContext)
+  const source = r.source
   const docs = r.ok && r.valueKind === 'documents' ? (r.value as Doc[]) : null
   const fake = useMemo(() => (docs && table ? tableTab(id, docs) : null), [docs, table, id])
 
@@ -234,6 +240,16 @@ function ResultBlock({ id, r }: { id: number; r: ShellResult }): ReactElement | 
               <Icon name="table" size={12} /> Table
             </button>
           </div>
+        )}
+        {source && connId && (
+          <button
+            className="btn ghost icon small"
+            title="Export everything this query returns"
+            aria-label="Export everything this query returns"
+            onClick={() => void openExportResult({ connId, title: source.coll || source.db, ...source })}
+          >
+            <Icon name="export" size={12} />
+          </button>
         )}
         <button className="btn ghost icon small" title="Copy as shell JSON" onClick={() => copy(asText())}>
           <Icon name="copy" size={12} />

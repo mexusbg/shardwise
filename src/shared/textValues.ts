@@ -134,6 +134,8 @@ function parseDate(s: string, o: TextValueOptions): Date {
   let d: Date | null
   if (o.dateOrder && o.dateOrder !== 'iso') d = orderedDate(t, o.dateOrder, o.zone ?? 'utc') ?? isoDate(t, o.zone ?? 'utc')
   else if (/^-?\d+$/.test(t)) d = new Date(Number(t))
+  // `Date` would read these month first without a word. Tasks saved before the option keep that.
+  else if (o.dateOrder === 'iso' && /^\d{1,2}[./ -]\d{1,2}[./ -]\d{2,4}\b/.test(t)) throw new CellError(`'${s}' can be read in two ways: choose the order of day and month`)
   else d = ISO_DATE.test(t) ? isoDate(t, o.zone) : new Date(t)
   if (!d || Number.isNaN(d.getTime())) throw new CellError(`'${s}' is not a date`)
   return d

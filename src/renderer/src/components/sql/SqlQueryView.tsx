@@ -16,6 +16,7 @@ import { connName, dbKey, emptyVqb, errorText, openAggregationTab, openCollectio
 import type { QueryTab, ToolTab, ViewMode } from '../../state/store'
 import { CodeView } from '../codegen/CodeView'
 import { CodeEditor } from '../CodeEditor'
+import { openExportResult } from '../transfer/TransferDialogs'
 import { Icon } from '../Icon'
 import { JsonView } from '../views/JsonView'
 import { TableView } from '../views/TableView'
@@ -275,6 +276,12 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
     openAggregationTab(tab.connId, tab.db, t.coll, { pipeline: pipelineText(asPipeline(t)) })
   }
 
+  /** Exports the statement of the shown result, without the limit of the view. */
+  const exportResult = ({ t, db }: RunResult): void => {
+    const what = t.kind === 'find' ? { query: { filter: t.filter, projection: t.projection, sort: t.sort, skip: t.skip, limit: t.limit } } : { pipeline: { stages: t.pipeline, allowDiskUse: true } }
+    void openExportResult({ connId: tab.connId, db, coll: t.coll, title: t.coll, ...what })
+  }
+
   const copyQuery = async (): Promise<void> => {
     if (!t) return
     await api.copyText(generateCode(codeQuery(t, tab.db), 'mongosh'))
@@ -413,6 +420,11 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
                   onClick={() => void api.copyText(prefDocText(result.docs)).then(() => toast('Results copied', 'success'))}
                 >
                   <Icon name="copy" size={13} /> Copy
+                </button>
+              )}
+              {result && (
+                <button className="btn ghost small" title="Export everything this statement returns" onClick={() => exportResult(result)}>
+                  <Icon name="export" size={13} /> Export…
                 </button>
               )}
             </div>

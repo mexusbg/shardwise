@@ -12,7 +12,7 @@ import { useCommandHandlers, useShortcut, withShortcut } from '../../lib/command
 import { closeTab, connName, dbKey, errorText, useStore } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
-import { EntryView, fmtMs, OutputPrefsContext } from './ShellOutput'
+import { EntryView, fmtMs, OutputPrefsContext, ShellConnContext } from './ShellOutput'
 import type { CmdEntry, Entry, OutputPrefs } from './ShellOutput'
 import { ShellInput } from './ShellInput'
 import { ShellConfirm } from './ShellConfirm'
@@ -449,11 +449,13 @@ export function ShellView({ tab }: { tab: ToolTab }): ReactElement {
             if (e.target === e.currentTarget && !window.getSelection()?.toString()) view.current?.focus()
           }}
         >
-          <OutputPrefsContext.Provider value={outputPrefs}>
-            {entries.map((e) => (
-              <EntryView key={e.id} entry={e} elapsed={e.kind === 'cmd' && e.running ? elapsed : 0} onReconnect={reconnect} onRerun={rerun} />
-            ))}
-          </OutputPrefsContext.Provider>
+          <ShellConnContext.Provider value={tab.connId}>
+            <OutputPrefsContext.Provider value={outputPrefs}>
+              {entries.map((e) => (
+                <EntryView key={e.id} entry={e} elapsed={e.kind === 'cmd' && e.running ? elapsed : 0} onReconnect={reconnect} onRerun={rerun} />
+              ))}
+            </OutputPrefsContext.Provider>
+          </ShellConnContext.Provider>
         </div>
       </div>
       <ShellInput
