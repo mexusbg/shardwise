@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { DatabaseInfo, Doc } from '@shared/api'
 import type { CopyConflict, CopyItem, CopyOptions, CopyPlanEntry, CopyRequest } from '@shared/copyApi'
-import { COPY_CONFLICT_LABELS } from '@shared/copyApi'
+import { COPY_CONFLICT_HINTS, COPY_CONFLICT_LABELS } from '@shared/copyApi'
 import { api, onEvent } from '../../lib/api'
 import { tryParse } from '../../lib/queryText'
 import { connName, errorText, refreshCollections, refreshDatabases, toast, useStore } from '../../state/store'
@@ -30,13 +30,6 @@ interface Row {
 }
 
 const fmt = (n: number): string => n.toLocaleString()
-
-const CONFLICT_HINTS: Record<CopyConflict, string> = {
-  abort: 'Stop before writing anything if a target collection exists',
-  drop: 'Drop existing target collections, then copy',
-  merge: 'Insert into existing collections, skip documents whose _id already exists',
-  replace: 'Insert new documents and replace existing ones with the same _id'
-}
 
 /** First free name among `base`, `base_copy`, `base_copy2`… */
 function freeName(base: string, taken: Set<string>, forceCopy: boolean, existing: Set<string> = taken): string {
@@ -359,7 +352,7 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
             <div className="cp-label">If a target collection exists</div>
             <div className="cp-conflicts">
               {(Object.keys(COPY_CONFLICT_LABELS) as CopyConflict[]).map((c) => (
-                <label key={c} className={`cp-conflict ${opts.conflict === c ? 'on' : ''} ${c === 'drop' ? 'danger' : ''}`} title={CONFLICT_HINTS[c]}>
+                <label key={c} className={`cp-conflict ${opts.conflict === c ? 'on' : ''} ${c === 'drop' ? 'danger' : ''}`} title={COPY_CONFLICT_HINTS[c]}>
                   <input type="radio" name="cp-conflict" checked={opts.conflict === c} onChange={() => patchOpts({ conflict: c })} />
                   {COPY_CONFLICT_LABELS[c]}
                 </label>

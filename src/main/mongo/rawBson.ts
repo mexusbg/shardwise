@@ -1,5 +1,5 @@
 import type { Collection, Document } from 'mongodb'
-import { BSON } from 'mongodb'
+import { BSON, ObjectId } from 'mongodb'
 
 /**
  * Documents as the bytes the server sent. Decoding a document into a JavaScript object and encoding it again is
@@ -78,6 +78,39 @@ export function readId(doc: Buffer): unknown {
     return id && BSON.deserialize(wrap(id), { bsonRegExp: true })._id
   } catch {
     return undefined
+  }
+}
+
+/** The document with a new ObjectId as `_id`, in the place of the old one (first when it had none); nothing else changes. */
+export function withNewId(doc: Buffer): Buffer {
+  const id = idElement(doc)
+  const fresh = Buffer.concat([Buffer.from('\x07_id\0', 'latin1'), new ObjectId().id])
+  const end = doc.length - 1
+  if (!id) return wrap(fresh, doc.subarray(4, end))
+  const at = id.byteOffset - doc.byteOffset
+  return wrap(doc.subarray(4, at), fresh, doc.subarray(at + id.length, end))
+}
+
+/**
+ * A raw document as nested Maps, which the driver encodes again in the same order. A plain object moves integer-like
+ * names to the front, and in an index key, a $sort or a $group the order has a meaning. Values keep their BSON type.
+ */
+export function orderedDoc(doc: Buffer): Map<string, unknown> {
+  return new Map(elements(doc))
+}
+
+function* elements(doc: Buffer): Generator<[string, unknown]> {
+  const end = doc.readInt32LE(0) - 1
+  let at = 4
+  while (at < end) {
+    const type = doc[at]
+    const value = doc.indexOf(0, at + 1) + 1
+    const next = value + valueLength(doc, type, value)
+    const name = doc.toString('utf8', at + 1, value - 1)
+    if (type === 0x03) yield [name, orderedDoc(doc.subarray(value, next))]
+    else if (type === 0x04) yield [name, [...elements(doc.subarray(value, next))].map(([, v]) => v)]
+    else yield [name, Object.values(BSON.deserialize(wrap(doc.subarray(at, next)), { promoteValues: false, bsonRegExp: true }))[0]]
+    at = next
   }
 }
 
