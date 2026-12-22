@@ -1,3 +1,4 @@
+import type { Binary } from 'bson'
 import type { SchemaOptions, SchemaReport } from './schema'
 import type { UpdateInfo } from './updates'
 import type { ValueColors } from './valueColors'
@@ -13,6 +14,8 @@ import type { CopyApi } from './copyApi'
 import type { GridFsApi } from './gridfsApi'
 import type { SearchApi, SearchEvents } from './searchApi'
 import type { Collation } from './collation'
+import type { DocIssue } from './docIssues'
+import type { RunRef } from './queryRuns'
 import type { DelimitedOptions } from './delimited'
 import type { ProxySettings } from './proxy'
 import type { ShellConfirmRequest, ShellEvalOptions, ShellOpenResult } from './shellOptions'
@@ -161,7 +164,7 @@ export type SavedTab = (
       db: string
       coll: string
       isView: boolean
-      query: { query: string; projection: string; sort: string; skip: string; limit: string; collation?: string }
+      query: { query: string; projection: string; sort: string; skip: string; limit: string; collation?: string; hint?: string }
       /** Sessions saved before 0.2.13 may hold 'tree' (now the List view). */
       view: 'table' | 'list' | 'json' | 'explain' | 'code'
       pageSize: number
@@ -194,6 +197,8 @@ export interface SavedQuery {
   limit: string
   /** Collation text; missing (older saves) = keep the tab's collation. */
   collation?: string
+  /** Index name, or `{ $natural: 1 }`; missing = none. */
+  hint?: string
 }
 
 export type DefaultQueryScope = 'collection' | 'database' | 'connection'
@@ -260,11 +265,67 @@ export interface FindRequest {
   limit: number
   /** Validated in the main process; null / missing = none. */
   collation?: Doc | null
+  /** Index to use: its name, its keys, or `{ $natural: 1 | -1 }` for a collection scan. */
+  hint?: QueryHint | null
 }
+
+export type QueryHint = string | Doc
 
 export interface FindResult {
   docs: Doc[]
   ms: number
+  /** What the documents cannot show exactly, by position in `docs`; missing when there is nothing. */
+  issues?: Record<number, DocIssue[]>
+}
+
+/** A document opened for editing. */
+export interface OpenedDocument {
+  doc: Doc
+  issues: DocIssue[]
+  /** Identifies the stored bytes; a save with it notices changes made by others. */
+  version: string
+}
+
+/**
+ * Saves the difference between two states of a document, or of the value at `path`. The states are wrapped in
+ * `{ v }`, because a missing value cannot be sent otherwise.
+ */
+export interface SaveDocumentRequest {
+  path?: string
+  base: { v?: unknown }
+  next: { v?: unknown }
+  /** Of the opened document. Without it (one value) only the value itself is compared with the stored one. */
+  version?: string
+  /** Write although the document changed meanwhile. */
+  force?: boolean
+}
+
+export type SaveDocumentResult =
+  | { state: 'unchanged' }
+  | {
+      state: 'saved'
+      doc: Doc
+      issues: DocIssue[]
+      /** New fields that were typed between others and are stored at the end. */
+      appended?: string[]
+      undo: UndoInfo
+    }
+  | {
+      state: 'conflict'
+      /** The document as stored now; null = deleted. */
+      current: Doc | null
+      issues: DocIssue[]
+      version?: string
+      /** Top-level fields (or the path of the value) that differ. */
+      changed: string[]
+    }
+
+/** Whether Change History can take a write back. */
+export interface UndoInfo {
+  /** The recorded operation; missing = nothing was recorded. */
+  batchId?: string
+  /** Documents recorded. */
+  recorded: number
 }
 
 /** Which documents a write applies to. */
@@ -278,6 +339,12 @@ export type FieldOp =
 export interface WriteResult {
   matched: number
   modified: number
+  undo?: UndoInfo
+}
+
+export interface DeleteResult {
+  deleted: number
+  undo?: UndoInfo
 }
 
 /** Update Documents dialog: any filter and update (document, or pipeline array). */
@@ -367,6 +434,7 @@ export interface AggregateOptions {
   allowDiskUse?: boolean
   maxTimeMS?: number
   collation?: Doc | null
+  hint?: QueryHint | null
 }
 
 export interface AggregateResult {
@@ -387,7 +455,7 @@ export interface IndexDetail extends IndexInfo {
 }
 
 export type QueryPayload =
-  | { kind: 'find'; query: string; projection: string; sort: string; skip: string; limit: string; collation?: string }
+  | { kind: 'find'; query: string; projection: string; sort: string; skip: string; limit: string; collation?: string; hint?: string }
   | { kind: 'aggregate'; pipeline: string }
 
 export interface HistoryEntry {
@@ -546,7 +614,7 @@ export interface ExportRequest {
   /** Further databases, exported with every collection they have when the export runs. */
   moreDatabases?: string[]
   /** Optional query restriction (single collection only). */
-  query?: { filter: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null }
+  query?: { filter: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null; hint?: QueryHint | null }
   /** Result of an aggregation instead of a query (single collection only; '' runs it on the database). */
   pipeline?: ExportPipeline
   /**
@@ -802,13 +870,17 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   dropDatabase(connId: string, db: string): void
 
   // querying
-  find(connId: string, db: string, coll: string, req: FindRequest): FindResult
-  count(connId: string, db: string, coll: string, filter: Doc, collation?: Doc | null): number
+  /** With `run` the read can be ended by `stopRun`, which makes it fail (see queryRuns.ts). */
+  find(connId: string, db: string, coll: string, req: FindRequest, run?: RunRef): FindResult
+  count(connId: string, db: string, coll: string, filter: Doc, collation?: Doc | null, hint?: QueryHint | null, run?: RunRef): number
+  /** Ends a run here and on the server; false when it is over already. */
+  stopRun(id: string): boolean
   sampleFields(connId: string, db: string, coll: string, size: number): string[]
   getDocument(connId: string, db: string, coll: string, id: unknown): Doc | null
+  openDocument(connId: string, db: string, coll: string, id: unknown): OpenedDocument | null
 
   // profiling
-  explain(connId: string, db: string, coll: string, req: FindRequest, verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution'): Doc
+  explain(connId: string, db: string, coll: string, req: FindRequest, verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution', run?: RunRef): Doc
   profilingStatus(connId: string, db: string): ProfilingStatus
   setProfiling(connId: string, db: string, level: number, slowms: number, sampleRate: number): ProfilingStatus
   readProfile(connId: string, db: string, q: ProfileQuery): Doc[]
@@ -823,9 +895,12 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   playgroundCancel(runId: string): void
   readTextFile(path: string): string
   writeTextFile(path: string, text: string): void
+  /** A file as a binary value (subtype 0); refuses files no document could hold. */
+  readBinaryFile(path: string): Binary
+  writeBinaryFile(path: string, data: Binary): void
 
   // aggregation (phase 2)
-  aggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions): AggregateResult
+  aggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions, run?: RunRef): AggregateResult
   /**
    * Schema of a random sample, analysed in the main process: only the report reaches the window (a sample of
    * large documents is tens of MB, slow to send and decode).
@@ -833,7 +908,7 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   analyzeSample(connId: string, db: string, coll: string, size: number, opts?: SchemaOptions): SchemaReport
   /** Newest GitHub release compared with this version (nothing is downloaded). */
   checkForUpdates(): UpdateInfo
-  explainAggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions, verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution'): Doc
+  explainAggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions, verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution', run?: RunRef): Doc
   createView(connId: string, db: string, name: string, viewOn: string, pipeline: Doc[]): void
 
   // index manager (phase 2)
@@ -877,8 +952,10 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   // editing
   insertDocuments(connId: string, db: string, coll: string, docs: Doc[]): number
   replaceDocument(connId: string, db: string, coll: string, id: unknown, doc: Doc): WriteResult
+  /** Writes only what differs; refuses to rewrite what it cannot write back exactly. */
+  saveDocument(connId: string, db: string, coll: string, id: unknown, req: SaveDocumentRequest): SaveDocumentResult
   updateField(connId: string, db: string, coll: string, scope: DocScope, op: FieldOp, opts?: WriteOptions): WriteResult
-  deleteDocuments(connId: string, db: string, coll: string, scope: DocScope, opts?: WriteOptions): number
+  deleteDocuments(connId: string, db: string, coll: string, scope: DocScope, opts?: WriteOptions): DeleteResult
   updateDocuments(connId: string, db: string, coll: string, req: UpdateRequest, opts?: WriteOptions): UpdateResult
 
   // native dialogs / shell

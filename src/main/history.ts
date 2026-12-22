@@ -94,6 +94,7 @@ function normPayload(p: unknown): QueryPayload | null {
     const out: Extract<QueryPayload, { kind: 'find' }> = { kind: 'find', query: str(o.query), projection: str(o.projection), sort: str(o.sort), skip: str(o.skip), limit: str(o.limit) }
     // Kept even when empty: '' means "run without collation", missing (older entries) means "keep the tab's".
     if (typeof o.collation === 'string') out.collation = o.collation
+    if (typeof o.hint === 'string') out.hint = o.hint
     return out
   }
   return null
@@ -103,12 +104,12 @@ function normPayload(p: unknown): QueryPayload | null {
 export function payloadKey(p: QueryPayload): string {
   return p.kind === 'aggregate'
     ? JSON.stringify(['a', p.pipeline.trim()])
-    : JSON.stringify(['f', p.query.trim(), p.projection.trim(), p.sort.trim(), p.skip.trim(), p.limit.trim(), ...(p.collation?.trim() ? [p.collation.trim()] : [])])
+    : JSON.stringify(['f', p.query.trim(), p.projection.trim(), p.sort.trim(), p.skip.trim(), p.limit.trim(), ...(p.collation?.trim() ? [p.collation.trim()] : []), ...(p.hint?.trim() ? [{ hint: p.hint.trim() }] : [])])
 }
 
 /** All searchable text of a payload. */
 export function payloadText(p: QueryPayload): string {
-  return p.kind === 'aggregate' ? p.pipeline : [p.query, p.projection, p.sort, p.skip, p.limit, p.collation ?? ''].join('\n')
+  return p.kind === 'aggregate' ? p.pipeline : [p.query, p.projection, p.sort, p.skip, p.limit, p.collation ?? '', p.hint ?? ''].join('\n')
 }
 
 const toDate = (v: unknown): Date => {

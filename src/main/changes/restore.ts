@@ -3,7 +3,8 @@ import type { AnyBulkWriteOperation, Collection, Document, Filter } from 'mongod
 import type { Doc } from '@shared/api'
 import type { ChangePathDiff, ChangeRecordDetail, ChangeRecordInfo,RestoreAction, RestoreIssue, RestorePlan, RestoreResult, RestoreSelection } from '@shared/changeHistoryApi'
 import { diffDocs } from '../compare/diff'
-import { docIdText, parseDocId, readByIds, RAW } from './recorder'
+import { docIdText, exactBytes, parseDocId, readByIds, readExact } from './recorder'
+import { asBuffer, writeRaw } from '../mongo/rawBson'
 import type { ChangeEntry } from './recorder'
 import { ownerOf } from './store'
 import type { ChangeHistory, ChangeRow, Owner } from './store'
@@ -81,7 +82,8 @@ export class Restorer {
     const detail: ChangeRecordDetail = { record, before, after, changed: pathDiffs(before, after), since: [], revert: [] }
     if (row.op === 'drop') return detail
     try {
-      const current = (await this.coll(connId, row.db, row.coll).findOne({ _id: row.docId } as Filter<Document>, RAW)) as Doc | null
+      const raw = (await this.coll(connId, row.db, row.coll).findOne({ _id: row.docId } as Filter<Document>, { raw: true })) as unknown as Uint8Array | null
+      const current = raw && readExact(raw)
       detail.current = current
       detail.since = pathDiffs(after, current)
       detail.revert = row.op === 'insert' ? [] : pathDiffs(current, before)
@@ -170,19 +172,33 @@ export class Restorer {
       if (batch) result.batchIds.push(batch.id)
       for (let i = 0; i < items.length; i += BATCH) {
         const chunk = items.slice(i, i + BATCH)
-        const ops: AnyBulkWriteOperation<Document>[] = chunk.map((it) =>
+        const failed = new Set<number>()
+        // Images a JavaScript object cannot hold go back as the bytes they were.
+        const exact = new Set<number>()
+        for (const [k, it] of chunk.entries()) {
+          const bytes = it.target && exactBytes(it.target)
+          if (!bytes) continue
+          exact.add(k)
+          try {
+            await writeRaw(coll, [asBuffer(bytes)], { mode: 'upsert', bypassDocumentValidation: false })
+          } catch (e) {
+            failed.add(k)
+            result.failed.push(issue(it.newest, (e as Error).message))
+          }
+        }
+        const rest = chunk.flatMap((it, k) => (exact.has(k) ? [] : [{ it, k }]))
+        const ops: AnyBulkWriteOperation<Document>[] = rest.map(({ it }) =>
           it.target
             ? { replaceOne: { filter: { _id: it.id } as Filter<Document>, replacement: it.target, upsert: true } }
             : { deleteOne: { filter: { _id: it.id } as Filter<Document> } }
         )
-        const failed = new Set<number>()
         try {
-          await coll.bulkWrite(ops, { ordered: false })
+          if (ops.length) await coll.bulkWrite(ops, { ordered: false })
         } catch (e) {
           if (!(e instanceof MongoBulkWriteError)) throw e
           for (const w of Array.isArray(e.writeErrors) ? e.writeErrors : [e.writeErrors]) {
-            failed.add(w.index)
-            result.failed.push(issue(chunk[w.index].newest, w.errmsg ?? 'write error'))
+            failed.add(rest[w.index].k)
+            result.failed.push(issue(rest[w.index].it.newest, w.errmsg ?? 'write error'))
           }
         }
         const entries: ChangeEntry[] = []

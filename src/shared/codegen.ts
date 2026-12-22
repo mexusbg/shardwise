@@ -18,7 +18,7 @@ export const CODE_LANGUAGE_LABELS: Record<CodeLanguage, string> = {
 }
 
 export type CodeQuery =
-  | { kind: 'find'; db: string; coll: string; filter: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null }
+  | { kind: 'find'; db: string; coll: string; filter: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null; hint?: string | Doc | null }
   | { kind: 'aggregate'; db: string; coll: string; pipeline: Doc[]; collation?: Doc | null }
 
 interface Lang {
@@ -393,6 +393,9 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
   const skip = q.kind === 'find' && q.skip ? q.skip : 0
   const limit = q.kind === 'find' && q.limit ? q.limit : 0
   const colDoc = has(q.collation) ? q.collation : null
+  const hint = q.kind === 'find' && q.hint && (typeof q.hint === 'string' || has(q.hint)) ? q.hint : null
+  /** An index name or the keys, in the syntax of the language. */
+  const hinted = (lang: Lang): string => (typeof hint === 'string' ? lang.str(hint) : render(hint, lang))
   switch (language) {
     case 'mongosh': {
       const b = body(q, jsLang(true))
@@ -400,14 +403,14 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const head = `use(${sq(q.db)})\n\n`
       const c = colDoc && render(colDoc, jsLang(true))
       if (q.kind === 'aggregate') return `${head}${target}.aggregate(${b.pipeline}${c ? `, { collation: ${c} }` : ''})`
-      return `${head}${target}.find(${b.filter}${b.projection ? `, ${b.projection}` : ''})${c ? `\n  .collation(${c})` : ''}${b.sort ? `\n  .sort(${b.sort})` : ''}${skip ? `\n  .skip(${skip})` : ''}${limit ? `\n  .limit(${limit})` : ''}`
+      return `${head}${target}.find(${b.filter}${b.projection ? `, ${b.projection}` : ''})${c ? `\n  .collation(${c})` : ''}${hint ? `\n  .hint(${hinted(jsLang(true))})` : ''}${b.sort ? `\n  .sort(${b.sort})` : ''}${skip ? `\n  .skip(${skip})` : ''}${limit ? `\n  .limit(${limit})` : ''}`
     }
     case 'node': {
       const b = body(q, jsLang(false))
       const imports = `const { MongoClient, ObjectId, Long, Decimal128 } = require('mongodb')\n\nconst client = new MongoClient(process.env.MONGODB_URI)\nconst coll = client.db(${sq(q.db)}).collection(${sq(q.coll)})\n\n`
       const c = colDoc && render(colDoc, jsLang(false))
       if (q.kind === 'aggregate') return `${imports}const pipeline = ${b.pipeline}\n\nconst docs = await coll.aggregate(pipeline${c ? `, { collation: ${c} }` : ''}).toArray()`
-      const opts = [b.projection && `projection: ${b.projection}`, b.sort && `sort: ${b.sort}`, skip && `skip: ${skip}`, limit && `limit: ${limit}`, c && `collation: ${c}`].filter(Boolean)
+      const opts = [b.projection && `projection: ${b.projection}`, b.sort && `sort: ${b.sort}`, skip && `skip: ${skip}`, limit && `limit: ${limit}`, c && `collation: ${c}`, hint && `hint: ${hinted(jsLang(false))}`].filter(Boolean)
       return `${imports}const filter = ${b.filter}\n${opts.length ? `const options = { ${opts.join(', ')} }\n\nconst docs = await coll.find(filter, options).toArray()` : `\nconst docs = await coll.find(filter).toArray()`}`
     }
     case 'mongoose': {
@@ -416,7 +419,7 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const head = `const mongoose = require('mongoose')\nconst { ObjectId } = mongoose.Types\n\nconst ${m} = mongoose.model(${sq(m)}, new mongoose.Schema({}, { strict: false }), ${sq(q.coll)})\n\n`
       const c = colDoc && render(colDoc, jsLang(false))
       if (q.kind === 'aggregate') return `${head}const docs = await ${m}.aggregate(${b.pipeline})${c ? `\n  .collation(${c})` : ''}`
-      return `${head}const docs = await ${m}.find(${b.filter}${b.projection ? `, ${b.projection}` : ''})${c ? `\n  .collation(${c})` : ''}${b.sort ? `\n  .sort(${b.sort})` : ''}${skip ? `\n  .skip(${skip})` : ''}${limit ? `\n  .limit(${limit})` : ''}\n  .lean()`
+      return `${head}const docs = await ${m}.find(${b.filter}${b.projection ? `, ${b.projection}` : ''})${c ? `\n  .collation(${c})` : ''}${b.sort ? `\n  .sort(${b.sort})` : ''}${skip ? `\n  .skip(${skip})` : ''}${limit ? `\n  .limit(${limit})` : ''}${hint ? `\n  .hint(${hinted(jsLang(false))})` : ''}\n  .lean()`
     }
     case 'python': {
       const b = body(q, pyLang)
@@ -424,7 +427,7 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const c = colDoc && render(colDoc, pyLang)
       if (q.kind === 'aggregate') return `${head}pipeline = ${b.pipeline}\n\ndocs = list(coll.aggregate(pipeline${c ? `, collation=${c}` : ''}))`
       const sortList = q.sort && has(q.sort) ? `[${Object.entries(q.sort).map(([k, v]) => `(${sq(k)}, ${Number((v as { valueOf(): unknown }).valueOf()) < 0 ? -1 : 1})`).join(', ')}]` : ''
-      return `${head}filter = ${b.filter}\n${b.projection ? `projection = ${b.projection}\n` : ''}\ncursor = coll.find(filter${b.projection ? ', projection' : ''})${c ? `.collation(${c})` : ''}${sortList ? `.sort(${sortList})` : ''}${skip ? `.skip(${skip})` : ''}${limit ? `.limit(${limit})` : ''}\ndocs = list(cursor)`
+      return `${head}filter = ${b.filter}\n${b.projection ? `projection = ${b.projection}\n` : ''}\ncursor = coll.find(filter${b.projection ? ', projection' : ''})${c ? `.collation(${c})` : ''}${hint ? `.hint(${typeof hint === 'string' ? sq(hint) : `[${Object.entries(hint).map(([k, v]) => `(${sq(k)}, ${render(v, pyLang)})`).join(', ')}]`})` : ''}${sortList ? `.sort(${sortList})` : ''}${skip ? `.skip(${skip})` : ''}${limit ? `.limit(${limit})` : ''}\ndocs = list(cursor)`
     }
     case 'java': {
       const b = body(q, javaLang)
@@ -432,7 +435,7 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const cDecl = c ? `Collation collation = ${c};\n` : ''
       const head = `import com.mongodb.client.*;\n${c ? 'import com.mongodb.client.model.*;\n' : ''}import org.bson.Document;\nimport org.bson.BsonRegularExpression;\nimport org.bson.types.*;\nimport java.time.Instant;\nimport java.util.*;\n\nMongoClient client = MongoClients.create(System.getenv("MONGODB_URI"));\nMongoCollection<Document> coll = client.getDatabase(${dq(q.db)}).getCollection(${dq(q.coll)});\n\n`
       if (q.kind === 'aggregate') return `${head}List<Document> pipeline = ${b.pipeline};\n${cDecl}\nList<Document> docs = coll.aggregate(pipeline)${c ? '\n    .collation(collation)' : ''}.into(new ArrayList<>());`
-      return `${head}Document filter = ${b.filter};\n${b.projection ? `Document projection = ${b.projection};\n` : ''}${b.sort ? `Document sort = ${b.sort};\n` : ''}${cDecl}\nList<Document> docs = coll.find(filter)${b.projection ? '\n    .projection(projection)' : ''}${c ? '\n    .collation(collation)' : ''}${b.sort ? '\n    .sort(sort)' : ''}${skip ? `\n    .skip(${skip})` : ''}${limit ? `\n    .limit(${limit})` : ''}\n    .into(new ArrayList<>());`
+      return `${head}Document filter = ${b.filter};\n${b.projection ? `Document projection = ${b.projection};\n` : ''}${b.sort ? `Document sort = ${b.sort};\n` : ''}${cDecl}\nList<Document> docs = coll.find(filter)${b.projection ? '\n    .projection(projection)' : ''}${c ? '\n    .collation(collation)' : ''}${hint ? (typeof hint === 'string' ? `\n    .hintString(${dq(hint)})` : `\n    .hint(${render(hint, javaLang)})`) : ''}${b.sort ? '\n    .sort(sort)' : ''}${skip ? `\n    .skip(${skip})` : ''}${limit ? `\n    .limit(${limit})` : ''}\n    .into(new ArrayList<>());`
     }
     case 'csharp': {
       const b = body(q, csLang)
@@ -440,7 +443,7 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const c = colDoc && csCollation(colDoc)
       const cDecl = c ? `var collation = ${c};\n` : ''
       if (q.kind === 'aggregate') return `${head}var pipeline = new[]\n${b.pipeline!.replace(/^new BsonArray/, '').trim()};\n${cDecl}\nvar docs = coll.Aggregate<BsonDocument>(pipeline${c ? ', new AggregateOptions { Collation = collation }' : ''}).ToList();`
-      return `${head}var filter = ${b.filter};\n${b.projection ? `var projection = ${b.projection};\n` : ''}${b.sort ? `var sort = ${b.sort};\n` : ''}${cDecl}\nvar docs = coll.Find(filter${c ? ', new FindOptions { Collation = collation }' : ''})${b.projection ? '\n    .Project(projection)' : ''}${b.sort ? '\n    .Sort(sort)' : ''}${skip ? `\n    .Skip(${skip})` : ''}${limit ? `\n    .Limit(${limit})` : ''}\n    .ToList();`
+      return `${head}var filter = ${b.filter};\n${b.projection ? `var projection = ${b.projection};\n` : ''}${b.sort ? `var sort = ${b.sort};\n` : ''}${cDecl}\nvar docs = coll.Find(filter${c || hint ? `, new FindOptions { ${[c && 'Collation = collation', hint && `Hint = ${hinted(csLang)}`].filter(Boolean).join(', ')} }` : ''})${b.projection ? '\n    .Project(projection)' : ''}${b.sort ? '\n    .Sort(sort)' : ''}${skip ? `\n    .Skip(${skip})` : ''}${limit ? `\n    .Limit(${limit})` : ''}\n    .ToList();`
     }
     case 'go': {
       const b = body(q, goLang)
@@ -448,7 +451,7 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const head = `import (\n  "context"\n  "os"\n\n  "go.mongodb.org/mongo-driver/v2/bson"\n  "go.mongodb.org/mongo-driver/v2/mongo"\n  "go.mongodb.org/mongo-driver/v2/mongo/options"\n)\n\n${helpers}ctx := context.Background()\nclient, _ := mongo.Connect(options.Client().ApplyURI(os.Getenv("MONGODB_URI")))\ncoll := client.Database(${dq(q.db)}).Collection(${dq(q.coll)})\n\n`
       const c = colDoc && goCollation(colDoc)
       if (q.kind === 'aggregate') return `${head}pipeline := mongo.Pipeline${b.pipeline!.replace(/^bson\.A/, '')}\n\ncursor, err := coll.Aggregate(ctx, pipeline${c ? `, options.Aggregate().SetCollation(${c})` : ''})\nvar docs []bson.M\nerr = cursor.All(ctx, &docs)`
-      const opts = [b.projection && `SetProjection(${b.projection})`, b.sort && `SetSort(${b.sort})`, skip && `SetSkip(${skip})`, limit && `SetLimit(${limit})`, c && `SetCollation(${c})`].filter(Boolean)
+      const opts = [b.projection && `SetProjection(${b.projection})`, b.sort && `SetSort(${b.sort})`, skip && `SetSkip(${skip})`, limit && `SetLimit(${limit})`, c && `SetCollation(${c})`, hint && `SetHint(${hinted(goLang)})`].filter(Boolean)
       return `${head}filter := ${b.filter}\nopts := options.Find()${opts.map((o) => `.\n  ${o}`).join('')}\n\ncursor, err := coll.Find(ctx, filter, opts)\nvar docs []bson.M\nerr = cursor.All(ctx, &docs)`
     }
     case 'php': {
@@ -456,7 +459,7 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const head = `<?php\nrequire 'vendor/autoload.php';\n\n$client = new MongoDB\\Client(getenv('MONGODB_URI'));\n$coll = $client->selectCollection(${sqRaw(q.db)}, ${sqRaw(q.coll)});\n\n`
       const c = colDoc && render(colDoc, phpLang)
       if (q.kind === 'aggregate') return `${head}$pipeline = ${b.pipeline};\n\n$docs = $coll->aggregate($pipeline${c ? `, ['collation' => ${c}]` : ''})->toArray();`
-      const opts = [b.projection && `'projection' => ${b.projection}`, b.sort && `'sort' => ${b.sort}`, skip && `'skip' => ${skip}`, limit && `'limit' => ${limit}`, c && `'collation' => ${c}`].filter(Boolean)
+      const opts = [b.projection && `'projection' => ${b.projection}`, b.sort && `'sort' => ${b.sort}`, skip && `'skip' => ${skip}`, limit && `'limit' => ${limit}`, c && `'collation' => ${c}`, hint && `'hint' => ${hinted(phpLang)}`].filter(Boolean)
       return `${head}$filter = ${b.filter};\n${opts.length ? `$options = [${opts.join(', ')}];\n\n$docs = $coll->find($filter, $options)->toArray();` : `\n$docs = $coll->find($filter)->toArray();`}`
     }
     case 'ruby': {
@@ -464,7 +467,7 @@ export function generateCode(q: CodeQuery, language: CodeLanguage): string {
       const head = `require 'mongo'\nrequire 'time'\n\nclient = Mongo::Client.new(ENV['MONGODB_URI'], database: ${sqRaw(q.db)})\ncoll = client[${sqRaw(q.coll)}]\n\n`
       const c = colDoc && rubyCollation(colDoc)
       if (q.kind === 'aggregate') return `${head}pipeline = ${b.pipeline}\n\ndocs = coll.aggregate(pipeline${c ? `, collation: ${c}` : ''}).to_a`
-      return `${head}filter = ${b.filter}\n\ndocs = coll.find(filter${c ? `, collation: ${c}` : ''})${b.projection ? `\n  .projection(${b.projection})` : ''}${b.sort ? `\n  .sort(${b.sort})` : ''}${skip ? `\n  .skip(${skip})` : ''}${limit ? `\n  .limit(${limit})` : ''}\n  .to_a`
+      return `${head}filter = ${b.filter}\n\ndocs = coll.find(filter${c ? `, collation: ${c}` : ''}${typeof hint === 'string' ? `, hint: ${sqRaw(hint)}` : ''})${hint && typeof hint !== 'string' ? `\n  .hint(${hinted(rubyLang)})` : ''}${b.projection ? `\n  .projection(${b.projection})` : ''}${b.sort ? `\n  .sort(${b.sort})` : ''}${skip ? `\n  .skip(${skip})` : ''}${limit ? `\n  .limit(${limit})` : ''}\n  .to_a`
     }
   }
 }

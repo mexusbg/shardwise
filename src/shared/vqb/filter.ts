@@ -255,7 +255,7 @@ function listRule(field: string, op: OperatorId, v: unknown): Rule | null {
   if (types.size !== 1) return null
   const t = [...types][0]
   if (!isEditableType(t) || t === 'array' || t === 'object' || t === 'regex' || t === 'null') return null
-  const texts = v.map(editText)
+  const texts = v.map((x) => editText(x))
   // Empty entries and line breaks cannot be represented one per line without changing the list.
   if (texts.some((s) => s === '' || s.includes('\n'))) return null
   return { ...newRule(field), op, valueType: t, value: texts.join('\n') }

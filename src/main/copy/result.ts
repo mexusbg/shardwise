@@ -1,5 +1,6 @@
 import type { CollationOptions, Document, Filter, MongoClient } from 'mongodb'
 import type { CopyResultSource } from '@shared/copyApi'
+import { hintOption } from '../mongo/ops'
 import type { RawCursor } from './documents'
 import { brief } from './errors'
 
@@ -78,6 +79,7 @@ export async function openResult(client: MongoClient, s: CopyResultSource, batch
       ...collation,
       ...(given(s.projection) ? { projection: s.projection as Document } : {}),
       ...(sorted ? { sort: s.sort as never, allowDiskUse: true } : {}),
+      ...hintOption(s.hint),
       ...(s.skip ? { skip: s.skip } : {}),
       ...(s.limit ? { limit: s.limit } : {})
     })
