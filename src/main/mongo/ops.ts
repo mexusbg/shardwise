@@ -1,7 +1,7 @@
 import type { UpdateRequest, UpdateResult } from '@shared/api'
 import { updateProblem } from '@shared/updateDocuments'
 import { MongoBulkWriteError, MongoNetworkError } from 'mongodb'
-import type { CollationOptions, Collection, Document, Filter, MongoClient } from 'mongodb'
+import type { CollationOptions, Collection, Document, Filter, MongoClient, UpdateResult as DriverUpdateResult } from 'mongodb'
 import { toCollation } from '@shared/collation'
 import { collectPaths, joinPath, parentPath } from '@shared/docPaths'
 import { isPlainDoc, shellText } from '@shared/bsonValue'
@@ -398,8 +398,8 @@ export async function updateDocuments(client: MongoClient, db: string, coll: str
   const label = `Update ${req.multi ? 'matching' : 'first match of'} ${short(req.filter)}`
   const batch = opts?.skipHistory ? null : (rec?.begin(db, coll, 'bulk', label) ?? null)
   if (!req.multi && batch) {
-    const one = await updateFirst(c, req, batch, opts, collation)
-    if (one) return one
+    const one = await updateFirst(c, req.filter, update, batch, opts, collation)
+    if (one) return { matched: one.matchedCount, modified: one.modifiedCount, upserted: 0 }
   }
   const before = await captureBefore(c, req.filter, batch, opts, collation)
   try {
@@ -412,28 +412,48 @@ export async function updateDocuments(client: MongoClient, db: string, coll: str
 }
 
 /**
- * Without Multi only the first match changes, and only that one is captured (so the cap is not hit needlessly). The
- * filter goes with the write: the positional operator needs it, and a document that stopped matching stays as it is.
- * Null when nothing matches.
+ * Runs `write` on the first match only, and captures only that one (so the cap is not hit needlessly). The filter goes
+ * with the write: the positional operator needs it, and a document that stopped matching stays as it is. `write` returns
+ * null when it met no document; then the next match takes its place, as in a write without history. Null when nothing
+ * matches or the collection cannot be read: the plain write is left to the caller.
  */
-async function updateFirst(c: Collection, req: UpdateRequest, batch: ChangeBatch, opts?: WriteOptions, collation?: CollationOptions): Promise<UpdateResult | null> {
+export async function onFirstMatch<R>(
+  c: Collection,
+  filter: Doc,
+  batch: ChangeBatch,
+  write: (filter: Filter<Document>, before: Doc[] | null) => Promise<R | null>,
+  opts?: WriteOptions,
+  collation?: CollationOptions
+): Promise<R | null> {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const first = await c.findOne(req.filter as Filter<Document>, { projection: { _id: 1 }, collation })
+    const first = await c.findOne(filter as Filter<Document>, { projection: { _id: 1 }, collation }).catch(() => null)
     if (!first) return null
     // $text and $near have to stay at the top.
-    const filter = '_id' in req.filter ? { $and: [req.filter, { _id: first._id }] } : { ...req.filter, _id: first._id }
+    const pinned = '_id' in filter ? { $and: [filter, { _id: first._id }] } : { ...filter, _id: first._id }
     // With the collation, because it decides which _id is the same for the write.
-    const before = await captureBefore(c, { _id: first._id }, batch, opts, collation)
-    try {
-      const r = await c.updateOne(filter as Filter<Document>, req.update as Document | Document[], { collation })
-      // Otherwise it was changed just now: the next match takes its place, as in an update without history.
-      if (r.matchedCount) return { matched: r.matchedCount, modified: r.modifiedCount, upserted: 0 }
-    } finally {
-      await recordUpdated(c, batch, before).catch(() => {})
-    }
+    const r = await write(pinned as Filter<Document>, await captureBefore(c, { _id: first._id }, batch, opts, collation))
+    if (r) return r
   }
-  return { matched: 0, modified: 0, upserted: 0 }
+  return null
 }
+
+/** updateOne with Change History; null as in onFirstMatch. */
+export const updateFirst = (c: Collection, filter: Doc, update: Document | Document[], batch: ChangeBatch, opts?: WriteOptions, collation?: CollationOptions): Promise<DriverUpdateResult | null> =>
+  onFirstMatch(
+    c,
+    filter,
+    batch,
+    async (f, before) => {
+      try {
+        const r = await c.updateOne(f, update, { collation })
+        return r.matchedCount ? r : null
+      } finally {
+        await recordUpdated(c, batch, before).catch(() => {})
+      }
+    },
+    opts,
+    collation
+  )
 
 /** See updateField for `opts` and `rec`. */
 export async function deleteDocuments(client: MongoClient, db: string, coll: string, scope: DocScope, opts?: WriteOptions, rec?: ConnRecorder): Promise<number> {

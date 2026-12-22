@@ -9,7 +9,7 @@ import type { McpLogEntry } from '@shared/mcpApi'
 import * as ops from '../mongo/ops'
 import { explainAggregate } from '../mongo/aggregation'
 import { ejson, formatDocs, formatValue, parseDoc, parseDocs, parseValue, quote, shell, summarizeArgs } from './values'
-import { captureBefore, recordUpdated, RAW } from '../changes/recorder'
+import { captureBefore, recordUpdated } from '../changes/recorder'
 import type { ChangeBatch, ConnRecorder } from '../changes/recorder'
 import { ReadOnlyError } from '../mongo/readOnly'
 import { SensitiveError } from '../sensitive'
@@ -130,12 +130,11 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
   const history = (config: ConnectionConfig, db: string, c: string, name: string): ChangeBatch | null =>
     ctx.recorder?.(config)?.begin(db, c, 'mcp', `MCP ${name}${clientName() ? ` (${clientName()})` : ''}`) ?? null
 
-  /** One matching document (what updateOne / deleteOne would hit), pinned by _id so the capture matches the write. */
-  const pinOne = async (c: ReturnType<typeof coll>, f: Doc, batch: ChangeBatch | null): Promise<{ filter: Doc; before: Doc[] | null }> => {
-    if (!batch) return { filter: f, before: null }
-    const d = (await c.findOne(f, RAW).catch(() => null)) as Doc | null
-    return d ? { filter: { $and: [f, { _id: d._id }] }, before: [d] } : { filter: f, before: [] }
-  }
+  /** Says when a write that changed something is not in Change History (`why`), so that nobody counts on an undo. */
+  const unrecorded = (batch: ChangeBatch | null, changed: number, why: string | false): Doc =>
+    batch && changed && why ? { changeHistory: `Not recorded in Shardwise Change History: ${why}` } : {}
+  const tooMany = (before: Doc[] | null): string | false => !before && 'too many documents'
+  const unread = (batch: ChangeBatch | null): string | false => !batch?.recorded && 'the document could not be read before the change'
 
   /** Resolves a connection for a write; read-only connections are refused before the user is asked to approve. */
   const forWrite = async (connection: string, action: string): Promise<{ client: MongoClient; config: ConnectionConfig }> => {
@@ -423,13 +422,13 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
       const c = coll(client, a.database, a.collection)
       const o = { upsert: !!a.upsert }
       const batch = history(config, a.database, a.collection, 'update_documents')
-      const one = a.many ? null : await pinOne(c, f, batch)
-      const before = a.many ? await captureBefore(c, f, batch, { allowWithoutHistory: true }) : one!.before
-      const r = a.many ? await c.updateMany(f, u as Document, o) : await c.updateOne(one!.filter, u as Document, o)
+      const before = a.many ? await captureBefore(c, f, batch, { allowWithoutHistory: true }) : null
+      const r = a.many
+        ? await c.updateMany(f, u as Document, o)
+        : ((batch && (await ops.updateFirst(c, f, u as Document | Document[], batch))) ?? (await c.updateOne(f, u as Document, o)))
       await recordUpdated(c, batch, before).catch(() => {})
       if (batch && r.upsertedId != null) batch.add([{ op: 'insert', docId: r.upsertedId }])
-      const unrecorded = batch && !before && r.modifiedCount ? { changeHistory: 'Not recorded in Shardwise Change History: too many documents' } : {}
-      return ejson({ matchedCount: r.matchedCount, modifiedCount: r.modifiedCount, upsertedId: r.upsertedId ?? undefined, ...unrecorded })
+      return ejson({ matchedCount: r.matchedCount, modifiedCount: r.modifiedCount, upsertedId: r.upsertedId ?? undefined, ...unrecorded(batch, r.modifiedCount, a.many ? tooMany(before) : unread(batch)) })
     }
   )
 
@@ -461,12 +460,22 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
         summary: a.many ? (matching >= 0 ? `Delete ${plural(matching, 'matching document')}` : 'Delete every matching document') : 'Delete one matching document'
       })
       const batch = history(config, a.database, a.collection, 'delete_documents')
-      const one = a.many ? null : await pinOne(c, f, batch)
-      const before = a.many ? await captureBefore(c, f, batch, { allowWithoutHistory: true }) : one!.before
-      const r = a.many ? await c.deleteMany(f) : await c.deleteOne(one!.filter)
-      if (r.deletedCount) batch?.add((before ?? []).map((d) => ({ op: 'delete', before: d })))
-      const unrecorded = batch && !before && r.deletedCount ? { changeHistory: 'Not recorded in Shardwise Change History: too many documents' } : {}
-      return ejson({ deletedCount: r.deletedCount, ...unrecorded })
+      const record = (before: Doc[] | null): void => batch?.add((before ?? []).map((d) => ({ op: 'delete', before: d })))
+      if (!a.many) {
+        const first =
+          batch &&
+          (await ops.onFirstMatch(c, f, batch, async (one, before) => {
+            const r = await c.deleteOne(one)
+            if (r.deletedCount) record(before)
+            return r.deletedCount ? r : null
+          }))
+        const r = first ?? (await c.deleteOne(f))
+        return ejson({ deletedCount: r.deletedCount, ...unrecorded(batch, r.deletedCount, unread(batch)) })
+      }
+      const before = await captureBefore(c, f, batch, { allowWithoutHistory: true })
+      const r = await c.deleteMany(f)
+      if (r.deletedCount) record(before)
+      return ejson({ deletedCount: r.deletedCount, ...unrecorded(batch, r.deletedCount, tooMany(before)) })
     }
   )
 
