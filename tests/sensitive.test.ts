@@ -5,7 +5,7 @@ import { join } from 'path'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { MongoClient, ObjectId } from 'mongodb'
 import { Decimal128, Int32 } from 'bson'
-import { HIDDEN_VALUE, hideValues, textWithoutValues, withoutKeyValues } from '@shared/sensitive'
+import { HIDDEN_VALUE, hideValues, textWithoutValues, withoutKeyValues, withoutQuotedValues } from '@shared/sensitive'
 import { AiService } from '../src/main/ai'
 import { assistantTools, runTool, TOOL_NAMES } from '../src/main/ai/tools'
 import { assertDataStays, assertTextMayLeave, SensitiveError } from '../src/main/sensitive'
@@ -37,6 +37,15 @@ const q = textWithoutValues(`{ email: '${SECRET}', paid: true, n: { $gt: 5 } }`,
   it('takes key values out of server messages', () => {
     expect(withoutKeyValues(`E11000 duplicate key error collection: a.b index: email_1 dup key: { email: "${SECRET}" }`)).not.toContain(SECRET)
     expect(withoutKeyValues('Export finished')).toBe('Export finished')
+  })
+
+  it('takes everything quoted out of messages on screen, and leaves the rest readable', () => {
+    expect(withoutQuotedValues(`E11000 dup key: { email: "${SECRET}", in: { x: 1 } }`)).toBe('E11000 dup key: { ••• }')
+    expect(withoutQuotedValues(`Failed to parse number '${SECRET}' in $convert`)).toBe("Failed to parse number '•••' in $convert")
+    expect(withoutQuotedValues('No document 650000000000000000000001')).toBe('No document •••')
+    expect(withoutQuotedValues("The server didn't answer, it isn't running")).toBe("The server didn't answer, it isn't running")
+    const own = '"Private" keeps its data private: copying it is not allowed'
+    expect(withoutQuotedValues(own)).toBe(own)
   })
 })
 
