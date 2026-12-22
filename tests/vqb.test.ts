@@ -142,6 +142,7 @@ describe('filterToGroup', () => {
     "{s: {$regex: '^ab\\\\.c', $options: 'i'}}",
     "{s: {$not: {$regex: 'x$'}}}",
     "{t: {$type: 'string'}, u: {$not: {$type: 'date'}}}",
+    '{t: {$type: 2}, u: {$not: {$type: 9}}}',
     "{items: {$elemMatch: {qty: {$gt: 2}}}}",
     "{tags: {$not: {$elemMatch: {sku: 'x'}}}}",
     "{$text: {$search: 'coffee', $language: 'en'}}",
@@ -171,6 +172,11 @@ describe('filterToGroup', () => {
     expect(filterToGroup(parseFilter('{$where: "1"}'))).toBeNull()
     expect(filterToGroup(parseFilter('{a: {$bitsAllSet: 2}}'))).toBeNull()
     expect(filterToGroup(parseFilter("{a: {$in: [1, 'x']}}"))).toBeNull()
+    // A list of types is not one type named "string,int".
+    for (const t of ["['string', 'int']", "['string']", '-1']) {
+      expect(filterToGroup(parseFilter(`{a: {$type: ${t}}}`))).toBeNull()
+      expect(filterToGroup(parseFilter(`{a: {$not: {$type: ${t}}}}`))).toBeNull()
+    }
   })
 
   it('uses $or as root operator when filter is a lone $or', () => {
