@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { TableLayout } from '@shared/tableLayout'
 import type { DocIssue } from '@shared/docIssues'
 import type { QueryHint } from '@shared/api'
 import type {
@@ -28,6 +29,7 @@ import { toolTitle } from '@shared/toolNames'
 import { effectiveCollation, formatCollation } from '@shared/collation'
 import { applyDateSettings } from '../lib/datetime'
 import { applyUiSettings } from '../lib/uiPrefs'
+import { rememberedLayout } from '../lib/tableLayouts'
 import { rememberedView } from '../lib/viewMemory'
 import { noteConnectionUse } from '../lib/connectionUsage'
 import { noteRecentCollection } from '../lib/recents'
@@ -129,7 +131,10 @@ export interface QueryTab extends TabBase {
   applied?: AppliedQuery
   view: ViewMode
   tablePath: string[]
-  hiddenColumns: string[]
+  /** Columns of the table view as the user arranged them; remembered per connection and collection. */
+  layout?: TableLayout
+  /** Find in the shown documents; undefined = closed. */
+  find?: { text: string; matchCase?: boolean; at: number }
   readOnly: boolean
   vqbOpen: boolean
   vqb: VqbState
@@ -579,7 +584,7 @@ export function openCollectionTab(connId: string, db: string, coll: string, isVi
     loading: false,
     view,
     tablePath: [],
-    hiddenColumns: [],
+    layout: configId ? rememberedLayout(configId, db, coll) : undefined,
     // Tabs of read-only connections start (and stay) locked.
     readOnly: isView || !!live[connId]?.readOnly,
     vqbOpen: settings.filterBuilderOnOpen,

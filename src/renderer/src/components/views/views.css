@@ -1,0 +1,136 @@
+/* Result views: find bar, columns panel, table header controls. */
+
+.find-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.find-bar .input {
+  width: 220px;
+  min-width: 90px;
+  flex: 0 1 auto;
+}
+.find-status {
+  margin-left: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.find-status.none {
+  color: var(--danger);
+}
+.find-hit {
+  background: color-mix(in srgb, var(--warn) 22%, transparent) !important;
+}
+.find-at {
+  background: color-mix(in srgb, var(--warn) 45%, transparent) !important;
+  box-shadow: inset 0 0 0 2px var(--warn);
+}
+
+.col-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 60px;
+  overflow: auto;
+}
+.col-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  padding: 0 4px;
+  border-radius: 6px;
+}
+.col-item:hover {
+  background: var(--bg-hover);
+}
+.col-item .check {
+  min-width: 0;
+}
+
+/* ---------- table ---------- */
+
+div.grid:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+div.grid table {
+  /* Follows the font size of the editors (Settings → Editor). */
+  font-size: var(--editor-fs, 12px);
+}
+div.grid th {
+  font-size: 12px;
+}
+div.grid th.num,
+div.grid td.num {
+  text-align: right;
+}
+div.grid th.cell-focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+div.grid .pinned {
+  position: sticky;
+  z-index: 1;
+}
+div.grid td.pinned {
+  background: var(--bg);
+}
+div.grid th.pinned {
+  z-index: 3;
+}
+div.grid .pinned-last {
+  border-right: 2px solid var(--border-strong);
+}
+div.grid tr.sel td.pinned {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg);
+}
+div.grid td.pinned.find-hit {
+  background: color-mix(in srgb, var(--warn) 22%, var(--bg)) !important;
+}
+div.grid td.pinned.find-at {
+  background: color-mix(in srgb, var(--warn) 45%, var(--bg)) !important;
+}
+div.grid th.drop-left {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+div.grid th.drop-right {
+  box-shadow: inset -3px 0 0 var(--accent);
+}
+div.grid .corner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+div.grid .corner:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+div.grid th.rownum {
+  padding: 0 4px;
+}
+
+/* ---------- list ---------- */
+
+.lv-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.lv button.twisty {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}

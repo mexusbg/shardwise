@@ -58,7 +58,6 @@ function resultTab(tab: PlaygroundTab, docs: Doc[], view: ViewMode, rev: number)
     loading: false,
     view,
     tablePath: [],
-    hiddenColumns: [],
     readOnly: true,
     vqbOpen: false,
     vqb: emptyVqb(),

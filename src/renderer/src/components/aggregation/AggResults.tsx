@@ -36,7 +36,6 @@ export function docsTab(id: string, connId: string, db: string, docs: Doc[], vie
     loading: false,
     view,
     tablePath: [],
-    hiddenColumns: [],
     readOnly: true,
     vqbOpen: false,
     vqb: emptyVqb(),

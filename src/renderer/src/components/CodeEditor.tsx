@@ -7,6 +7,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewlineAndI
 import { javascript } from '@codemirror/lang-javascript'
 import { bracketMatching, foldEffect, foldedRanges, foldGutter, foldKeymap, syntaxHighlighting, unfoldEffect, HighlightStyle } from '@codemirror/language'
 import { completionKeymap } from '@codemirror/autocomplete'
+import { openSearchPanel, SearchQuery, setSearchQuery } from '@codemirror/search'
 import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { tags as t } from '@lezer/highlight'
 import type { EditorArea } from '@shared/api'
@@ -80,6 +81,8 @@ interface Props {
   collapse?: boolean
   /** Ranges shown folded (full editors); applied again whenever the value or the ranges change. */
   folds?: { from: number; to: number }[]
+  /** Opens the search panel with this text whenever `n` changes (full editors). */
+  openSearch?: { text: string; n: number }
 }
 
 export function CodeEditor(p: Props): ReactElement {
@@ -175,6 +178,15 @@ export function CodeEditor(p: Props): ReactElement {
       effects: readOnlyComp.current.reconfigure(EditorState.readOnly.of(!!p.readOnly))
     })
   }, [p.readOnly])
+
+  const searchRun = p.openSearch?.n
+  useEffect(() => {
+    const v = view.current
+    if (!v || !searchRun) return
+    v.focus()
+    openSearchPanel(v)
+    if (latest.current.openSearch?.text) v.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: latest.current.openSearch.text })) })
+  }, [searchRun])
 
   const collapsed = p.collapse && !focused ? (p.value.trim().includes('\n') ? 'collapsed more' : 'collapsed') : ''
   return (

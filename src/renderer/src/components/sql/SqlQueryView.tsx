@@ -125,7 +125,6 @@ function resultTab(id: string, connId: string, db: string, coll: string, docs: D
     loading: false,
     view,
     tablePath: [],
-    hiddenColumns: [],
     readOnly: true,
     vqbOpen: false,
     vqb: emptyVqb(),

@@ -194,7 +194,6 @@ function tableTab(id: number, docs: Doc[]): QueryTab {
     loading: false,
     view: 'table',
     tablePath: [],
-    hiddenColumns: [],
     readOnly: true,
     vqbOpen: false,
     vqb: emptyVqb(),
