@@ -23,7 +23,7 @@ const SHELL = `Write mongo shell syntax: ObjectId('…'), ISODate('…'), Number
 const READ_ONLY = 'Never write stages or operators that modify data ($out, $merge, updates, deletes) unless the user explicitly asks; nothing runs automatically.'
 const STYLE = 'Answer in concise markdown: short paragraphs, bullet lists, inline code and fenced code blocks. No tables and no headings.'
 
-function queryLabel(q: AiQueryTexts): string {
+export function queryLabel(q: AiQueryTexts): string {
   return [
     `query: ${q.query.trim() || '{}'}`,
     q.projection.trim() && `projection: ${q.projection}`,
@@ -35,7 +35,7 @@ function queryLabel(q: AiQueryTexts): string {
     .join('\n')
 }
 
-const UNREADABLE = '(left out: it could not be read, and values of this connection are private)'
+const UNREADABLE = '(left out: it could not be read, and values are not sent)'
 
 /** Query bar texts with `<String>` and the like in place of values. */
 export function queryWithoutValues(q: AiQueryTexts): AiQueryTexts {

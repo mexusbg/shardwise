@@ -164,3 +164,34 @@ describe('shared folder', () => {
     expect(list).toMatch(/>changed<.*>new</s)
   })
 })
+
+describe('assistant', () => {
+  it('draws bars and lines, with the same numbers as a table', async () => {
+    const { AnswerChart } = await renderer<{ AnswerChart: unknown }>('components/ai/AnswerChart')
+    const bar = html(h(AnswerChart, { chart: { type: 'bar', title: 'Balance', x: ['a', 'b'], series: [{ name: 'n', values: [-10, 30] }] } }))
+    expect(bar).toContain('left:0%;width:25%')
+    expect(bar).toContain('left:25%;width:75%')
+    expect(bar).toMatch(/<table>.*<td>-10<\/td>.*<td>30<\/td>/s)
+    const line = html(h(AnswerChart, { chart: { type: 'line', title: 'T', x: ['a', 'b', 'c', 'd'], series: [{ name: 'one', values: [1, null, 3, 4] }, { name: 'two', values: [1, 2, 3, 4] }] } }))
+    expect(line).not.toContain('NaN')
+    expect(line).toMatch(/ch-legend.*one.*two/s)
+    expect(line.match(/<path[^>]*d="M[^"]*M/g)).toHaveLength(1) // the gap interrupts the first line
+  })
+
+  it('the choice of tabs names their place and which send no values', async () => {
+    const { useStore } = await renderer<{ useStore: { getInitialState: () => object } }>('state/store')
+    const { ContextPicker, useAssistant } = await renderer<{ ContextPicker: unknown; useAssistant: { getInitialState: () => object } }>('components/ai/AssistantPanel')
+    const tab = (id: string, connId: string, coll: string): object => ({ id, kind: 'query', connId, db: 'shop', coll })
+    Object.assign(useStore.getInitialState(), {
+      connections: [{ id: 'p', name: 'Private', sensitive: true }],
+      live: { c1: { name: 'Local', configId: 'l' }, c2: { name: 'Private', configId: 'p' } },
+      tabs: [tab('1', 'c1', 'orders'), tab('2', 'c2', 'people'), tab('3', 'closed', 'gone')]
+    })
+    expect(html(h(ContextPicker, {}))).not.toContain('checkbox')
+    Object.assign(useAssistant.getInitialState(), { context: ['1'] })
+    const out = html(h(ContextPicker, {}))
+    expect(out.match(/type="checkbox"/g)).toHaveLength(2)
+    expect(out.match(/no values/g)).toHaveLength(1)
+    expect(out).not.toContain('gone')
+  })
+})
