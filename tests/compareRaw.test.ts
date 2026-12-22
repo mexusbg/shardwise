@@ -336,6 +336,117 @@ describe('merge', () => {
   })
 })
 
+describe('ignored parts', () => {
+  const rules = (ignore: string[], include: string[] = [], o: CompareOptions = {}): ReturnType<typeof rulesOf> => rulesOf({ mode: include.length ? 'include' : 'all', paths: include }, ignore, o)
+  const run = (from: object, into: object, r: ReturnType<typeof rulesOf>): { result: string; set: string[]; unset: string[]; diffs: string[] } => {
+    const [x, y] = [encode({ _id: 1, ...from }), encode({ _id: 1, ...into })]
+    const m = mergeRaw(x, y, r)
+    expect(diffRaw(x, m.doc, r).total).toBe(0)
+    return { result: brief(docVal(m.doc)), set: m.update?.set.map((s) => s.path) ?? [], unset: m.update?.unset ?? [], diffs: diffRaw(x, y, r).diffs.map((d) => `${d.kind}:${d.segs.join('.')}`) }
+  }
+  const NOTE = rules(['meta.note'])
+
+  it('stay when the object around them is missing on the other side', () => {
+    expect(run({ a: 2 }, { a: 2, meta: { note: 'K', x: 1 } }, NOTE)).toEqual({ result: "{_id:1,a:2,meta:{note:'K'}}", set: [], unset: ['meta.x'], diffs: ['added:meta.x'] })
+    // Only ignored content: no difference, nothing to write.
+    expect(run({ a: 2 }, { a: 1, meta: { note: 'K' } }, NOTE)).toEqual({ result: "{_id:1,a:2,meta:{note:'K'}}", set: ['a'], unset: [], diffs: ['changed:a'] })
+    // Nothing would be left: the object goes as a whole.
+    expect(run({}, { meta: { x: 1 } }, NOTE)).toEqual({ result: '{_id:1}', set: [], unset: ['meta'], diffs: ['added:meta'] })
+    expect(run({}, { meta: {} }, NOTE)).toMatchObject({ unset: ['meta'], diffs: ['added:meta'] })
+    expect(run({}, { m: { n: { note: 'K', x: 1 }, y: 1 } }, rules(['m.n.note']))).toMatchObject({ result: "{_id:1,m:{n:{note:'K'}}}", unset: ['m.n.x', 'm.y'] })
+  })
+
+  it('are not brought along when the object is added', () => {
+    expect(run({ meta: { note: 'S', x: 1 } }, {}, NOTE)).toEqual({ result: '{_id:1,meta:{x:1}}', set: ['meta'], unset: [], diffs: ['removed:meta.x'] })
+    expect(run({ meta: { note: 'S' } }, {}, NOTE)).toMatchObject({ result: '{_id:1}', set: [], diffs: [] })
+    expect(run({ meta: { note: 'S', x: 1 } }, { meta: 5 }, NOTE)).toMatchObject({ result: '{_id:1,meta:{x:1}}' })
+  })
+
+  it('stay when only some fields are compared', () => {
+    const X = rules([], ['meta.x'])
+    expect(run({}, { meta: { x: 1, other: 'K' } }, X)).toMatchObject({ result: "{_id:1,meta:{other:'K'}}", unset: ['meta.x'], diffs: ['added:meta.x'] })
+    expect(run({}, { meta: { other: 'K' } }, X)).toMatchObject({ diffs: [], unset: [] })
+    expect(run({ meta: { x: 1, other: 'S' } }, {}, X)).toMatchObject({ result: '{_id:1,meta:{x:1}}' })
+  })
+
+  it('stay inside lists', () => {
+    const L = rules(['items.note'])
+    expect(run({}, { items: [{ a: 1, note: 'K' }, { a: 2 }] }, L)).toMatchObject({ result: "{_id:1,items:[{note:'K'}]}", set: ['items'], diffs: ['added:items'] })
+    expect(run({}, { items: [{ note: 'K' }] }, L)).toMatchObject({ diffs: [] })
+    expect(run({ items: [{ a: 1 }] }, { items: [{ a: 9, note: 'K1' }, { a: 2, note: 'K2' }, { a: 3 }] }, L)).toMatchObject({ result: "{_id:1,items:[{a:1,note:'K1'},{note:'K2'}]}" })
+    expect(run({ items: [{ a: 1, note: 'S' }, { a: 2, note: 'S' }] }, { items: [{ a: 1, note: 'K' }] }, L)).toMatchObject({ result: "{_id:1,items:[{a:1,note:'K'},{a:2}]}" })
+    const P = rules([], ['items.price'])
+    expect(run({ items: [{ price: 1 }] }, { items: ['text', { price: 9, name: 'A' }, { price: 2, name: 'B' }] }, P)).toMatchObject({ result: "{_id:1,items:['text',{price:1,name:'A'},{name:'B'}]}" })
+    const any = rules(['items.note'], [], { ignoreArrayOrder: true })
+    expect(run({ items: [{ a: 2, note: 'S' }, { a: 1 }] }, { items: [{ a: 1, note: 'K1' }, { a: 3, note: 'K3' }] }, any)).toMatchObject({ result: "{_id:1,items:[{a:1,note:'K1'},{a:2,note:'K3'}]}" })
+  })
+
+  it('are never replaced by a plain value', () => {
+    const [x, y] = [encode({ _id: 1, meta: 5 }), encode({ _id: 1, meta: { note: 'K', x: 1 } })]
+    expect(diffRaw(x, y, NOTE).total).toBe(1)
+    expect(() => mergeRaw(x, y, NOTE)).toThrow(/"meta" holds fields that are not compared/)
+    // Only meta.x is chosen, but the target has a plain value in its place.
+    expect(() => mergeRaw(encode({ _id: 1, meta: { x: 1 } }), encode({ _id: 1, meta: 5 }), rules([], ['meta.x']))).toThrow(/"meta" holds/)
+    const twice = doc(['_id', 1], ['meta', sub(['note', 'K'], ['x', 1])], ['meta', 1])
+    expect(() => mergeRaw(encode({ _id: 1 }), twice, NOTE)).toThrow(/not compared/)
+  })
+
+  it('can be left out of single fields taken over', () => {
+    const [x, y] = [encode({ _id: 1, meta: { note: 'S', x: 1, y: 2 } }), encode({ _id: 1 })]
+    expect(diffRaw(x, y, NOTE).diffs.map((d) => d.take)).toEqual([['meta', 'x'], ['meta', 'y']])
+    expect(brief(docVal(mergeRaw(x, y, NOTE, treeOf([['meta', 'y']])).doc))).toBe('{_id:1,meta:{y:2}}')
+    expect(brief(docVal(mergeRaw(y, x, NOTE, treeOf([['meta', 'y']])).doc))).toBe("{_id:1,meta:{note:'S',x:1}}")
+  })
+
+  /** Everything outside the comparison, as sorted "path=value" lines (list positions left out). */
+  const outside = (v: unknown, ignore: string[], include: string[], path = ''): string[] => {
+    if (path && ignore.includes(path)) return [`${path}=${JSON.stringify(v)}`]
+    const under = (p: string): boolean => !include.length || include.some((i) => p === i || p.startsWith(`${i}.`))
+    const above = (p: string): boolean => include.some((i) => i.startsWith(`${p}.`))
+    if (path === '_id') return []
+    if (path && !under(path) && !above(path)) return [`${path}=${JSON.stringify(v)}`]
+    if (Array.isArray(v)) return v.flatMap((x) => (path && !under(path) && (x === null || typeof x !== 'object') ? [`${path}=${JSON.stringify(x)}`] : outside(x, ignore, include, path)))
+    if (v && typeof v === 'object') return Object.entries(v).flatMap(([k, x]) => outside(x, ignore, include, path ? `${path}.${k}` : k))
+    return path && !under(path) ? [`${path}=${JSON.stringify(v)}`] : []
+  }
+
+  it('are the same before and after any merge of random documents', () => {
+    let seed = 11
+    const rnd = (n: number): number => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
+    let tag = 0
+    const value = (depth: number): unknown => {
+      const k = rnd(depth ? 7 : 3)
+      if (k >= 5) return body(depth - 1)
+      if (k >= 3) return Array.from({ length: rnd(4) }, () => value(depth - 1))
+      return [rnd(2), null, `t${tag++}`][k]
+    }
+    const body = (depth: number): Record<string, unknown> => Object.fromEntries(['a', 'b', 'c'].filter(() => rnd(3)).map((n) => [n, value(depth)]))
+    const scopes: [string[], string[]][] = [[['a.b'], []], [['a.b', 'b.a.c', 'c'], []], [[], ['a.b']], [[], ['a.b.c', 'b']], [['a.b.c'], ['a.b']]]
+    const options: CompareOptions[] = [{}, { ignoreFieldOrder: true }, { missingIsNull: true }, { ignoreArrayOrder: true }, { ignoreArrayOrder: true, missingIsNull: true, numbers: true, ignoreFieldOrder: true }]
+    let refused = 0
+    const n = 6000
+    for (let i = 0; i < n; i++) {
+      const [ignore, include] = scopes[i % scopes.length]
+      const r = rules(ignore, include, options[(i / scopes.length | 0) % options.length])
+      const [x, y] = [encode({ _id: 1, ...body(3) }), encode({ _id: 1, ...body(3) })]
+      let m: ReturnType<typeof mergeRaw>
+      try {
+        m = mergeRaw(x, y, r)
+      } catch (e) {
+        expect((e as Error).message).toMatch(/not compared/)
+        refused++
+        continue
+      }
+      const text = `${brief(docVal(x))} into ${brief(docVal(y))} gave ${brief(docVal(m.doc))} (${JSON.stringify([ignore, include, options[(i / scopes.length | 0) % options.length]])})`
+      expect(diffRaw(x, m.doc, r).total, text).toBe(0)
+      expect(m.changed, text).toBe(diffRaw(x, y, r).total > 0)
+      const kept = (b: Buffer): string[] => outside(BSON.deserialize(b), ignore, include).sort()
+      expect(kept(m.doc), text).toEqual(kept(y))
+    }
+    expect(refused).toBeLessThan(n / 3)
+  })
+})
+
 describe('different field names', () => {
   it('renames to and from, also inside lists', () => {
     const n = new Names([
