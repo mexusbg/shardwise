@@ -219,7 +219,7 @@ describe.skipIf(!toolsFound)('restoring over existing collections', () => {
     }
     const p = await restore({ source: plain(), clearFirst: true })
     onProgress = null
-    expect(p.state).toBe('cancelled')
+    expect(p.state, `${p.error}\n${logOf(p)}`).toBe('cancelled')
     expect(await coll('a', SRC).countDocuments()).toBe(200)
   })
 })
