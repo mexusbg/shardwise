@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { Modal, openModal } from '../Modal'
 import { Icon } from '../Icon'
+import type { CellEdit } from './cellEdit'
 
-function TextValueDialog({ title, initial, close }: { title: string; initial: string; close: (v: string | null) => void }): ReactElement {
+function TextValueDialog({ title, initial, saved, close }: { title: string; initial: string; saved: string; close: (v: string | null) => void }): ReactElement {
   const [text, setText] = useState(initial)
   const lines = text ? text.split('\n').length : 0
   return (
@@ -12,6 +13,7 @@ function TextValueDialog({ title, initial, close }: { title: string; initial: st
       icon="edit"
       width={760}
       onClose={() => close(null)}
+      dirty={text !== saved}
       footer={
         <>
           <span className="faint grow" style={{ fontSize: 12 }}>
@@ -43,54 +45,54 @@ function TextValueDialog({ title, initial, close }: { title: string; initial: st
   )
 }
 
-/** A string value in a large multi-line text box; null when cancelled. */
-export function editTextValue(title: string, initial: string): Promise<string | null> {
-  return openModal<string | null>((close) => <TextValueDialog title={title} initial={initial} close={close} />)
+/** A string value in a large multi-line text box; null when cancelled. `saved`: closing asks when the text differs from it. */
+export function editTextValue(title: string, initial: string, saved = initial): Promise<string | null> {
+  return openModal<string | null>((close) => <TextValueDialog title={title} initial={initial} saved={saved} close={close} />)
 }
 
 /**
- * Inline editor of a table or tree cell. Strings get a button (and Shift+Enter) that opens them in a large text box;
- * multi-line strings open there directly, since a one-line input would drop their line breaks.
+ * Inline editor of a table or list cell. Strings get a button (and Shift+Enter) that opens them in a large text box;
+ * multi-line strings are only edited there. What is typed is kept in `edit`, see cellEdit.tsx.
  */
-export function CellEditor({ initial, path, text: isText, onDone }: { initial: string; path: string; text: boolean; onDone: (text: string | null) => void }): ReactElement {
-  const [v, setV] = useState(initial)
+export function CellEditor({ edit, onDone, onExpand }: { edit: CellEdit; onDone: (text: string | null) => void; onExpand: () => void }): ReactElement {
+  const [v, setV] = useState(edit.text)
   const done = useRef(false)
   const expanding = useRef(false)
-  const input = useRef<HTMLInputElement>(null)
-  const multiline = isText && /[\r\n]/.test(initial)
   const finish = (text: string | null): void => {
     if (done.current) return
     done.current = true
     onDone(text)
   }
-  const expand = async (from: string): Promise<void> => {
+  const expand = (): void => {
     expanding.current = true
-    const r = await editTextValue(path, from)
-    expanding.current = false
-    if (r !== null || multiline) finish(r)
-    else input.current?.focus()
+    onExpand()
   }
-
   useEffect(() => {
-    if (multiline) void expand(initial)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (!edit.box) expanding.current = false
+  }, [edit.box])
 
-  if (multiline) return <span className="faint">Editing…</span>
+  if (edit.box) return <span className="faint">Editing…</span>
   return (
     <span className="cell-edit-wrap">
       <input
-        ref={input}
         className="cell-edit"
+        aria-label={edit.path}
         autoFocus
         value={v}
-        onFocus={(e) => e.target.select()}
-        onChange={(e) => setV(e.target.value)}
+        onFocus={(e) => {
+          // Going on after the page was read again: the next key must not replace what was typed.
+          if (v === edit.initial) e.target.select()
+          else e.target.setSelectionRange(v.length, v.length)
+        }}
+        onChange={(e) => {
+          edit.text = e.target.value
+          setV(e.target.value)
+        }}
         onKeyDown={(e) => {
           e.stopPropagation()
-          if (e.key === 'Enter' && e.shiftKey && isText) {
+          if (e.key === 'Enter' && e.shiftKey && edit.isText) {
             e.preventDefault()
-            void expand(v)
+            expand()
           } else if (e.key === 'Enter') finish(v)
           else if (e.key === 'Escape') finish(null)
         }}
@@ -100,7 +102,7 @@ export function CellEditor({ initial, path, text: isText, onDone }: { initial: s
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
       />
-      {isText && (
+      {edit.isText && (
         <button
           className="cell-edit-more"
           title="Edit in a larger text box (Shift+Enter)"
@@ -109,7 +111,7 @@ export function CellEditor({ initial, path, text: isText, onDone }: { initial: s
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.stopPropagation()
-            void expand(v)
+            expand()
           }}
           onDoubleClick={(e) => e.stopPropagation()}
         >

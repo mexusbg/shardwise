@@ -9,6 +9,7 @@ import { compareApi } from '../components/compare/compareClient'
 import { askRunningWork } from '../components/RunningWork'
 import { askUnsavedScripts } from '../components/UnsavedScripts'
 import { forgetDraft, saveScript } from '../components/playground/saveScript'
+import { flushPending } from './pendingInit'
 import { runQuery, syncTextToVqb } from './queryActions'
 import {
   closeTabs,
@@ -139,7 +140,8 @@ function openSaved(t: SavedTab, connId: string): string {
       ...collation,
       hintText: t.query.hint ?? '',
       view: (t.view as string) === 'tree' ? 'list' : t.view,
-      pageSize: t.pageSize
+      pageSize: t.pageSize,
+      ...(t.readOnly ? { readOnly: true } : {})
     })
     // Show the restored query in the Filter Builder too, so editing there does not replace it.
     syncTextToVqb(id, 'query')
@@ -171,7 +173,7 @@ let reopening = false
 /** Bring back the tab(s) closed last, with their queries, at their old places. Connects again if needed. */
 export async function reopenClosedTabs(): Promise<void> {
   if (reopening) return
-  const { batch, rest } = popClosed(get().closedTabs)
+  const { batch } = popClosed(get().closedTabs)
   if (!batch) return toast('No closed tab to reopen')
   reopening = true
   try {
@@ -184,7 +186,8 @@ export async function reopenClosedTabs(): Promise<void> {
     // What could not be opened stays on the list for another try.
     const left = batch.tabs.filter((t) => !conns.has(t.tab.configId))
     useStore.setState((s) => ({
-      closedTabs: left.length ? [...rest, { tabs: left, active: -1 }] : rest,
+      // Other tabs may have been closed while this connected.
+      closedTabs: s.closedTabs.flatMap((b) => (b !== batch ? [b] : left.length ? [{ tabs: left, active: -1 }] : [])),
       ...withLayout(s.tabs, activate({ ...tabLayout(s), order: reinsert(tabLayout(s).order, back) }, (back.find((b) => b.active) ?? back[back.length - 1]).id))
     }))
     if (left.length) toast(`${left.length} tab${left.length === 1 ? '' : 's'} could not be reopened (connection unavailable)`, 'error')
@@ -196,7 +199,9 @@ export async function reopenClosedTabs(): Promise<void> {
 }
 
 /** Open the same collection, script or tool again in a new tab. */
-export function duplicateTab(t: AnyTab): void {
+export function duplicateTab(tab: AnyTab): void {
+  flushPending([tab.id])
+  const t = get().tabs.find((x) => x.id === tab.id) ?? tab
   if (t.kind === 'query') {
     const id = openCollectionTab(t.connId, t.db, t.coll, t.isView)
     // `noAutoLoad` keeps the new tab's default-query loader from replacing the copied text.

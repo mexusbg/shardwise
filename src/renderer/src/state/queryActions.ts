@@ -443,7 +443,8 @@ export function toggleSort(tabId: string, field: string, add: boolean): void {
   const tab = getTab(tabId)
   if (!tab) return
   const current = (tryParse('sort', tab.sortText) ?? {}) as Record<string, unknown>
-  const dir = Number((current[field] as { valueOf(): unknown } | undefined)?.valueOf() ?? 0)
+  // A field can be named "constructor".
+  const dir = Object.hasOwn(current, field) ? Number((current[field] as { valueOf(): unknown }).valueOf()) : 0
   const next: Record<string, number> = {}
   if (add) for (const [k, v] of Object.entries(current)) if (k !== field) next[k] = Number((v as { valueOf(): unknown }).valueOf())
   if (dir === 0) next[field] = 1

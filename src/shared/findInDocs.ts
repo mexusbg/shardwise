@@ -17,19 +17,26 @@ export function findInDocs(docs: readonly unknown[], text: string, o: { matchCas
   const needle = o.matchCase ? text : text.toLowerCase()
   const out: DocMatch[] = []
   if (!needle) return out
-  const walk = (v: unknown, row: number, segs: string[]): void => {
+  // The names down to the current value; copied only for a match, because most values are none.
+  const segs: string[] = []
+  const inside = (name: string, x: unknown, row: number): void => {
+    segs.push(name)
+    walk(x, row)
+    segs.pop()
+  }
+  const walk = (v: unknown, row: number): void => {
     if (out.length >= FIND_MAX) return
-    if (Array.isArray(v)) return v.forEach((x, i) => walk(x, row, [...segs, String(i)]))
+    if (Array.isArray(v)) return v.forEach((x, i) => inside(String(i), x, row))
     if (isPlainDoc(v)) {
-      for (const [k, x] of Object.entries(v)) walk(x, row, [...segs, k])
+      for (const k of Object.keys(v)) inside(k, v[k], row)
       return
     }
     const t = bsonTypeOf(v)
     // A date is also found by its exact UTC text, whatever zone and format it is shown in.
     const shown = t === 'date' && !isNaN((v as Date).getTime()) ? `${cellText(v)}\n${(v as Date).toISOString()}` : cellText(v, o.uuids)
-    if ((o.matchCase ? shown : shown.toLowerCase()).includes(needle)) out.push({ row, segs })
+    if ((o.matchCase ? shown : shown.toLowerCase()).includes(needle)) out.push({ row, segs: [...segs] })
   }
-  docs.forEach((d, i) => walk(d, i, []))
+  docs.forEach((d, i) => walk(d, i))
   return out
 }
 

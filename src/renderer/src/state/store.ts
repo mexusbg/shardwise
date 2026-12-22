@@ -18,6 +18,7 @@ import type { ConnectionConfig } from '@shared/connection'
 import { askSecrets } from '../components/connections/askSecrets'
 import { confirmServers } from '../components/connections/confirmShared'
 import { endAttempt, failAttempt, startAttempt, stepAttempt } from './connectProgress'
+import { flushPending } from './pendingInit'
 import { saveTab } from './savedTabs'
 import { newGroup } from '@shared/vqb/types'
 import type { Group, ProjectionItem, SortItem } from '@shared/vqb/types'
@@ -269,13 +270,14 @@ let toastSeq = 0
 
 /**
  * Show a message; returns its id for dismissToast(). Errors stay until they are closed, the others leave by themselves
- * (components/Toasts.tsx). A message that is already shown is counted instead of being shown twice.
+ * (components/Toasts.tsx). A message that is already shown is counted instead of being shown twice, unless one of them has
+ * an action: "Undo" belongs to one change.
  */
 export function showToast(o: { text: string; kind?: Toast['kind']; action?: ToastAction }): number {
   const { text, kind = 'info', action } = o
-  const same = get().toasts.find((t) => t.kind === kind && t.text === text)
+  const same = action ? undefined : get().toasts.find((t) => t.kind === kind && t.text === text && !t.action)
   if (same) {
-    set((s) => ({ toasts: s.toasts.map((t) => (t.id === same.id ? { ...t, action, times: t.times + 1 } : t)) }))
+    set((s) => ({ toasts: s.toasts.map((t) => (t.id === same.id ? { ...t, times: t.times + 1 } : t)) }))
     return same.id
   }
   const id = ++toastSeq
@@ -639,6 +641,7 @@ export function openCollectionTab(connId: string, db: string, coll: string, isVi
 /** Closes tabs at once, without asking about unsaved scripts (state/tabs.ts asks). They can be reopened together. */
 export function closeTabs(ids: readonly string[]): void {
   const gone = new Set(ids)
+  flushPending(ids)
   set((s) => {
     const closing = s.tabs.flatMap((t, index) => (gone.has(t.id) ? [{ t, index }] : []))
     if (!closing.length) return {}
