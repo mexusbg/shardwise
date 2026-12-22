@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { CollectionInfo } from '@shared/api'
 import { rankCollections } from '@shared/quickOpen'
 import type { QuickOpenItem } from '@shared/quickOpen'
-import { api } from '../lib/api'
+import { databaseLabel, searchAllDatabases, stopSearch, useCollectionIndex } from '../state/collectionIndex'
 import { collKey, dbKey, openCollectionTab, useStore } from '../state/store'
 import { Icon } from './Icon'
 import { Modal, openModal } from './Modal'
@@ -19,25 +18,15 @@ function QuickOpen({ onDone }: { onDone: () => void }): ReactElement {
   const live = useStore((s) => s.live)
   const known = useStore((s) => s.collections)
   // Databases never expanded in the tree: listed here only (no counts, no tree change).
-  const [fetched, setFetched] = useState<Record<string, CollectionInfo[]>>({})
+  const { lists: fetched, failed, pending } = useCollectionIndex()
+  const id = useId()
   const [q, setQ] = useState('')
   const [hi, setHi] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    let alive = true
-    for (const l of Object.values(live))
-      for (const d of l.databases ?? []) {
-        const k = dbKey(l.connId, d.name)
-        if (useStore.getState().collections[k]) continue
-        api.listCollections(l.connId, d.name).then(
-          (list) => alive && setFetched((f) => ({ ...f, [k]: list })),
-          () => {}
-        )
-      }
-    return () => {
-      alive = false
-    }
+    searchAllDatabases()
+    return stopSearch
   }, [live])
 
   const items = useMemo(() => {
@@ -52,6 +41,8 @@ function QuickOpen({ onDone }: { onDone: () => void }): ReactElement {
   const matches = useMemo(() => rankCollections(items, q), [items, q])
   const shown = matches.slice(0, SHOWN)
   const multiConn = Object.keys(live).length > 1
+  const loading = pending > 0 || Object.values(live).some((l) => l.loading)
+  const failedKeys = Object.keys(failed).filter((k) => !known[k])
 
   useEffect(() => {
     setHi(0)
@@ -74,6 +65,11 @@ function QuickOpen({ onDone }: { onDone: () => void }): ReactElement {
         autoFocus
         style={{ width: '100%' }}
         placeholder="Collection name, or database.collection"
+        role="combobox"
+        aria-label="Collection name, or database.collection"
+        aria-expanded={shown.length > 0}
+        aria-controls={id}
+        aria-activedescendant={shown.length ? `${id}-${hi}` : undefined}
         value={q}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
@@ -87,11 +83,12 @@ function QuickOpen({ onDone }: { onDone: () => void }): ReactElement {
           }
         }}
       />
-      <div className="qo-list" ref={listRef} role="listbox">
+      <div className="qo-list" ref={listRef} role="listbox" id={id} aria-label="Collections">
         {shown.map((it, i) => (
           <div
             key={`${it.connId}/${it.db}/${it.coll}`}
             role="option"
+            id={`${id}-${i}`}
             aria-selected={i === hi}
             className={`qo-row${i === hi ? ' active' : ''}`}
             onMouseMove={() => setHi(i)}
@@ -105,8 +102,22 @@ function QuickOpen({ onDone }: { onDone: () => void }): ReactElement {
             </span>
           </div>
         ))}
-        {!shown.length && <div className="faint qo-empty">{items.length ? 'No matching collections' : 'Connect to a server to search its collections'}</div>}
+        {!shown.length && (
+          <div className="faint qo-empty">{!Object.keys(live).length ? 'Connect to a server to search its collections' : loading ? 'Loading…' : items.length ? 'No matching collections' : 'No collections on the connected servers'}</div>
+        )}
       </div>
+      <div className="faint qo-more" role="status">
+        {!loading || !shown.length ? '' : pending ? `Loading the collections of ${pending.toLocaleString()} more database${pending === 1 ? '' : 's'}…` : 'Loading…'}
+      </div>
+      {failedKeys.length > 0 && (
+        <div className="qo-more error-text" title={failedKeys.map((k) => `${databaseLabel(k)}: ${failed[k]}`).join('\n')}>
+          Could not list: {failedKeys.slice(0, 4).map(databaseLabel).join(', ')}
+          {failedKeys.length > 4 ? ` and ${failedKeys.length - 4} more` : ''}.{' '}
+          <button className="link" onClick={() => searchAllDatabases(true)}>
+            Try again
+          </button>
+        </div>
+      )}
       {matches.length > SHOWN && <div className="faint qo-more">{(matches.length - SHOWN).toLocaleString()} more — keep typing to narrow down</div>}
     </Modal>
   )

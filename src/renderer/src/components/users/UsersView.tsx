@@ -3,7 +3,7 @@ import type { ReactElement } from 'react'
 import type { RoleInfo, RoleRef, UserInfo } from '@shared/api'
 import { shellText } from '@shared/bsonValue'
 import { api } from '../../lib/api'
-import { errorText, refreshDatabases, toast, useStore } from '../../state/store'
+import { errorText, refreshDatabases, toast, useStore, useTabVisible } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
 import { confirmDialog, promptDialog } from '../Modal'
@@ -19,7 +19,7 @@ const OTHER_DB = '\u0000other'
 export function UsersView({ tab }: { tab: ToolTab }): ReactElement {
   const live = useStore((s) => s.live[tab.connId])
   const connections = useStore((s) => s.connections)
-  const active = useStore((s) => s.activeTab === tab.id)
+  const active = useTabVisible(tab.id)
   const [db, setDb] = useState(tab.db || 'admin')
   const [extraDbs, setExtraDbs] = useState<string[]>([])
   const [section, setSection] = useState<Section>('users')

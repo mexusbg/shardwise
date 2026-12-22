@@ -18,7 +18,7 @@ import type {
   RestoreSelection
 } from '@shared/changeHistoryApi'
 import { api } from '../../lib/api'
-import { errorText, toast, useStore } from '../../state/store'
+import { errorText, toast, useStore, useTabVisible } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
 import { confirmDialog, Modal, openModal, promptDialog } from '../Modal'
@@ -233,7 +233,7 @@ function confirmRestore(plan: RestorePlan, what: string): Promise<'safe' | 'forc
 // ---------------------------------------------------------------------------
 
 export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
-  const active = useStore((s) => s.activeTab === tab.id)
+  const active = useTabVisible(tab.id)
   const [colls, setColls] = useState<string[]>([])
   const [coll, setColl] = useState(tab.coll ?? '')
   const [op, setOp] = useState<ChangeOp | ''>('')

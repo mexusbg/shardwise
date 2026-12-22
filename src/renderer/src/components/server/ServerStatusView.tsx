@@ -4,7 +4,7 @@ import { OP_TYPES } from '@shared/serverApi'
 import type { DbStatsRow, ReplMember, ReplicationInfo, Section, ServerInfo, ServerSample, ShardingInfo } from '@shared/serverApi'
 import { WINDOW_MS, appendPoint, approxDuration, bytesText, compactNumber, statPoint, uptimeText } from '@shared/serverStats'
 import type { StatPoint } from '@shared/serverStats'
-import { connName, errorText, useStore } from '../../state/store'
+import { connName, errorText, useStore, useTabVisible } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
 import { LineChart } from './LineChart'
@@ -330,7 +330,7 @@ function Databases({ connId, active }: { connId: string; active: boolean }): Rea
 export function ServerStatusView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId } = tab
   const live = useStore((s) => s.live[connId])
-  const isActive = useStore((s) => s.activeTab === tab.id)
+  const isActive = useTabVisible(tab.id)
   const [info, setInfo] = useState<ServerInfo | null>(null)
   const [infoError, setInfoError] = useState<string | null>(null)
   const [latest, setLatest] = useState<ServerSample | null>(null)

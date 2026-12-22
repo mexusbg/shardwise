@@ -14,14 +14,21 @@ import type {
 import type { ConnectionConfig } from '@shared/connection'
 import { askSecrets } from '../components/connections/askSecrets'
 import { endAttempt, failAttempt, startAttempt, stepAttempt } from './connectProgress'
+import { saveTab } from './savedTabs'
 import { newGroup } from '@shared/vqb/types'
 import type { Group, ProjectionItem, SortItem } from '@shared/vqb/types'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { activate, addTab, removeTabs, shownOn } from '@shared/tabGroups'
+import type { TabLayout } from '@shared/tabGroups'
+import { pushClosed } from '@shared/closedTabs'
+import type { ClosedBatch } from '@shared/closedTabs'
+import { toolTitle } from '@shared/toolNames'
 import { effectiveCollation, formatCollation } from '@shared/collation'
 import { applyDateSettings } from '../lib/datetime'
 import { applyUiSettings } from '../lib/uiPrefs'
 import { rememberedView } from '../lib/viewMemory'
 import { noteConnectionUse } from '../lib/connectionUsage'
+import { noteRecentCollection } from '../lib/recents'
 import { api } from '../lib/api'
 
 export interface LiveConn {
@@ -75,9 +82,14 @@ export interface ExplainState {
   query?: AppliedQuery
 }
 
-export interface QueryTab {
-  kind: 'query'
+interface TabBase {
   id: string
+  /** Name given by the user ("Rename tab"); without one the tab shows its collection or tool. */
+  label?: string
+}
+
+export interface QueryTab extends TabBase {
+  kind: 'query'
   connId: string
   db: string
   coll: string
@@ -118,17 +130,15 @@ export interface QueryTab {
 }
 
 /** Query Profiler / current operations for one database. */
-export interface ProfilerTab {
+export interface ProfilerTab extends TabBase {
   kind: 'profiler'
-  id: string
   connId: string
   db: string
 }
 
 /** JS / TS / Mongoose playground bound to a connection and database. */
-export interface PlaygroundTab {
+export interface PlaygroundTab extends TabBase {
   kind: 'playground'
-  id: string
   connId: string
   db: string
   title: string
@@ -146,9 +156,8 @@ export interface PlaygroundTab {
 /** Phase 2 tools. Each view keeps its own working state while the tab stays mounted. */
 export type ToolKind = 'aggregation' | 'indexes' | 'shell' | 'queries' | 'schema' | 'sql' | 'users' | 'compare' | 'migration' | 'masking' | 'reschema' | 'history' | 'tasks' | 'gridfs' | 'search' | 'server' | 'validation'
 
-export interface ToolTab {
+export interface ToolTab extends TabBase {
   kind: ToolKind
-  id: string
   connId: string
   db: string
   coll?: string
@@ -163,10 +172,18 @@ export type AnyTab = QueryTab | ProfilerTab | PlaygroundTab | ToolTab
 const TOOL_KINDS: string[] = ['aggregation', 'indexes', 'shell', 'queries', 'schema', 'sql', 'users', 'compare', 'migration', 'masking', 'reschema', 'history', 'tasks', 'gridfs', 'search', 'server', 'validation']
 export const isToolTab = (t: AnyTab): t is ToolTab => TOOL_KINDS.includes(t.kind)
 
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
 export interface Toast {
   id: number
   kind: 'info' | 'success' | 'error'
   text: string
+  action?: ToastAction
+  /** How often the same message came while it was shown. */
+  times: number
 }
 
 interface State {
@@ -177,7 +194,15 @@ interface State {
   collections: Record<string, CollectionInfo[] | undefined>
   counts: Record<string, number | undefined>
   tabs: AnyTab[]
+  /** The tab with the focus: shortcuts, status bar, tree and assistant act on it. With two groups the other one shows a tab too. */
   activeTab: string | null
+  /** Tabs of the right group; empty = one group. */
+  rightTabs: string[]
+  /** Used tabs, most recent first. */
+  recentTabs: string[]
+  /** The window is wide enough to show two groups side by side. */
+  wide: boolean
+  closedTabs: ClosedBatch[]
   toasts: Toast[]
   jobs: Record<string, JobProgress>
   treeSelection: string | null
@@ -196,6 +221,10 @@ export const useStore = create<State>(() => ({
   counts: {},
   tabs: [],
   activeTab: null,
+  rightTabs: [],
+  recentTabs: [],
+  wide: true,
+  closedTabs: [],
   toasts: [],
   jobs: {},
   treeSelection: null,
@@ -211,11 +240,28 @@ const get = useStore.getState
 // ---------------------------------------------------------------------------
 
 let toastSeq = 0
-export function toast(text: string, kind: Toast['kind'] = 'info'): void {
+
+/**
+ * Show a message; returns its id for dismissToast(). Errors stay until they are closed, the others leave by themselves
+ * (components/Toasts.tsx). A message that is already shown is counted instead of being shown twice.
+ */
+export function showToast(o: { text: string; kind?: Toast['kind']; action?: ToastAction }): number {
+  const { text, kind = 'info', action } = o
+  const same = get().toasts.find((t) => t.kind === kind && t.text === text)
+  if (same) {
+    set((s) => ({ toasts: s.toasts.map((t) => (t.id === same.id ? { ...t, action, times: t.times + 1 } : t)) }))
+    return same.id
+  }
   const id = ++toastSeq
-  set((s) => ({ toasts: [...s.toasts, { id, kind, text }] }))
-  setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), kind === 'error' ? 8000 : 3500)
+  set((s) => ({ toasts: [...s.toasts, { id, kind, text, action, times: 1 }] }))
+  return id
 }
+
+export function toast(text: string, kind: Toast['kind'] = 'info', action?: ToastAction): void {
+  showToast({ text, kind, action })
+}
+
+export const dismissToast = (id: number): void => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }))
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
@@ -380,12 +426,12 @@ export function revealTabInTree(tabId: string | null): string | null {
 
 export async function disconnect(connId: string): Promise<void> {
   await api.disconnect(connId).catch(() => {})
+  // Its tabs can be reopened ("Reopen closed tab" connects again).
+  closeTabs(get().tabs.filter((t) => t.connId === connId).map((t) => t.id))
   set((s) => {
     const live = { ...s.live }
     delete live[connId]
-    const tabs = s.tabs.filter((t) => t.connId !== connId)
-    const activeTab = tabs.some((t) => t.id === s.activeTab) ? s.activeTab : (tabs[tabs.length - 1]?.id ?? null)
-    return { live, tabs, activeTab }
+    return { live }
   })
 }
 
@@ -445,6 +491,46 @@ export function toggleExpanded(key: string, value?: boolean): void {
 
 let tabSeq = 0
 
+/** The tab row as the group model (shared/tabGroups.ts) sees it. */
+export const tabLayout = (s: Pick<State, 'tabs' | 'rightTabs' | 'activeTab' | 'recentTabs'>): TabLayout => ({
+  order: s.tabs.map((t) => t.id),
+  right: s.rightTabs,
+  active: s.activeTab,
+  recent: s.recentTabs
+})
+
+/** Store changes for a new layout of the given tabs. */
+export function withLayout(tabs: AnyTab[], l: TabLayout): Pick<State, 'tabs' | 'rightTabs' | 'activeTab' | 'recentTabs'> {
+  const byId = new Map(tabs.map((t) => [t.id, t]))
+  const sameOrder = tabs.length === l.order.length && tabs.every((t, i) => t.id === l.order[i])
+  return { tabs: sameOrder ? tabs : l.order.flatMap((id) => byId.get(id) ?? []), rightTabs: l.right, activeTab: l.active, recentTabs: l.recent }
+}
+
+export const activateTab = (id: string): void => set((s) => withLayout(s.tabs, activate(tabLayout(s), id)))
+
+/** The new tab opens in the group with the focus. */
+function appendTab(tab: AnyTab): string {
+  set((s) => withLayout([...s.tabs, tab], addTab(tabLayout(s), tab.id)))
+  return tab.id
+}
+
+/** Both groups are on screen (a narrow window shows one, and keeps the split for later). */
+export const isSplitShown = (s: Pick<State, 'rightTabs' | 'wide'>): boolean => s.wide && s.rightTabs.length > 0
+
+/** The tab is on screen: the active one, or the one the other group shows. */
+export function isTabVisible(s: Pick<State, 'tabs' | 'rightTabs' | 'activeTab' | 'recentTabs' | 'wide'>, id: string): boolean {
+  if (s.activeTab === id) return true
+  if (!isSplitShown(s)) return false
+  const l = tabLayout(s)
+  return shownOn(l, 'left') === id || shownOn(l, 'right') === id
+}
+
+/**
+ * For views that load or refresh only while they can be seen. Shortcuts and focus belong to the tab with the focus
+ * instead: `activeTab === tab.id`.
+ */
+export const useTabVisible = (id: string): boolean => useStore((s) => isTabVisible(s, id))
+
 export function emptyVqb(): VqbState {
   return { root: newGroup('and'), projection: [], sort: [], useQuery: true, useProjection: true, useSort: true }
 }
@@ -484,18 +570,31 @@ export function openCollectionTab(connId: string, db: string, coll: string, isVi
     selection: [],
     rev: 0
   }
-  set((s) => ({ tabs: [...s.tabs, tab], activeTab: id }))
-  return id
+  if (configId) noteRecentCollection({ configId, db, coll, ...(isView ? { view: true } : {}) })
+  return appendTab(tab)
 }
 
-export function closeTab(id: string): void {
+/** Closes tabs at once, without asking about unsaved scripts (state/tabs.ts asks). They can be reopened together. */
+export function closeTabs(ids: readonly string[]): void {
+  const gone = new Set(ids)
   set((s) => {
-    const i = s.tabs.findIndex((t) => t.id === id)
-    const tabs = s.tabs.filter((t) => t.id !== id)
-    let activeTab = s.activeTab
-    if (activeTab === id) activeTab = tabs[Math.min(i, tabs.length - 1)]?.id ?? null
-    return { tabs, activeTab }
+    const closing = s.tabs.flatMap((t, index) => (gone.has(t.id) ? [{ t, index }] : []))
+    if (!closing.length) return {}
+    const kept = closing.filter(({ t }) => s.live[t.connId])
+    const batch: ClosedBatch = {
+      tabs: kept.map(({ t, index }) => ({ tab: saveTab(t, s.live[t.connId].configId), index })),
+      active: kept.findIndex(({ t }) => t.id === s.activeTab)
+    }
+    return { ...withLayout(s.tabs, removeTabs(tabLayout(s), ids)), closedTabs: pushClosed(s.closedTabs, batch) }
   })
+}
+
+export const closeTab = (id: string): void => closeTabs([id])
+
+/** An empty name gives the tab its own name back. */
+export function renameTab(id: string, label: string): void {
+  const name = label.trim() || undefined
+  set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, label: name } : t)) }))
 }
 
 export function patchTab(id: string, p: Partial<QueryTab> | ((t: QueryTab) => Partial<QueryTab>)): void {
@@ -546,7 +645,7 @@ const PLAYGROUND_STARTER = [
 ].join('\n')
 
 let playgroundSeq = 0
-export function openPlaygroundTab(connId: string, db: string, init?: { code?: string; language?: PlaygroundLanguage; filePath?: string; title?: string }): string {
+export function openPlaygroundTab(connId: string, db: string, init?: { code?: string; language?: PlaygroundLanguage; filePath?: string; title?: string; dirty?: boolean }): string {
   const id = `tab${++tabSeq}`
   const tab: PlaygroundTab = {
     kind: 'playground',
@@ -557,13 +656,12 @@ export function openPlaygroundTab(connId: string, db: string, init?: { code?: st
     code: init?.code ?? PLAYGROUND_STARTER,
     language: init?.language ?? 'javascript',
     filePath: init?.filePath,
-    dirty: false,
+    dirty: !!init?.dirty,
     running: false,
     logs: [],
     view: 'table'
   }
-  set((s) => ({ tabs: [...s.tabs, tab], activeTab: id }))
-  return id
+  return appendTab(tab)
 }
 
 /** Open a tool tab; with `reuse`, focus an existing tab of the same kind and target instead. */
@@ -571,13 +669,11 @@ export function openToolTab(t: Omit<ToolTab, 'id'>, reuse = false): string {
   if (reuse) {
     const existing = get().tabs.find((x) => x.kind === t.kind && x.connId === t.connId && x.db === t.db && (x as ToolTab).coll === t.coll)
     if (existing) {
-      set({ activeTab: existing.id })
+      activateTab(existing.id)
       return existing.id
     }
   }
-  const id = `tab${++tabSeq}`
-  set((s) => ({ tabs: [...s.tabs, { ...t, id }], activeTab: id }))
-  return id
+  return appendTab({ ...t, id: `tab${++tabSeq}` })
 }
 
 export function patchToolTab(id: string, p: Partial<Omit<ToolTab, 'id' | 'kind'>>): void {
@@ -585,65 +681,66 @@ export function patchToolTab(id: string, p: Partial<Omit<ToolTab, 'id' | 'kind'>
 }
 
 export const openAggregationTab = (connId: string, db: string, coll: string, init?: unknown): string =>
-  openToolTab({ kind: 'aggregation', connId, db, coll, title: `${coll} · Pipeline`, icon: 'aggregate', init })
+  openToolTab({ kind: 'aggregation', connId, db, coll, title: toolTitle('aggregation', { coll, init }), icon: 'aggregate', init })
 
 export const openIndexesTab = (connId: string, db: string, coll: string): string =>
-  openToolTab({ kind: 'indexes', connId, db, coll, title: `${coll} · Indexes`, icon: 'key' }, true)
+  openToolTab({ kind: 'indexes', connId, db, coll, title: toolTitle('indexes', { coll }), icon: 'key' }, true)
 
-export const openShellTab = (connId: string, db: string): string => openToolTab({ kind: 'shell', connId, db, title: 'Shell', icon: 'terminal' })
+export const openShellTab = (connId: string, db: string): string => openToolTab({ kind: 'shell', connId, db, title: toolTitle('shell'), icon: 'terminal' })
 
 export const openQueryManagerTab = (connId: string, db = '', coll?: string): string =>
-  openToolTab({ kind: 'queries', connId, db, coll, title: 'Query Library', icon: 'history' }, true)
+  openToolTab({ kind: 'queries', connId, db, coll, title: toolTitle('queries'), icon: 'history' }, true)
 
 export const openSchemaTab = (connId: string, db: string, coll: string): string =>
-  openToolTab({ kind: 'schema', connId, db, coll, title: `${coll} · Schema`, icon: 'schema' }, true)
+  openToolTab({ kind: 'schema', connId, db, coll, title: toolTitle('schema', { coll }), icon: 'schema' }, true)
 
-export const openSqlTab = (connId: string, db: string, coll?: string): string => openToolTab({ kind: 'sql', connId, db, coll, title: 'SQL Query', icon: 'sql' })
+export const openSqlTab = (connId: string, db: string, coll?: string): string => openToolTab({ kind: 'sql', connId, db, coll, title: toolTitle('sql'), icon: 'sql' })
 
 export const openCompareTab = (connId: string, db: string, coll: string): string =>
-  openToolTab({ kind: 'compare', connId, db, coll, title: `${coll} · Diff`, icon: 'compare' })
+  openToolTab({ kind: 'compare', connId, db, coll, title: toolTitle('compare', { coll }), icon: 'compare' })
 
 /** SQL ⇄ MongoDB migration. `init.direction` preselects 'toSql' or 'fromSql'. */
 export const openMigrationTab = (connId: string, db: string, init?: { direction: 'toSql' | 'fromSql'; collections?: string[] }): string =>
-  openToolTab({ kind: 'migration', connId, db, title: init?.direction === 'fromSql' ? 'SQL Import' : 'SQL Export', icon: 'sql', init })
+  openToolTab({ kind: 'migration', connId, db, title: toolTitle('migration', { init }), icon: 'sql', init })
 
 export const openMaskingTab = (connId: string, db: string, coll: string): string =>
-  openToolTab({ kind: 'masking', connId, db, coll, title: `${coll} · Mask`, icon: 'mask' })
+  openToolTab({ kind: 'masking', connId, db, coll, title: toolTitle('masking', { coll }), icon: 'mask' })
 
 export const openReschemaTab = (connId: string, db: string, coll: string): string =>
-  openToolTab({ kind: 'reschema', connId, db, coll, title: `${coll} · Restructure`, icon: 'reschema' })
+  openToolTab({ kind: 'reschema', connId, db, coll, title: toolTitle('reschema', { coll }), icon: 'reschema' })
 
 export const openCollectionHistoryTab = (connId: string, db: string, coll?: string): string =>
-  openToolTab({ kind: 'history', connId, db, coll, title: coll ? `${coll} · History` : 'Change History', icon: 'history' }, true)
+  openToolTab({ kind: 'history', connId, db, coll, title: toolTitle('history', { coll }), icon: 'history' }, true)
 
-export const openTasksTab = (connId: string): string => openToolTab({ kind: 'tasks', connId, db: '', title: 'Tasks', icon: 'tasks' }, true)
+export const openTasksTab = (connId: string): string => openToolTab({ kind: 'tasks', connId, db: '', title: toolTitle('tasks'), icon: 'tasks' }, true)
 
 export const openGridFsTab = (connId: string, db: string, bucket?: string): string =>
-  openToolTab({ kind: 'gridfs', connId, db, coll: bucket, title: `GridFS${bucket ? ` · ${bucket}` : ''}`, icon: 'files' }, true)
+  openToolTab({ kind: 'gridfs', connId, db, coll: bucket, title: toolTitle('gridfs', { coll: bucket }), icon: 'files' }, true)
 
-export const openSearchTab = (connId: string, db: string): string => openToolTab({ kind: 'search', connId, db, title: `Find in ${db}`, icon: 'search' })
+export const openSearchTab = (connId: string, db: string): string => openToolTab({ kind: 'search', connId, db, title: toolTitle('search', { db }), icon: 'search' })
 
-export const openServerStatusTab = (connId: string): string => openToolTab({ kind: 'server', connId, db: 'admin', title: 'Server Status', icon: 'activity' }, true)
+export const openServerStatusTab = (connId: string): string => openToolTab({ kind: 'server', connId, db: 'admin', title: toolTitle('server'), icon: 'activity' }, true)
 
 export const openValidationTab = (connId: string, db: string, coll: string): string =>
-  openToolTab({ kind: 'validation', connId, db, coll, title: `${coll} · Validation`, icon: 'shield' }, true)
+  openToolTab({ kind: 'validation', connId, db, coll, title: toolTitle('validation', { coll }), icon: 'shield' }, true)
 
-/** Collections / databases copied in the tree, pasted elsewhere (possibly another connection). */
-export type TreeClipboard = { kind: 'collection'; connId: string; db: string; colls: string[] } | { kind: 'database'; connId: string; db: string }
+/**
+ * Collections / databases copied in the tree, pasted elsewhere (possibly another connection). Several databases copied
+ * together: `dbs` has all of them and `db` is the first; the paste dialog is opened once for each, with `db` alone.
+ */
+export type TreeClipboard = { kind: 'collection'; connId: string; db: string; colls: string[] } | { kind: 'database'; connId: string; db: string; dbs?: string[] }
 
 export const useTreeClipboard = create<{ item: TreeClipboard | null }>(() => ({ item: null }))
 
-export const openUsersTab = (connId: string, db: string): string => openToolTab({ kind: 'users', connId, db, title: 'Users & Roles', icon: 'users' }, true)
+export const openUsersTab = (connId: string, db: string): string => openToolTab({ kind: 'users', connId, db, title: toolTitle('users'), icon: 'users' }, true)
 
 export function openProfilerTab(connId: string, db: string): string {
   const existing = get().tabs.find((t) => t.kind === 'profiler' && t.connId === connId && t.db === db)
   if (existing) {
-    set({ activeTab: existing.id })
+    activateTab(existing.id)
     return existing.id
   }
-  const id = `tab${++tabSeq}`
-  set((s) => ({ tabs: [...s.tabs, { kind: 'profiler', id, connId, db }], activeTab: id }))
-  return id
+  return appendTab({ kind: 'profiler', id: `tab${++tabSeq}`, connId, db })
 }
 
 export function connName(connId: string): string {

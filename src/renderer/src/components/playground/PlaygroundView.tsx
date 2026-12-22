@@ -5,6 +5,7 @@ import { shellText } from '@shared/bsonValue'
 import type { CollectionInfo, PlaygroundLanguage, PlaygroundLog, PlaygroundResult } from '@shared/api'
 import { api, onEvent } from '../../lib/api'
 import { useCommandHandlers, useShortcut, withShortcut, withShortcuts } from '../../lib/commands'
+import { splitterProps } from '../../lib/splitter'
 import { connName, dbKey, errorText, getPlayground, openPlaygroundTab, patchPlayground, toast, useStore } from '../../state/store'
 import type { PlaygroundTab } from '../../state/store'
 import { Icon } from '../Icon'
@@ -12,6 +13,7 @@ import { PlaygroundEditor } from './PlaygroundEditor'
 import { ConsoleView, fmtMs, ResultView, resultSummary } from './PlaygroundResults'
 import type { ResultPane } from './PlaygroundResults'
 import { generateCodeDialog } from '../ai/AiActions'
+import { baseName, draftKey, saveScript, SCRIPT_FILTERS } from './saveScript'
 import './playground.css'
 
 const TIMEOUTS: [number, string][] = [
@@ -20,12 +22,7 @@ const TIMEOUTS: [number, string][] = [
   [120_000, '2 min'],
   [600_000, '10 min']
 ]
-const FILE_FILTERS = [
-  { name: 'Scripts', extensions: ['js', 'ts', 'mjs', 'cjs', 'mts'] },
-  { name: 'All files', extensions: ['*'] }
-]
 const LS_SPLIT = 'shardwise.playground.split'
-const draftKey = (title: string): string => `shardwise.playground.draft:${title}`
 
 function lsGet(key: string): string | null {
   try {
@@ -43,7 +40,6 @@ function lsSet(key: string, value: string | null): void {
   }
 }
 
-const baseName = (p: string): string => p.split(/[\\/]/).pop() ?? p
 const languageOf = (path: string): PlaygroundLanguage => (/\.m?ts$/i.test(path) ? 'typescript' : 'javascript')
 
 function StopIcon(): ReactElement {
@@ -183,36 +179,11 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
     if (tab.runId) void api.playgroundCancel(tab.runId)
   }
 
-  const saveAs = async (): Promise<void> => {
-    const t = getPlayground(tab.id)
-    if (!t) return
-    const ext = t.language === 'typescript' ? 'ts' : 'js'
-    const path = await api.saveFile({ title: 'Save Script', defaultPath: t.filePath ?? `${t.title.replace(/[\\/:*?"<>|]/g, '_')}.${ext}`, filters: FILE_FILTERS })
-    if (!path) return
-    await write(path)
-  }
-
-  const write = async (path: string): Promise<void> => {
-    const t = getPlayground(tab.id)
-    if (!t) return
-    try {
-      await api.writeTextFile(path, t.code)
-      if (!t.filePath) lsSet(draftKey(t.title), null)
-      patchPlayground(tab.id, { filePath: path, title: baseName(path), dirty: false })
-      toast(`Saved ${baseName(path)}`, 'success')
-    } catch (e) {
-      toast(`Could not save: ${errorText(e)}`, 'error')
-    }
-  }
-
-  const save = (): void => {
-    const t = getPlayground(tab.id)
-    if (t?.filePath) void write(t.filePath)
-    else void saveAs()
-  }
+  const save = (): void => void saveScript(tab.id)
+  const saveAs = (): void => void saveScript(tab.id, true)
 
   const open = async (): Promise<void> => {
-    const paths = await api.openFile({ title: 'Open Script', filters: FILE_FILTERS })
+    const paths = await api.openFile({ title: 'Open script', filters: SCRIPT_FILTERS })
     const path = paths?.[0]
     if (!path) return
     try {
@@ -250,7 +221,7 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
   useCommandHandlers(isActive, {
     'playground.run': () => void run(),
     'playground.save': () => save(),
-    'playground.saveAs': () => void saveAs(),
+    'playground.saveAs': () => saveAs(),
     'playground.open': () => void open(),
     'playground.stop': () => {
       if (!getPlayground(tab.id)?.running) return false
@@ -358,7 +329,7 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
         <button className="btn ghost small" onClick={save} title={withShortcut('Save', 'playground.save')}>
           <SaveIcon /> Save
         </button>
-        <button className="btn ghost small" onClick={() => void saveAs()} title={withShortcut('Save As…', 'playground.saveAs')}>
+        <button className="btn ghost small" onClick={() => saveAs()} title={withShortcut('Save As…', 'playground.saveAs')}>
           Save As…
         </button>
         <span className="pg-sep" />
@@ -381,7 +352,12 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
             onView={(v) => (view.current = v)}
           />
         </div>
-        <div className="pg-resizer" onMouseDown={startDrag} title="Drag to resize" />
+        <div
+          className="pg-resizer"
+          onMouseDown={startDrag}
+          title="Drag to resize"
+          {...splitterProps({ label: 'Height of the script editor', value: split, min: 0.15, max: 0.85, step: 0.03, between: 'rows', onChange: (v) => (setSplit(v), lsSet(LS_SPLIT, String(v))) })}
+        />
         <div className="pg-results">
           <div className="result-toolbar pg-results-bar">
             <div className="pg-tabs">

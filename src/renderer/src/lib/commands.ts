@@ -156,6 +156,16 @@ function dispatch(e: KeyboardEvent): void {
   }
 }
 
+/** Run a command that did not come from a key (the application menu). Not while a dialog is open. */
+export function runCommand(id: CommandId): void {
+  if (document.querySelector('.modal')) return
+  const e = new KeyboardEvent('keydown')
+  for (let i = registrations.length - 1; i >= 0; i--) {
+    const h = registrations[i].current[id]
+    if (h && h(e) !== false) return
+  }
+}
+
 /** Install the window keydown listener once (App). */
 export function installCommandDispatcher(): () => void {
   window.addEventListener('keydown', dispatch)

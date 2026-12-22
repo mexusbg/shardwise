@@ -1,0 +1,259 @@
+import type { SavedTab } from '@shared/api'
+import { popClosed, reinsert } from '@shared/closedTabs'
+import { activate, isSplit, joinGroups, moveTab, otherSide, shownOn, sideOf, stepTab } from '@shared/tabGroups'
+import type { TabLayout, TabSide } from '@shared/tabGroups'
+import { TOOL_NAMES, toolTitle } from '@shared/toolNames'
+import { askUnsavedScripts } from '../components/UnsavedScripts'
+import { forgetDraft, saveScript } from '../components/playground/saveScript'
+import { runQuery, syncTextToVqb } from './queryActions'
+import {
+  closeTabs,
+  connect,
+  disconnect,
+  errorText,
+  isSplitShown,
+  isToolTab,
+  openCollectionTab,
+  openPlaygroundTab,
+  openProfilerTab,
+  openToolTab,
+  patchTab,
+  renameTab,
+  tabLayout,
+  toast,
+  useStore,
+  withLayout
+} from './store'
+import type { AnyTab, PlaygroundTab, ToolKind } from './store'
+
+/** Actions on tabs that ask, reconnect or move them; the store itself only adds and removes. */
+
+const get = useStore.getState
+const setLayout = (change: (l: TabLayout) => TabLayout): void => useStore.setState((s) => withLayout(s.tabs, change(tabLayout(s))))
+
+// ---------------------------------------------------------------------------
+// Names
+// ---------------------------------------------------------------------------
+
+export const tabIcon = (t: AnyTab): string => (isToolTab(t) ? t.icon : t.kind === 'profiler' ? 'gauge' : t.kind === 'playground' ? 'code' : t.isView ? 'view' : 'collection')
+
+/** The tab's own name, without one given by the user. */
+export const standardLabel = (t: AnyTab): string => (t.kind === 'query' ? t.coll : t.kind === 'profiler' ? TOOL_NAMES.profiler : t.title)
+
+export const tabLabel = (t: AnyTab): string => t.label ?? standardLabel(t)
+
+/** "Local › shop.orders": where the tab works. */
+export const tabPlace = (t: AnyTab, conn: string): string => {
+  const coll = 'coll' in t && t.coll ? t.coll : ''
+  return [conn, [t.db, coll].filter(Boolean).join('.')].filter(Boolean).join(' › ')
+}
+
+// ---------------------------------------------------------------------------
+// Closing
+// ---------------------------------------------------------------------------
+
+export const unsavedScripts = (tabs: readonly AnyTab[]): PlaygroundTab[] => tabs.filter((t): t is PlaygroundTab => t.kind === 'playground' && t.dirty)
+
+/** Asks about scripts with unsaved edits among these tabs and saves them if wanted; false = keep everything open. */
+async function settleScripts(ids: readonly string[]): Promise<boolean> {
+  const scripts = unsavedScripts(get().tabs.filter((t) => ids.includes(t.id)))
+  if (!scripts.length) return true
+  // The first one is shown, so the question is about something on screen.
+  if (!scripts.some((t) => t.id === get().activeTab)) setLayout((l) => activate(l, scripts[0].id))
+  const answer = await askUnsavedScripts(scripts)
+  if (answer === 'cancel') return false
+  for (const t of scripts) {
+    if (answer === 'discard') {
+      if (!t.filePath) forgetDraft(t.title)
+    } else if (!(await saveScript(t.id))) return false
+  }
+  return true
+}
+
+/** Close tabs; scripts with unsaved edits are asked about first. True when they were closed. */
+export async function requestCloseTabs(ids: readonly string[]): Promise<boolean> {
+  if (!ids.length || !(await settleScripts(ids))) return false
+  closeTabs(ids)
+  if (ids.length > 1) toast(`Closed ${ids.length} tabs`, 'info', { label: 'Reopen', onClick: () => void reopenClosedTabs() })
+  return true
+}
+
+export const requestCloseTab = (id: string): void => void requestCloseTabs([id])
+
+/** Every other tab of the same group. */
+export function requestCloseOthers(id: string): void {
+  const l = tabLayout(get())
+  const side = isSplitShown(get()) ? sideOf(l, id) : null
+  void requestCloseTabs(l.order.filter((x) => x !== id && (side === null || sideOf(l, x) === side)))
+}
+
+export const requestCloseAll = (): void => void requestCloseTabs(get().tabs.map((t) => t.id))
+
+export async function requestDisconnect(connId: string): Promise<void> {
+  if (await settleScripts(get().tabs.filter((t) => t.connId === connId).map((t) => t.id))) await disconnect(connId)
+}
+
+// ---------------------------------------------------------------------------
+// Opening again
+// ---------------------------------------------------------------------------
+
+/** Opens a saved tab on a live connection; returns its id. */
+export function openSavedTab(t: SavedTab, connId: string): string {
+  const id = openSaved(t, connId)
+  if (t.label) renameTab(id, t.label)
+  return id
+}
+
+function openSaved(t: SavedTab, connId: string): string {
+  if (t.kind === 'query') {
+    const id = openCollectionTab(connId, t.db, t.coll, t.isView)
+    // `noAutoLoad` keeps the tab's own default-query loader from replacing the restored text.
+    // Sessions saved before collation support keep the tab's default collation.
+    const collation = typeof t.query.collation === 'string' ? { collationText: t.query.collation } : {}
+    patchTab(id, {
+      noAutoLoad: true,
+      queryText: t.query.query,
+      projectionText: t.query.projection,
+      sortText: t.query.sort,
+      skipText: t.query.skip,
+      limitText: t.query.limit,
+      ...collation,
+      view: (t.view as string) === 'tree' ? 'list' : t.view,
+      pageSize: t.pageSize
+    })
+    // Show the restored query in the Filter Builder too, so editing there does not replace it.
+    syncTextToVqb(id, 'query')
+    syncTextToVqb(id, 'projection')
+    syncTextToVqb(id, 'sort')
+    // Settings → Browsing data → "Run the query when a collection opens" applies to restored tabs too.
+    if (get().settings.runQueryOnOpen) void runQuery(id)
+    return id
+  }
+  if (t.kind === 'playground') return openPlaygroundTab(connId, t.db, { code: t.code, language: t.language, filePath: t.filePath, title: t.title, dirty: t.dirty })
+  if (t.kind === 'profiler') return openProfilerTab(connId, t.db)
+  // Titles of older sessions may use a tool's former name.
+  return openToolTab({ kind: t.tool as ToolKind, connId, db: t.db, coll: t.coll, title: toolTitle(t.tool, t), icon: t.icon, init: t.init })
+}
+
+/** Connects the saved connections these tabs need; ids of live connections by saved id. */
+export async function connectFor(tabs: readonly SavedTab[]): Promise<Map<string, string>> {
+  const known = new Set(get().connections.map((c) => c.id))
+  const out = new Map<string, string>()
+  for (const id of new Set(tabs.map((t) => t.configId))) {
+    const connId = known.has(id) ? (Object.values(get().live).find((l) => l.configId === id)?.connId ?? (await connect(id))) : null
+    if (connId) out.set(id, connId)
+  }
+  return out
+}
+
+let reopening = false
+
+/** Bring back the tab(s) closed last, with their queries, at their old places. Connects again if needed. */
+export async function reopenClosedTabs(): Promise<void> {
+  if (reopening) return
+  const { batch, rest } = popClosed(get().closedTabs)
+  if (!batch) return toast('No closed tab to reopen')
+  reopening = true
+  try {
+    const conns = await connectFor(batch.tabs.map((t) => t.tab))
+    const back = batch.tabs.flatMap((t, i) => {
+      const connId = conns.get(t.tab.configId)
+      return connId ? [{ id: openSavedTab(t.tab, connId), index: t.index, active: i === batch.active }] : []
+    })
+    if (!back.length) return toast('The connection of the closed tab is not available', 'error')
+    // What could not be opened stays on the list for another try.
+    const left = batch.tabs.filter((t) => !conns.has(t.tab.configId))
+    useStore.setState((s) => ({
+      closedTabs: left.length ? [...rest, { tabs: left, active: -1 }] : rest,
+      ...withLayout(s.tabs, activate({ ...tabLayout(s), order: reinsert(tabLayout(s).order, back) }, (back.find((b) => b.active) ?? back[back.length - 1]).id))
+    }))
+    if (left.length) toast(`${left.length} tab${left.length === 1 ? '' : 's'} could not be reopened (connection unavailable)`, 'error')
+  } catch (e) {
+    toast(`Could not reopen: ${errorText(e)}`, 'error')
+  } finally {
+    reopening = false
+  }
+}
+
+/** Open the same collection, script or tool again in a new tab. */
+export function duplicateTab(t: AnyTab): void {
+  if (t.kind === 'query') {
+    const id = openCollectionTab(t.connId, t.db, t.coll, t.isView)
+    // `noAutoLoad` keeps the new tab's default-query loader from replacing the copied text.
+    patchTab(id, {
+      noAutoLoad: true,
+      queryText: t.queryText,
+      projectionText: t.projectionText,
+      sortText: t.sortText,
+      skipText: t.skipText,
+      limitText: t.limitText,
+      collationText: t.collationText,
+      pageSize: t.pageSize,
+      view: t.view,
+      readOnly: t.readOnly
+    })
+    syncTextToVqb(id, 'query')
+    syncTextToVqb(id, 'projection')
+    syncTextToVqb(id, 'sort')
+    void runQuery(id)
+  } else if (t.kind === 'playground') {
+    openPlaygroundTab(t.connId, t.db, { code: t.code, language: t.language, title: `${t.title} (copy)`, dirty: t.dirty })
+  } else if (t.kind === 'profiler') {
+    openProfilerTab(t.connId, t.db)
+  } else {
+    const { id: _id, label: _label, ...rest } = t
+    openToolTab(rest)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Two groups
+// ---------------------------------------------------------------------------
+
+/** Why a tab cannot go to the other side right now, or null. */
+export function splitProblem(id: string | null = get().activeTab): string | null {
+  const s = get()
+  if (!id) return 'Open a tab first'
+  if (!s.wide) return 'The window is too narrow for two groups'
+  if (!isSplit(tabLayout(s)) && s.tabs.length < 2) return 'Two groups need at least two tabs'
+  return null
+}
+
+/** Put a tab into a group, before another tab or at the end. */
+export const placeTab = (id: string, side: TabSide, before: string | null = null): void => setLayout((l) => moveTab(l, id, side, before))
+
+/** Split the window with this tab on the right, or move it to the other group. */
+export function moveToOtherSide(id: string | null = get().activeTab): void {
+  const problem = splitProblem(id)
+  if (problem || !id) return toast(problem ?? 'Open a tab first')
+  placeTab(id, otherSide(sideOf(tabLayout(get()), id)))
+}
+
+export const joinTabGroups = (): void => setLayout(joinGroups)
+
+/** Moves the keyboard to the tab shown in the other group. */
+export function focusOtherSide(): boolean {
+  if (!isSplitShown(get())) return false
+  const l = tabLayout(get())
+  const id = shownOn(l, otherSide(sideOf(l, l.active)))
+  if (!id) return false
+  setLayout((x) => activate(x, id))
+  focusPanel(id)
+  return true
+}
+
+export const panelId = (tabId: string): string => `panel-${tabId}`
+export const tabElementId = (tabId: string): string => `tab-${tabId}`
+
+export function focusPanel(tabId: string): void {
+  requestAnimationFrame(() => document.getElementById(panelId(tabId))?.focus({ preventScroll: true }))
+}
+
+/** Next or previous tab of the group with the focus (of all tabs while one group is shown). */
+export function switchTab(delta: 1 | -1): boolean {
+  const s = get()
+  const id = stepTab(tabLayout(s), delta, !isSplitShown(s))
+  if (!id) return false
+  setLayout((l) => activate(l, id))
+  return true
+}

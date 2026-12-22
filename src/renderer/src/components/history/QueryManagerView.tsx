@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { HistoryEntry, HistoryFilter, QueryPayload, SavedQueryEntry } from '@shared/api'
 import { api } from '../../lib/api'
-import { errorText, toast, useStore } from '../../state/store'
+import { errorText, toast, useStore, useTabVisible } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
@@ -34,7 +34,7 @@ type KindFilter = '' | QueryPayload['kind']
 const NO_FOLDER = '\u0000'
 
 export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
-  const active = useStore((s) => s.activeTab === tab.id)
+  const active = useTabVisible(tab.id)
   const connections = useStore((s) => s.connections)
   const [section, setSection] = useState<Section>('history')
   const [conn, setConn] = useState<string>(() => configIdOf(tab.connId) ?? '')

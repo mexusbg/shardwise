@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { parseProposedQuery, fenceInfo, AGGREGATE_FENCE, FIND_FENCE } from '@shared/aiQuery'
 import type { AiChatResult, AiStatus, AiStreamEvent, AiTarget, AiUsage } from '@shared/aiApi'
 import type { Doc } from '@shared/api'
+import { splitterProps } from '../../lib/splitter'
 import { errorText, isToolTab, useStore } from '../../state/store'
 import { Icon } from '../Icon'
 import { openSettings } from '../SettingsDialog'
@@ -413,7 +414,21 @@ export function AssistantPanel(): ReactElement {
 
   return (
     <aside className="as" style={{ width }}>
-      <div className={`as-resizer ${dragging ? 'dragging' : ''}`} onMouseDown={startDrag} title="Drag to resize" />
+      <div
+        className={`as-resizer ${dragging ? 'dragging' : ''}`}
+        onMouseDown={startDrag}
+        title="Drag to resize"
+        {...splitterProps({
+          label: 'Width of the assistant',
+          value: width,
+          min: 300,
+          max: Math.max(300, Math.min(900, window.innerWidth - 420)),
+          step: 20,
+          between: 'columns',
+          after: true,
+          onChange: (v) => (set({ width: v }), lsSet('assistant.width', String(v)))
+        })}
+      />
       <div className="as-head">
         <Icon name="sparkle" size={15} className="as-head-icon" />
         <b>Assistant</b>

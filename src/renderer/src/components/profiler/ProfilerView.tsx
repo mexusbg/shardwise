@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { ProfilerTab } from '../../state/store'
-import { refreshDatabases, useStore } from '../../state/store'
+import { refreshDatabases, useStore, useTabVisible } from '../../state/store'
 import { Icon } from '../Icon'
 import { CurrentOps } from './CurrentOps'
 import { ProfilerPanel } from './ProfilerPanel'
@@ -11,7 +11,7 @@ type SubView = 'profiler' | 'ops'
 
 export function ProfilerView({ tab }: { tab: ProfilerTab }): ReactElement {
   const live = useStore((s) => s.live[tab.connId])
-  const active = useStore((s) => s.activeTab === tab.id)
+  const active = useTabVisible(tab.id)
   const [db, setDb] = useState(tab.db)
   // Opened from the connection (admin): current operations are what matters most there.
   const [view, setView] = useState<SubView>(tab.db === 'admin' ? 'ops' : 'profiler')

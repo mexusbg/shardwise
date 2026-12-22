@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { FromSqlSource, SqlConnectionConfig } from '@shared/migrationApi'
+import { TOOL_NAMES } from '@shared/toolNames'
 import { connName, errorText, patchToolTab, toast } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
@@ -37,7 +38,7 @@ export function MigrationView({ tab }: { tab: ToolTab }): ReactElement {
   const [direction, setDir] = useState<Direction>(init?.direction ?? 'toSql')
   const setDirection = (d: Direction): void => {
     setDir(d)
-    patchToolTab(tab.id, { title: d === 'fromSql' ? 'Import from SQL' : 'Migrate to SQL' })
+    patchToolTab(tab.id, { title: d === 'fromSql' ? TOOL_NAMES.fromSql : TOOL_NAMES.toSql })
   }
   const [conns, setConns] = useState<SqlConnectionConfig[] | null>(null)
   const [sqlConnId, setSqlConnId] = useState<string | null>(remembered())
@@ -106,7 +107,7 @@ export function MigrationView({ tab }: { tab: ToolTab }): ReactElement {
     <div className="mig">
       <div className="mig-head">
         <Icon name="sql" size={16} className="mig-accent" />
-        <span className="mig-title">SQL Migration</span>
+        <span className="mig-title">{direction === 'fromSql' ? TOOL_NAMES.fromSql : TOOL_NAMES.toSql}</span>
         <div className="segmented mig-dir">
           <button className={direction === 'toSql' ? 'on' : ''} onClick={() => setDirection('toSql')}>
             <Icon name="leaf" size={12} /> MongoDB <Icon name="chevronRight" size={11} /> SQL
