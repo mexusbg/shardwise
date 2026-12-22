@@ -92,9 +92,10 @@ export class CompareState {
     return this.mgr.get(this.side(which).connId)
   }
 
-  collection(which: Side): Collection<Document> {
+  /** `primary`: for the side a sync writes to, where a member that lags behind would show the documents of before. */
+  collection(which: Side, primary = false): Collection<Document> {
     const s = this.side(which)
-    return this.client(which).db(s.db).collection(s.coll)
+    return this.client(which).db(s.db).collection(s.coll, primary ? { readPreference: 'primary' } : undefined)
   }
 
   segs(which: Side): Buffer[][] {

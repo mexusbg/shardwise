@@ -10,6 +10,8 @@ export interface Group {
   docs: Buffer[]
   /** Documents in the group; more than `docs` when the group is too large to hold. */
   count: number
+  /** The sample ended inside this group: more documents have these match values. */
+  cut?: boolean
 }
 
 /** A group is held in memory up to these limits. */
@@ -33,6 +35,7 @@ export class SortedSide {
   private head: Head | null = null
   private group: (Group & { bytes: number }) | null = null
   private read = 0
+  private cut = false
   /** The sample limit was reached: more documents exist. */
   limited = false
 
@@ -89,6 +92,7 @@ export class SortedSide {
       }
       if (this.limit && this.read >= this.limit) {
         this.limited = true
+        this.cut = !!this.head && compareKeys(this.head.key, key) === 0
         this.ended = true
         this.batch = []
         return null
@@ -124,9 +128,10 @@ export class SortedSide {
           continue
         }
       }
-      const out = this.group ?? { key: head.key, docs: [head.doc], count: 1 }
+      const out: Group = this.group ?? { key: head.key, docs: [head.doc], count: 1 }
       this.group = null
       this.head = next
+      if (!next && this.cut) out.cut = true
       return out
     }
   }

@@ -317,14 +317,14 @@ export class Comparisons {
     }
     const alignGroups = (s: Group | null, t: Group | null): void => {
       const key = (s ?? t)!.key
-      const held = (g: Group | null): boolean => !g || g.docs.length === g.count
+      const held = (g: Group | null): boolean => !g || (g.docs.length === g.count && !g.cut)
       if (!held(s) || !held(t)) return unpaired(key, s?.count ?? 0, t?.count ?? 0, 'duplicates')
       let a = s?.docs ?? []
       let b = t?.docs ?? []
       // Several documents on one side only: all of them are missing on the other.
       if (!a.length || !b.length) {
-        for (const d of a) alone('onlySource', d, key, a.length > 1)
-        for (const d of b) alone('onlyTarget', d, key, b.length > 1)
+        for (const d of a) alone('onlySource', d, key, false)
+        for (const d of b) alone('onlyTarget', d, key, false)
         return
       }
       // Equal ones first, then those with the same _id; what is left cannot be told apart.
@@ -402,7 +402,7 @@ export class Comparisons {
         const right = c >= 0 ? t : null
         if (left) counted.source += left.count
         if (right) counted.target += right.count
-        if (left?.count === 1 && right?.count === 1) pair(left.docs[0], right.docs[0], left.key)
+        if (left?.count === 1 && right?.count === 1 && !left.cut) pair(left.docs[0], right.docs[0], left.key)
         else alignGroups(left, right)
         if (left) {
           const g = src.side.take()

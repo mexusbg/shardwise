@@ -113,9 +113,9 @@ export async function planSync(st: CompareState, req: SyncRequest): Promise<Sync
 
 const idKey = (id: Val | null): string => (id ? valKey(id) : '')
 
-async function readBoth(st: CompareState, items: Item[]): Promise<Record<Side, Map<string, Buffer>>> {
+async function readBoth(st: CompareState, items: Item[], into?: Side): Promise<Record<Side, Map<string, Buffer>>> {
   const ids = (which: Side): Val[] => items.flatMap(({ rec }) => (which === 'source' ? rec.sourceId : rec.targetId) ?? [])
-  const [source, target] = await Promise.all([byIds(st.collection('source'), ids('source')), byIds(st.collection('target'), ids('target'))])
+  const [source, target] = await Promise.all([byIds(st.collection('source', into === 'source'), ids('source')), byIds(st.collection('target', into === 'target'), ids('target'))])
   return { source, target }
 }
 
@@ -293,7 +293,7 @@ const size = (w: Write): number => (w.op.op === 'insert' ? w.op.doc.length : w.o
 
 export async function runSync(job: Job, st: CompareState, req: SyncRequest, result: SyncResult, recorders?: ChangeRecorders): Promise<void> {
   const [f, i]: Side[] = req.direction === 'sourceToTarget' ? ['source', 'target'] : ['target', 'source']
-  const into = st.collection(i)
+  const into = st.collection(i, true)
   const here = `${st.side(i).db}.${st.side(i).coll}`
   const there = f === 'source' ? 'the source' : 'the target'
   const work = actions(req)
@@ -323,12 +323,14 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
     // Overwriting reads two documents and writes one with the old one as a guard.
     const weight = (x: Item): number => (cat === 'different' ? mySize(x.rec, 'source') + 2 * mySize(x.rec, 'target') : 2 * mySize(x.rec, side))
     const before = result.inserted + result.deleted + result.overwritten
+    /** Match values of the last document inserted: the next one can belong to the same group. */
+    let mine = ''
     for await (const items of chosen(st, req, cat, () => {}))
       for (const part of portions(items, weight)) {
         job.check()
         const other = cat === 'onlySource' ? 'target' : 'source'
         const single = cat !== 'different' ? part.filter((x) => !x.rec.grouped) : []
-        const [docs, present] = await Promise.all([readPart(st, part, cat), existingKeys(st.collection(other), st.fields[other], single.map((x) => st.key(x.rec)))])
+        const [docs, present] = await Promise.all([readPart(st, part, cat, i), existingKeys(st.collection(other, other === i), st.fields[other], single.map((x) => st.key(x.rec)))])
         job.check()
         const ops: Write[] = []
         for (const item of part) {
@@ -337,12 +339,14 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
             w.problem(item, action, 'changed', doc)
             continue
           }
-          if (action !== 'overwrite' && !item.rec.grouped && present.has(keysText(st.key(item.rec)))) {
+          const key = action === 'overwrite' ? '' : keysText(st.key(item.rec))
+          if (action !== 'overwrite' && !item.rec.grouped && key !== mine && present.has(key)) {
             w.problem(item, action, 'changed', `it now exists in ${action === 'insert' ? here : there}`)
             continue
           }
           if (action === 'delete') ops.push({ item, cat, action, op: { op: 'delete', q: unchanged(doc) }, before: doc })
           else if (action === 'insert') {
+            mine = key
             const after = f === 'source' ? st.names.toTarget(doc) : st.names.toSource(doc)
             ops.push({ item, cat, action, op: { op: 'insert', doc: after }, after })
           } else {
@@ -369,10 +373,11 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
   job.update({ done: total })
 }
 
-export async function readPart(st: CompareState, part: Item[], cat: SyncCategory): Promise<Record<Side, Map<string, Buffer>>> {
-  if (cat === 'different') return readBoth(st, part)
+/** The documents of these entries as they are now; `into`: the side that is written to. */
+export async function readPart(st: CompareState, part: Item[], cat: SyncCategory, into?: Side): Promise<Record<Side, Map<string, Buffer>>> {
+  if (cat === 'different') return readBoth(st, part, into)
   const which: Side = cat === 'onlySource' ? 'source' : 'target'
-  const docs = await byIds(st.collection(which), part.flatMap((x) => (which === 'source' ? x.rec.sourceId : x.rec.targetId) ?? []))
+  const docs = await byIds(st.collection(which, which === into), part.flatMap((x) => (which === 'source' ? x.rec.sourceId : x.rec.targetId) ?? []))
   return { source: which === 'source' ? docs : new Map(), target: which === 'target' ? docs : new Map() }
 }
 

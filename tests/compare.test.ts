@@ -559,6 +559,23 @@ describe('pairing', () => {
     expect((await all(a, 'dst', 'dups')).map((x) => [Number(x._id), Number(x.v)])).toEqual([[2, 2], [4, 1], [5, 1], [21, 1], [23, 3], [26, 1]])
   })
 
+  it('does not take the end of a sample for missing documents', async () => {
+    const docs = [{ _id: 1, k: 'a' }, { _id: 2, k: 'a' }, { _id: 3, k: 'a' }, { _id: 4, k: 'b' }]
+    await seed(a, 'src', 'cut', docs)
+    await seed(a, 'dst', 'cut', docs.map((d) => ({ ...d, _id: d._id + 10 })))
+    const s = await compare(req({ sc: 'cut', tc: 'cut', key: 'k', ignore: ['_id'], duplicates: 'byId', sample: 2 }))
+    // The third source document is beyond the sample, so nothing can be said about this group.
+    expect(s).toMatchObject({ sourceCount: 2, sampled: true, unpaired: 1, onlyTarget: 0, identical: 0 })
+  })
+
+  it('checks groups that were missing as a whole before it inserts them', async () => {
+    await seed(a, 'src', 'late', [...Array.from({ length: 1200 }, (_, i) => ({ _id: i, k: 'a' })), { _id: 5000, k: 'b' }, { _id: 5001, k: 'b' }])
+    await seed(a, 'dst', 'late', [])
+    const s = await compare(req({ sc: 'late', tc: 'late', key: 'k' }))
+    await a.db('dst').collection<Row>('late').insertOne({ _id: 9999, k: 'b' })
+    expect((await synced(s.jobId, { insertMissing: true })).r).toMatchObject({ inserted: 1200, changed: 2 })
+  })
+
   it('sets documents aside whose match field holds a list', async () => {
     await seed(a, 'src', 'lists', [{ _id: 1, k: 1, j: 1 }, { _id: 2, k: [1, 2], j: 1 }, { _id: 3, k: [3], j: [4] }, { _id: 5, k: 5, j: 5 }])
     await seed(a, 'dst', 'lists', [{ _id: 1, k: 1, j: 1 }, { _id: 5, k: 5, j: 6 }])

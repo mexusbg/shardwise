@@ -30,7 +30,7 @@ export interface Rec {
   outsideFilter: boolean
   idOnly: boolean
   orderOnly: boolean
-  /** Its match values occur more than once, so they do not tell whether the document exists. */
+  /** Left over from a group with several documents on both sides: its match values do not tell whether it exists. */
   grouped: boolean
   /** Not paired: documents per side in `sourceSize` / `targetSize`. */
   reason: UnpairedReason | null

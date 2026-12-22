@@ -146,7 +146,7 @@ export async function applyFields(st: CompareState, req: ApplyRequest, recorders
   if (w) {
     const which: Side = req.direction === 'sourceToTarget' ? 'target' : 'source'
     const before = which === 'target' ? target : source
-    const into = st.collection(which)
+    const into = st.collection(which, true)
     let res: Awaited<ReturnType<typeof bulkRaw>>
     try {
       res = await bulkRaw(into, [{ op: 'update', q: unchanged(before), u: w.update ?? w.doc }])
