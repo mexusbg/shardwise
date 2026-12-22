@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from 'react'
 import type { CompareCategory, CompareEntry, CompareListFilter, CompareSummary, SyncCategory } from '@shared/compareApi'
-import { afterFilter, isTicked, NONE, tick, tickAll, tickedCount, totalTicked } from '@shared/compareSelection'
-import type { Selections } from '@shared/compareSelection'
+import { filterChanged, isTicked, NO_TICKS, NONE, retick, tick, tickAll, tickedCount, totalTicked } from '@shared/compareSelection'
 import { optionsText } from '@shared/compareSetup'
 import { errorText, toast } from '../../state/store'
 import { Icon } from '../Icon'
@@ -40,13 +39,13 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
   const { jobId } = summary
   const [view, setView] = useState<View>(() => CATEGORIES.find((c) => summary[c.id] > 0)?.id ?? 'different')
   const [page, setPage] = useState(0)
-  const [field, setField] = useState('')
-  const [text, setText] = useState('')
-  const [applied, setApplied] = useState('')
+  // Each list has its own filter: ticks of "all that match" belong to it.
+  const [filters, setFilters] = useState<Partial<Record<View, CompareListFilter>>>({})
+  const [texts, setTexts] = useState<Partial<Record<View, string>>>({})
   const [entries, setEntries] = useState<{ view: View; list: CompareEntry[]; matched: number } | null>(null)
   const [active, setActive] = useState(0)
   const [shown, setShown] = useState<CompareEntry | null>(null)
-  const [ticked, setTicked] = useState<Selections>({})
+  const [{ ticked, dropped }, setTicks] = useState(NO_TICKS)
   const [syncJob, setSyncJob] = useState<string | null>(null)
   const [exportJob, setExportJob] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
@@ -55,21 +54,19 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
   /** Row to go to once the next page is there. */
   const land = useRef<'first' | 'last'>('first')
 
-  useEffect(() => {
-    const t = setTimeout(() => setApplied(text.trim()), 250)
-    return () => clearTimeout(t)
-  }, [text])
-
-  const filter = useMemo<CompareListFilter | undefined>(() => (field || applied ? { ...(field && { field }), ...(applied && { text: applied }) } : undefined), [field, applied])
-  const firstFilter = useRef(true)
-  useEffect(() => {
-    if (firstFilter.current) {
-      firstFilter.current = false
-      return
-    }
+  const filter = filters[view]
+  const text = texts[view] ?? ''
+  const changeFilter = (field: string | undefined, find: string | undefined): void => {
+    setFilters((all) => ({ ...all, [view]: field || find ? { ...(field && { field }), ...(find && { text: find }) } : undefined }))
     setPage(0)
-    setTicked((all) => Object.fromEntries(Object.entries(all).map(([k, s]) => [k, afterFilter(s)])))
-  }, [filter])
+    if (syncable(view)) setTicks((t) => filterChanged(t, view))
+  }
+  useEffect(() => {
+    const find = text.trim()
+    if (find === (filter?.text ?? '')) return
+    const t = setTimeout(() => changeFilter(filter?.field, find), 250)
+    return () => clearTimeout(t)
+  }, [text, filter, view])
 
   useEffect(() => {
     if (view === 'structure') return
@@ -79,7 +76,9 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
       .then((r) => {
         if (!alive) return
         setEntries({ view, list: r.entries, matched: r.matched })
-        setActive(land.current === 'last' ? Math.max(0, r.entries.length - 1) : 0)
+        // Shift+click starts from the marked row, not from a row number of the list before.
+        last.current = land.current === 'last' ? Math.max(0, r.entries.length - 1) : 0
+        setActive(last.current)
         land.current = 'first'
       })
       .catch((e) => alive && toast(errorText(e), 'error'))
@@ -105,7 +104,6 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
     setView(v)
     setPage(0)
     setEntries(null)
-    if (v !== 'different') setField('')
   }
 
   const pages = Math.max(1, Math.ceil(matched / PAGE))
@@ -117,7 +115,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
 
   const sel = syncable(view) ? (ticked[view] ?? NONE) : NONE
   const setSel = (s: typeof sel): void => {
-    if (syncable(view)) setTicked((all) => ({ ...all, [view]: s }))
+    if (syncable(view)) setTicks((t) => retick(t, view, s))
   }
   const toggle = (at: number, range: boolean): void => {
     if (!syncable(view) || !list[at]) return
@@ -180,7 +178,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
   const differences = summary.onlySource + summary.onlyTarget + summary.different
   const cannot = summary.sameCollection ? 'Source and target are the same collection' : summary.state !== 'done' ? 'The comparison did not finish' : !differences ? 'There are no differences to sync' : undefined
   const sync = async (): Promise<void> => {
-    const id = await openSyncDialog(summary, ticked)
+    const id = await openSyncDialog(summary, ticked, Object.values(dropped).reduce((a, b) => a + b, 0))
     if (!id) return
     setSyncJob(id)
     onSync(id)
@@ -224,7 +222,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
             jobId={syncJob}
             sync
             onEnd={() => {
-              setTicked({})
+              setTicks(NO_TICKS)
               setVersion((v) => v + 1)
               onChanged()
             }}
@@ -254,9 +252,9 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
           <div className="cmp-list-col">
             <div className="cmp-list-tools">
               {syncable(view) && <input type="checkbox" aria-label={filter ? 'Tick all that match the filter' : 'Tick all'} title={filter ? 'Tick all that match the filter' : 'Tick all'} checked={all} disabled={!matched} onChange={toggleAll} />}
-              <input className="input small grow" type="search" aria-label="Find in match values" placeholder="Find in match values" value={text} onChange={(e) => setText(e.target.value)} />
+              <input className="input small grow" type="search" aria-label="Find in match values" placeholder="Find in match values" value={text} onChange={(e) => setTexts((all) => ({ ...all, [view]: e.target.value }))} />
               {view === 'different' && summary.changedFields.length > 0 && (
-                <select className="select small cmp-field" aria-label="Changed field" value={field} onChange={(e) => setField(e.target.value)}>
+                <select className="select small cmp-field" aria-label="Changed field" value={filter?.field ?? ''} onChange={(e) => changeFilter(e.target.value, filter?.text)}>
                   <option value="">Any field</option>
                   {summary.changedFields.map((f) => (
                     <option key={f.path} value={f.path}>
