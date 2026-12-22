@@ -271,20 +271,20 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
                   <div className={`lv-card ${tab.selection.includes(i) ? 'sel' : ''}`} data-doc={i} tabIndex={0} role="group" aria-label={`Document ${(tab.applied?.skip ?? 0) + tab.page * tab.pageSize + i + 1}${tab.selection.includes(i) ? ', selected' : ''}`} onKeyDown={(e) => onCardKey(e, i)} onClick={(e) => selectRow(tab, i, e, patch)} onContextMenu={(e) => onContext(e, i, base, '', d)}>
                     <div className="lv-actions" onClick={(e) => e.stopPropagation()}>
                       {keys.length > 0 && (
-                        <button className="btn ghost icon small" title={keys.every(isOpen) ? 'Collapse all fields' : 'Expand all fields'} onClick={() => setOpen(keys, !keys.every(isOpen))}>
+                        <button className="btn ghost icon small" aria-label={keys.every(isOpen) ? 'Collapse all fields' : 'Expand all fields'} title={keys.every(isOpen) ? 'Collapse all fields' : 'Expand all fields'} onClick={() => setOpen(keys, !keys.every(isOpen))}>
                           <Icon name={keys.every(isOpen) ? 'chevronUp' : 'chevronDown'} size={13} />
                         </button>
                       )}
-                      <button className="btn ghost icon small" title="Edit as JSON" disabled={locked} onClick={() => void editDocumentDialog(only(i), i)}>
+                      <button className="btn ghost icon small" aria-label="Edit as JSON" title="Edit as JSON" disabled={locked} onClick={() => void editDocumentDialog(only(i), i)}>
                         <Icon name="edit" size={13} />
                       </button>
-                      <button className="btn ghost icon small" title="Copy document" onClick={() => void copyDocs([d], tab.connId)}>
+                      <button className="btn ghost icon small" aria-label="Copy document" title="Copy document" onClick={() => void copyDocs([d], tab.connId)}>
                         <Icon name="copy" size={13} />
                       </button>
-                      <button className="btn ghost icon small" title="Duplicate…" disabled={locked} onClick={() => void duplicateDocument(only(i), i)}>
+                      <button className="btn ghost icon small" aria-label="Duplicate…" title="Duplicate…" disabled={locked} onClick={() => void duplicateDocument(only(i), i)}>
                         <Icon name="duplicate" size={13} />
                       </button>
-                      <button className="btn ghost icon small" title="Delete document…" disabled={locked} onClick={() => void deleteSelected(only(i), i)}>
+                      <button className="btn ghost icon small" aria-label="Delete document…" title="Delete document…" disabled={locked} onClick={() => void deleteSelected(only(i), i)}>
                         <Icon name="trash" size={13} />
                       </button>
                     </div>

@@ -65,6 +65,10 @@ div.grid table {
 div.grid th {
   font-size: 12px;
 }
+div.grid td input.cell-edit {
+  height: calc(var(--row-h) - 4px);
+  font-size: inherit;
+}
 div.grid th.num,
 div.grid td.num {
   text-align: right;

@@ -1,10 +1,10 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { CSSProperties, ReactElement } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { bsonTypeOf, cellText, editText, isInlineType } from '@shared/bsonValue'
 import { findInDocs } from '@shared/findInDocs'
 import { columnPath, columnValue, MAX_WIDTH, MIN_WIDTH, moveColumn, SCALAR_COL, togglePin } from '@shared/tableLayout'
-import { patchTab } from '../../state/store'
+import { patchTab, useStore } from '../../state/store'
 import { useDateSettingsKey } from '../../lib/datetime'
 import type { QueryTab } from '../../state/store'
 import { runQuery, syncTextToVqb, toggleSort } from '../../state/queryActions'
@@ -27,7 +27,7 @@ import './views.css'
 
 const TABLE_COMMANDS = ['table.edit', 'table.parent', 'table.delete', 'table.copyValue', 'table.copyRows', 'table.find', 'table.selectAll'] as const
 
-const ROW_H = 26
+const MIN_ROW_H = 26
 const HEAD_H = 28
 /** Row number of the header for the keyboard focus. */
 const HEADER = -1
@@ -71,10 +71,13 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
   const gridId = useId()
   const closePanel = useCallback(() => setPanel(null), [])
 
+  // The cells use the font size of the editors (Settings → Editor), so the rows grow with it.
+  const fontSize = useStore((s) => s.settings.editorFontSize)
+  const rowH = Math.max(MIN_ROW_H, Math.ceil(fontSize * 1.4) + 8)
   const rowVirtualizer = useVirtualizer({
     count: docs.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW_H,
+    estimateSize: () => rowH,
     overscan: 20,
     // The header stands above the first row, and a horizontal scroll bar covers the end.
     scrollPaddingEnd: HEAD_H + 14
@@ -84,6 +87,8 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
     setFocus(null)
     setEditing(null)
   }, [tab.applied, tab.page, base])
+
+  useEffect(() => rowVirtualizer.measure(), [rowVirtualizer, rowH])
 
   const fullPath = (c: string): string => columnPath(base, c)
   const appliedSort = (tab.applied?.sort ?? {}) as Record<string, { valueOf(): unknown } | number>
@@ -549,11 +554,11 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
         aria-activedescendant={active}
         onKeyDown={onKey}
         onFocus={(e) => {
-          if (e.target === e.currentTarget && !focus && docs.length && columns.length) setFocus({ row: Math.max(0, tab.selection[0] ?? 0), col: 0 })
+          if (e.target === e.currentTarget && docs.length && columns.length) setFocus((f) => f ?? { row: tab.selection[0] ?? 0, col: 0 })
         }}
         style={resize ? { cursor: 'col-resize' } : undefined}
       >
-        <table role="presentation" style={{ width: totalWidth }}>
+        <table role="presentation" style={{ width: totalWidth, '--row-h': `${rowH}px` } as CSSProperties}>
           <colgroup>
             <col style={{ width: ROWNUM_W }} />
             {withGap(
@@ -586,7 +591,7 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
               const row = vr.index
               const sel = tab.selection.includes(row)
               return (
-                <tr key={row} role="row" aria-rowindex={row + 2} aria-selected={sel} className={sel ? 'sel' : ''} style={{ height: ROW_H }}>
+                <tr key={row} role="row" aria-rowindex={row + 2} aria-selected={sel} className={sel ? 'sel' : ''} style={{ height: rowH }}>
                   <td className="rownum" role="rowheader" aria-colindex={1} onMouseDown={(e) => selectRow(tab, row, e, patch)} onContextMenu={(e) => cellMenu(e, row, null)}>
                     {rowOffset + row + 1}
                   </td>

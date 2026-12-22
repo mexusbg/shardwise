@@ -565,7 +565,7 @@ export function QueryTab({ tab }: { tab: Tab }): ReactElement {
             <CollectionToolsButton target={{ connId: tab.connId, db: tab.db, coll: tab.coll, isView: tab.isView }} />
           </span>
         </div>
-        <QueryBar tab={tab} fields={fields} short={stacked} />
+        <QueryBar tab={tab} fields={fields} short={stacked && !tab.skipText && !tab.limitText} />
         <ResultToolbar tab={tab} />
         <PathCrumbs tab={tab} />
         <div className="result-area">

@@ -5,7 +5,7 @@ import { newConnectionConfig } from '@shared/connection'
 
 /**
  * Renders the query tab to HTML without a browser (see navRender.test.ts) and checks names, states and roles. Effects
- * do not run and nothing has a size here, so the rows of the table are not drawn; its header is.
+ * do not run here.
  */
 
 vi.mock('zustand', () => {
@@ -26,6 +26,14 @@ vi.mock('zustand', () => {
   }
   return { create: (init?: never) => (init ? make(init) : make) }
 })
+
+// Without a layout no row would be drawn: here all are.
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: (o: { count: number; estimateSize: (i: number) => number }) => {
+    const items = Array.from({ length: o.count }, (_, index) => ({ index, key: index, start: index * o.estimateSize(index), end: (index + 1) * o.estimateSize(index), size: o.estimateSize(index) }))
+    return { getVirtualItems: () => items, getTotalSize: () => items.at(-1)?.end ?? 0, measure: () => {}, measureElement: () => {}, scrollToIndex: () => {} }
+  }
+}))
 
 interface Tab {
   id: string
@@ -125,6 +133,30 @@ describe('query tab', () => {
     expect(names(render({ layout: { flat: true, pinned: ['name'], hidden: ['key'] } }))).toEqual(['name', '_id', 'age', 'address.city'])
   })
 
+  it('draws the cells: numbers to the right, missing fields, matches of a search and the selection', () => {
+    const out = render({ selection: [1], find: { text: 'ada', at: 0 } })
+    expect(count(out, /role="row"/g)).toBe(3)
+    expect(count(out, /role="gridcell"/g)).toBe(10)
+    expect(out).toMatch(/<td[^>]*class="[^"]*\bnum\b[^"]*"[^>]*>(?:<[^>]*>)*36/)
+    expect(count(out, /find-at/g)).toBe(1)
+    expect(count(out, /aria-selected="true"/g)).toBe(1)
+    expect(out).toContain('00000000-0000-0000-0000-000000000000')
+    expect(out).toContain('1 of 1')
+  })
+
+  it('draws the table with more columns than fit, and values that are no documents', () => {
+    const wide = Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`f${i}`, i]))
+    expect(count(render({ docs: [wide], layout: { pinned: ['f3'] } }), /role="gridcell"/g)).toBe(90)
+    expect(count(render({ docs: [{ _id: 1, a: 'x' }, { _id: 2 }], tablePath: ['a'] }), /role="gridcell"/g)).toBeGreaterThan(0)
+    store.patchTab(id, { tablePath: [] })
+  })
+
+  it('draws the list with the match of a search', () => {
+    const out = render({ view: 'list', find: { text: 'sofia', at: 0 } })
+    expect(count(out, /role="group" aria-label="Document \d/g)).toBe(2)
+    expect(out).toContain('1 of 1')
+  })
+
   it('says why there is nothing to see', () => {
     expect(render({ docs: [], applied: { filter: { a: 1 }, skip: 0, limit: 0 } })).toContain('Clear the filter')
     const empty = render({ docs: [] })
@@ -171,5 +203,29 @@ describe('menu of a value', () => {
     const items = menu('name', doc)
     for (const label of ['Change Value or Type…', 'Rename…', 'Remove…', 'Add Field…', 'Edit as JSON…', 'New Document…', 'Duplicate…', 'Delete Document…', 'Delete All Matching…']) expect(items.find((i) => i.label === label)?.disabled, label).toBe(true)
     store.useStore.setState({ live: { c1: { connId: 'c1', configId: 'k1', name: 'Local' } } })
+  })
+})
+
+describe('other views and dialogs', () => {
+  it('pipeline editor: takes over the index hint', async () => {
+    const { AggregationView } = await renderer<{ AggregationView: (p: { tab: object }) => ReactElement }>('components/aggregation/AggregationView.tsx')
+    const out = html(h(AggregationView, { tab: { id: 'agg', type: 'tool', kind: 'aggregation', connId: 'c1', db: 'shop', coll: 'users', title: 't', init: { pipeline: '[]', hint: 'age_1' } } }))
+    expect(out).toContain('value="age_1"')
+  })
+
+  it('reference dialogs open and say what they look for', async () => {
+    const { followReference, findReferrersDialog } = await renderer<{ followReference: (t: Tab, path: string, v: unknown, choose: boolean) => Promise<void>; findReferrersDialog: (t: Tab, id: unknown) => void }>('components/references/references.tsx')
+    const { ModalHost } = await renderer<{ ModalHost: () => ReactElement }>('components/Modal.tsx')
+    store.useStore.setState({ collections: { 'c1/shop': [{ name: 'users', type: 'collection' }] } })
+    const tab = store.useStore.getState().tabs.find((t) => t.id === id)!
+    void followReference(tab, 'customerId', docs[0]._id, true)
+    findReferrersDialog(tab, docs[0]._id)
+    await Promise.resolve()
+    await Promise.resolve()
+    const out = html(h(ModalHost))
+    expect(count(out, /role="dialog"/g)).toBe(2)
+    expect(out).toContain('650000000000000000000001')
+    expect(out).toContain('customerId')
+    expect(unnamed(out)).toEqual([])
   })
 })
