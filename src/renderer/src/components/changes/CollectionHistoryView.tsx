@@ -24,7 +24,7 @@ import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
 import { confirmDialog, Modal, openModal, promptDialog } from '../Modal'
 import { showMenu } from '../ContextMenu'
-import { changesApi } from './changesClient'
+import { changesApi, restoreAsking } from './changesClient'
 import { ChangeHistorySettings } from './ChangeHistorySettings'
 import { bytes, fullTime, num, OP_LABEL, relTime, SOURCE_LABEL } from './format'
 import { SensitiveBar, SensitiveCover, useSensitive, useShownError } from '../sensitive/Sensitive'
@@ -175,7 +175,8 @@ function IssueList({ title, items, tone }: { title: string; items: RestorePlan['
   )
 }
 
-function confirmRestore(plan: RestorePlan, what: string, tab: ToolTab): Promise<'safe' | 'force' | null> {
+/** `again`: the documents changed between the question and the answer. */
+function confirmRestore(plan: RestorePlan, what: string, tab: ToolTab, again: boolean): Promise<'safe' | 'force' | null> {
   const conflicts = plan.conflicts.length
   const clean = plan.documents - conflicts
   return openModal<'safe' | 'force' | null>((close) => (
@@ -201,6 +202,7 @@ function confirmRestore(plan: RestorePlan, what: string, tab: ToolTab): Promise<
       }
     >
       <div className="chv-plan">
+        {again && <div role="alert">Somebody changed these documents while this question was open. Nothing is restored yet.</div>}
         <div>
           Restore {what}: <b>{plural(plan.documents, 'document')}</b>
           {plan.records !== plan.documents && <span className="muted"> from {plural(plan.records, 'change')}</span>}.
@@ -393,16 +395,17 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
   const restore = async (sel: RestoreSelection, what: string): Promise<void> => {
     setBusy(true)
     try {
-      const plan = await changesApi.changesRestorePlan(tab.connId, sel)
-      setBusy(false)
-      if (!plan.documents) {
-        toast(plan.skipped.length ? `Nothing to restore: ${plan.skipped[0].reason.toLowerCase()}${plan.skipped.length > 1 ? ` (and ${num(plan.skipped.length - 1)} more)` : ''}` : 'Nothing to restore', 'info')
-        return
-      }
-      const choice = await confirmRestore(plan, what, tab)
-      if (!choice) return
-      setBusy(true)
-      const r = await changesApi.changesRestore(tab.connId, sel, choice === 'force')
+      const r = await restoreAsking(tab.connId, sel, async (plan, again) => {
+        setBusy(false)
+        if (!plan.documents) {
+          toast(plan.skipped.length ? `Nothing to restore: ${plan.skipped[0].reason.toLowerCase()}${plan.skipped.length > 1 ? ` (and ${num(plan.skipped.length - 1)} more)` : ''}` : 'Nothing to restore', 'info')
+          return null
+        }
+        const choice = await confirmRestore(plan, what, tab, again)
+        if (choice) setBusy(true)
+        return choice
+      })
+      if (!r) return
       const parts = [`${plural(r.restored, 'document')} restored`]
       if (r.conflicts.length) parts.push(`${num(r.conflicts.length)} left (${r.conflicts.every((c) => c.unchecked) ? 'could not be checked' : 'changed since'})`)
       if (r.failed.length) parts.push(`${num(r.failed.length)} failed: ${r.failed[0].reason}`)

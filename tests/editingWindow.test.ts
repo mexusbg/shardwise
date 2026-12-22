@@ -63,7 +63,7 @@ interface Store {
   toast: (text: string, kind: string, action?: Toast['action']) => void
 }
 interface Dialogs {
-  saveInPlace: (tabId: string, target: { doc: Doc }, path: string, text: string) => Promise<string>
+  saveInPlace: (tabId: string, target: { doc: Doc }, path: string, text: string) => Promise<unknown>
   editDocumentDialog: (tab: Tab, i: number) => Promise<void>
   editValueDialog: (tab: Tab, i: number, path: string) => void
   insertDocumentDialog: (tab: Tab, text?: string) => void
@@ -219,6 +219,48 @@ describe('a value edited in its cell', () => {
     view.out.finish('Robert')
     await settle()
     expect(dialogs()[0].props).toMatchObject({ typed: 'Robert', why: expect.stringContaining('deleted') })
+  })
+
+  it('keeps the text when saving fails, says why, and can save it later', async () => {
+    const n = { _id: oid(1), qty: new Int32(5) }
+    open([n])
+    // Not a number: nothing is sent.
+    view.out.start(0, 'qty', '5', false)
+    view.out.finish('5o')
+    await settle()
+    expect(saves()).toEqual([])
+    expect(dialogs()[0].props).toMatchObject({ typed: '5o', why: expect.stringMatching(/./) })
+    const box = mountElement(dialogs()[0])
+    const why = (): string => textOf(elements(box.out).find((e) => e.props.role === 'alert'))
+    ;(elements(box.out).find((e) => e.type === 'textarea')!.props.onChange as (e: object) => void)({ target: { value: '50' } })
+    // Refused by the server, then the connection is lost, then it works.
+    for (const reason of ['Document failed validation', 'connection timed out']) {
+      answer = (m) => {
+        if (m === 'saveDocument') throw new Error(reason)
+        return null
+      }
+      press(box.out, 'Save to this document')
+      await settle()
+      expect(why()).toContain(reason)
+    }
+    answer = (m) => (m === 'saveDocument' ? saved({ ...n, qty: new Int32(50) }) : null)
+    press(box.out, 'Save to this document')
+    await settle()
+    expect(dialogs()).toHaveLength(0)
+    expect(Number(tabOf(id).docs![0].qty)).toBe(50)
+    // The dialog has said it all.
+    expect(S.useStore.getState().toasts).toEqual([])
+  })
+
+  it('does not come back with the text when the user kept the other value', async () => {
+    open([bob])
+    view.out.start(0, 'name', 'Bob', true)
+    answer = (m) => (m === 'saveDocument' ? { state: 'conflict', current: { ...bob, name: 'Bobby' }, issues: [], changed: ['name'] } : null)
+    view.out.finish('Robert')
+    await settle()
+    ;(dialogs()[0].props.onDone as (v: boolean) => void)(false)
+    await settle()
+    expect(dialogs()).toHaveLength(0)
   })
 
   it('closes quietly when nothing was typed, and speaks up when the view goes away with typed text', async () => {
@@ -379,6 +421,35 @@ describe('dialogs', () => {
     ;(dialogs()[0].props.onDone as (v: boolean) => void)(true)
     await settle()
     expect(S.useStore.getState().toasts.map((t) => t.text).join(' ')).toContain('Not undone for 1 document')
+  })
+})
+
+describe('restoring over newer changes', () => {
+  it('asks again with the new numbers when more changed during the question', async () => {
+    const id = newTab([ada])
+    const issue = { id: 1, coll: 'shop.users', docId: 1, reason: 'x' }
+    const plan = (n: number): object => ({ records: 9, documents: 9, actions: { replace: 9, reinsert: 0, remove: 0 }, conflicts: Array(n).fill(issue), skipped: [], state: `s${n}` })
+    const result = { restored: 0, conflicts: [], failed: [], skipped: [], batchIds: [] }
+    answer = (m, a) => {
+      if (m === 'changesRestorePlan') return plan(1)
+      if (m === 'changesRestore') return a[3] === 's3' ? { ...result, restored: 9 } : { ...result, changed: plan(3) }
+      return m === 'find' ? { docs: [], issues: {}, ms: 1 } : null
+    }
+    undo.doneToast(tabOf(id), '9 documents modified', { batchId: 'b', recorded: 9 })
+    S.useStore.getState().toasts[0].action!.onClick()
+    const shown = (): string => html(dialogs()[0]).replace(/<[^>]*>/g, '')
+    await settle()
+    expect(shown()).toContain('1 document was changed again')
+    expect(shown()).not.toContain('while this question was open')
+    ;(dialogs()[0].props.onDone as (v: boolean) => void)(true)
+    await settle()
+    expect(shown()).toContain('3 documents were changed again')
+    expect(shown()).toContain('while this question was open')
+    ;(dialogs()[0].props.onDone as (v: boolean) => void)(true)
+    await settle()
+    expect(dialogs()).toHaveLength(0)
+    expect(calls.filter((c) => c.method === 'changesRestore').map((c) => c.args.slice(2))).toEqual([[true, 's1'], [true, 's3']])
+    expect(S.useStore.getState().toasts.at(-1)!.text).toBe('Undone: 9 documents restored')
   })
 })
 

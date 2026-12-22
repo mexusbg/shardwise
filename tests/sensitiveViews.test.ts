@@ -71,9 +71,9 @@ describe('sensitive data: no view is forgotten', () => {
 
   it('who asks for values', () => {
     check(new RegExp(`[aA]pi\\s*\\.\\s*(${VALUES.join('|')})\\(`), {
+      'components/changes/changesClient.ts': 'restoreAsking: CollectionHistoryView covers its question; editing/undo.tsx shows counts, and the reason of a failure goes through the filter for error messages',
       'components/compare/DiffPanel.tsx': IN_RESULTS,
       'components/compare/StructurePanel.tsx': IN_RESULTS,
-      'components/editing/undo.tsx': 'shows counts; the reason of a failure goes through the filter for error messages',
       'components/history/historyActions.tsx': 'reads only the folders of saved queries',
       'components/masking/MaskingView.tsx': IN_PREVIEW,
       'components/profiler/IndexAdvice.tsx': 'names and keys of indexes',

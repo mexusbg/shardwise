@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { MongoBulkWriteError } from 'mongodb'
 import type { AnyBulkWriteOperation, Collection, Document, Filter } from 'mongodb'
 import type { Doc } from '@shared/api'
@@ -56,7 +57,29 @@ interface NsPlan {
   items: Planned[]
 }
 
+interface Built {
+  records: number
+  skipped: RestoreIssue[]
+  plans: NsPlan[]
+}
+
 const issue = (r: ChangeRow, why: string | Conflict): RestoreIssue => ({ id: r.id, coll: `${r.db}.${r.coll}`, docId: r.docId, ...(typeof why === 'string' ? { reason: why } : why) })
+
+function planOf(b: Built): RestorePlan {
+  const plan: RestorePlan = { records: b.records, documents: 0, actions: { replace: 0, reinsert: 0, remove: 0 }, conflicts: [], skipped: b.skipped, state: '' }
+  const states: string[] = []
+  for (const p of b.plans) {
+    for (const i of p.items) {
+      plan.documents++
+      plan.actions[i.action]++
+      if (!i.conflict) continue
+      plan.conflicts.push(issue(i.newest, i.conflict))
+      states.push(`${i.newest.id} ${i.current ? docHash(i.current) : 'gone'}`)
+    }
+  }
+  plan.state = createHash('sha256').update(states.sort().join('\n')).digest('hex')
+  return plan
+}
 
 const DUPLICATE_KEY = 11000
 const JUST_NOW: Conflict = { reason: 'Changed while it was being restored' }
@@ -110,7 +133,7 @@ export class Restorer {
     return detail
   }
 
-  private async build(connId: string, sel: RestoreSelection): Promise<{ records: number; skipped: RestoreIssue[]; plans: NsPlan[] }> {
+  private async build(connId: string, sel: RestoreSelection): Promise<Built> {
     const { configId } = this.owner(connId)
     const rows = this.h.select(sel.ids, sel.batchIds)
     const skipped: RestoreIssue[] = []
@@ -159,23 +182,19 @@ export class Restorer {
   }
 
   async plan(connId: string, sel: RestoreSelection): Promise<RestorePlan> {
-    const b = await this.build(connId, sel)
-    const plan: RestorePlan = { records: b.records, documents: 0, actions: { replace: 0, reinsert: 0, remove: 0 }, conflicts: [], skipped: b.skipped }
-    for (const p of b.plans) {
-      for (const i of p.items) {
-        plan.documents++
-        plan.actions[i.action]++
-        if (i.conflict) plan.conflicts.push(issue(i.newest, i.conflict))
-      }
-    }
-    return plan
+    return planOf(await this.build(connId, sel))
   }
 
-  async restore(connId: string, sel: RestoreSelection, force: boolean): Promise<RestoreResult> {
+  /** With `force` and the `state` of a plan, nothing is written when the conflicts are not the ones of that plan. */
+  async restore(connId: string, sel: RestoreSelection, force: boolean, state?: string): Promise<RestoreResult> {
     const cfg = this.h.mgr.config(connId)
     if (cfg.readOnly) throw new ReadOnlyError(cfg.name, 'restoring from Change History')
     const b = await this.build(connId, sel)
     const result: RestoreResult = { restored: 0, skipped: b.skipped, conflicts: [], failed: [], batchIds: [] }
+    if (force && state !== undefined) {
+      const now = planOf(b)
+      if (now.state !== state) return { ...result, changed: now }
+    }
     const rec = this.h.forOwner(this.owner(connId), Number.MAX_SAFE_INTEGER)
     for (const p of b.plans) {
       const items = p.items.filter((i) => {

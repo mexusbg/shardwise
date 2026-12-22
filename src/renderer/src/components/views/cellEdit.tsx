@@ -48,7 +48,8 @@ export function useCellEdit(tab: QueryTab, shown: (row: number, path: string) =>
   const row = edit && found >= 0 && shown(found, edit.path) ? found : -1
 
   const commit = async (e: CellEdit, text: string): Promise<void> => {
-    if ((await saveInPlace(tab.id, e, e.path, text)) === 'gone') keepText(tab.id, e, text, GONE)
+    const r = await saveInPlace(tab.id, e, e.path, text)
+    if (typeof r === 'object') keepText(tab.id, e, text, r.failed)
   }
   const finish = (text: string | null): void => {
     const e = latest.current
@@ -110,8 +111,8 @@ export function KeptText({ tabId, target, typed, why: first, close }: { tabId: s
     setBusy(true)
     const r = await saveInPlace(tabId, target, target.path, text)
     setBusy(false)
-    if (r === 'saved') close()
-    else if (r === 'gone') setWhy(GONE)
+    if (typeof r === 'object') setWhy(r.failed)
+    else if (r === 'saved') close()
   }
   return (
     <Modal

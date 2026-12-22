@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { request } from 'http'
 import { mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
@@ -6,6 +6,7 @@ import { join } from 'path'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { EJSON, ObjectId } from 'bson'
 import { MongoClient } from 'mongodb'
+import type { Collection } from 'mongodb'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ConnectionManager } from '../src/main/mongo/manager'
@@ -18,6 +19,7 @@ import { newConnectionConfig, parseUri } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import type { ApprovalRequest, McpLogEntry } from '@shared/mcpApi'
 import type { ChangeEntry, ConnRecorder } from '../src/main/changes/recorder'
+import { between } from './helpers/between'
 
 const TOKEN = 'test-token-0123456789'
 const DB = 'shop'
@@ -36,7 +38,14 @@ const clients: Client[] = []
 /** Change History entries handed to the bridge's recorder. */
 const recorded: ChangeEntry[] = []
 const recorder = (): ConnRecorder => ({
-  begin: () => ({ id: 'b', cap: 1e6, remaining: 1e6, truncated: false, add: (es: ChangeEntry[]) => void recorded.push(...es), marker: () => {} })
+  begin: () => {
+    const add = (es: ChangeEntry[]): void => {
+      recorded.push(...es)
+      batch.recorded += es.length
+    }
+    const batch = { id: 'b', cap: 1e6, remaining: 1e6, truncated: false, recorded: 0, add, marker: () => {} }
+    return batch
+  }
 })
 
 const base: Omit<McpStartOptions, 'port'> = { token: TOKEN, allowWrites: false, maxDocs: 50, autoConnect: false }
@@ -359,6 +368,75 @@ describe('MCP bridge: write tools', () => {
     expect(r.isError).toBe(true)
     expect(await direct.db(DB).collection('dupes').countDocuments()).toBe(2)
     expect(recorded.map((e) => [e.op, Number(e.docId)])).toEqual([['insert', 1]])
+  })
+
+  describe('writes to the first match', () => {
+    type Seat = { _id: number } & Record<string, unknown>
+    const seats = (): Collection<Seat> => direct.db(DB).collection<Seat>('seats')
+    const at = { connection: 'Local', database: DB, collection: 'seats' }
+    const row = (r: ToolResult): Record<string, unknown> => JSON.parse(text(r)) as Record<string, unknown>
+    /** Somebody else changes the collection after the server looked for the first match. */
+    const meanwhile = (change: () => Promise<unknown>): void => {
+      const c = between(seats(), 'findOne', change)
+      vi.spyOn(mgr, 'get').mockReturnValue({ db: () => ({ collection: () => c }) } as unknown as MongoClient)
+    }
+    beforeEach(async () => {
+      decide = async () => true
+      await seats().deleteMany({})
+      await seats().insertMany([{ _id: 1, state: 'free', tags: ['a', 'b'] }, { _id: 2, state: 'free', tags: ['b'] }])
+      recorded.length = 0
+    })
+    afterEach(() => void vi.restoreAllMocks())
+
+    it('keep the filter, also for the positional operator and a search by distance', async () => {
+      await call(c, 'update_documents', { ...at, filter: { _id: 1, tags: 'b' }, update: { $set: { 'tags.$': 'z' } } })
+      await call(c, 'update_documents', { ...at, filter: { state: 'free', tags: 'b' }, update: { $set: { 'tags.$': 'y' } } })
+      expect((await seats().find().sort({ _id: 1 }).toArray()).map((d) => d.tags)).toEqual([['a', 'z'], ['y']])
+      await seats().insertOne({ _id: 3, at: { type: 'Point', coordinates: [1, 1] } })
+      await seats().createIndex({ at: '2dsphere' })
+      const near = { at: { $near: { $geometry: { type: 'Point', coordinates: [1, 1] }, $maxDistance: 10 } } }
+      expect(row(await call(c, 'update_documents', { ...at, filter: near, update: { $set: { near: true } } }))).toMatchObject({ modifiedCount: 1 })
+      expect(row(await call(c, 'delete_documents', { ...at, filter: near }))).toMatchObject({ deletedCount: 1 })
+      expect(recorded.map((e) => [e.op, Number(e.before!._id)])).toEqual([['update', 1], ['update', 2], ['update', 3], ['delete', 3]])
+    })
+
+    it('take the next match when the first was changed just now', async () => {
+      const taken = (_id: number) => () => seats().updateOne({ _id }, { $set: { state: 'taken' } })
+      meanwhile(taken(1))
+      expect(row(await call(c, 'update_documents', { ...at, filter: { state: 'free' }, update: { $set: { state: 'mine' } } }))).toMatchObject({ matchedCount: 1, modifiedCount: 1 })
+      expect((await seats().find().sort({ _id: 1 }).toArray()).map((d) => d.state)).toEqual(['taken', 'mine'])
+      expect(recorded.map((e) => [e.op, Number(e.before!._id), e.before!.state])).toEqual([['update', 2, 'free']])
+
+      await seats().insertOne({ _id: 3, state: 'mine' })
+      recorded.length = 0
+      vi.restoreAllMocks()
+      meanwhile(taken(2))
+      expect(row(await call(c, 'delete_documents', { ...at, filter: { state: 'mine' } }))).toMatchObject({ deletedCount: 1 })
+      expect((await seats().find().sort({ _id: 1 }).toArray()).map((d) => d.state)).toEqual(['taken', 'taken'])
+      expect(recorded.map((e) => [e.op, Number(e.before!._id)])).toEqual([['delete', 3]])
+    })
+
+    it('say when the change could not be recorded', async () => {
+      const refused = (): Promise<never> => Promise.reject(new Error('not authorized'))
+      meanwhile(refused)
+      expect(row(await call(c, 'update_documents', { ...at, filter: { state: 'free' }, update: { $set: { n: 1 } } }))).toMatchObject({ modifiedCount: 1, changeHistory: expect.stringContaining('Not recorded') })
+      vi.restoreAllMocks()
+      meanwhile(refused)
+      expect(row(await call(c, 'delete_documents', { ...at, filter: { n: 1 } }))).toMatchObject({ deletedCount: 1, changeHistory: expect.stringContaining('Not recorded') })
+      vi.restoreAllMocks()
+      expect(row(await call(c, 'delete_documents', { ...at, filter: { state: 'free' } }))).toEqual({ deletedCount: 1 })
+    })
+
+    it('do not give a new document the _id of one deleted just now', async () => {
+      await seats().deleteOne({ _id: 2 })
+      meanwhile(() => seats().deleteOne({ _id: 1 }))
+      const r = row(await call(c, 'update_documents', { ...at, filter: { state: 'free' }, update: { $set: { n: 1 } }, upsert: true }))
+      expect(r.matchedCount).toBe(0)
+      const now = await direct.db(DB).collection('seats').find().toArray()
+      expect(now).toMatchObject([{ state: 'free', n: 1 }])
+      expect(now[0]._id).not.toBe(1)
+      expect(recorded.map((e) => [e.op, String(e.docId)])).toEqual([['insert', String(now[0]._id)]])
+    })
   })
 
   it('hides write tools again when writes are turned off', async () => {

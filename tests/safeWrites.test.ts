@@ -18,6 +18,7 @@ import { ConnectionManager } from '../src/main/mongo/manager'
 import * as ops from '../src/main/mongo/ops'
 import { DocWriter } from '../src/main/transfer/importer'
 import { encodeBson } from '../src/main/transfer/bsonCodec'
+import { between as betweenCalls } from './helpers/between'
 
 /** Writes that meet a change somebody else made at the same time: it stays, or it is named. */
 
@@ -32,27 +33,9 @@ const DB = 'safe'
 type Row = { _id: number | string } & Record<string, unknown>
 const coll = (name = 't'): Collection<Row> => client.db(DB).collection<Row>(name)
 
-/** Runs `change` right after the first call of `method` on the collection. */
-function between(name: string, method: 'findOne' | 'find' | 'bulkWrite', change: () => Promise<unknown>, when: 'after' | 'before' = 'after'): MongoClient {
-  let done = false
-  const real = coll(name)
-  const proxy = new Proxy(real, {
-    get: (t, k) => {
-      const v = Reflect.get(t, k, t) as unknown
-      if (typeof v !== 'function') return v
-      if (k !== method) return (v as (...a: unknown[]) => unknown).bind(t)
-      return async (...a: unknown[]) => {
-        const run = !done
-        done = true
-        if (run && when === 'before') await change()
-        const r = await (v as (...x: unknown[]) => unknown).apply(t, a)
-        if (run && when === 'after') await change()
-        return r
-      }
-    }
-  })
-  return { db: () => ({ collection: () => proxy }) } as unknown as MongoClient
-}
+/** A client whose collection is changed by somebody else in between, see helpers/between.ts. */
+const between = (name: string, ...how: Parameters<typeof betweenCalls> extends [unknown, ...infer R] ? R : never): MongoClient =>
+  ({ db: () => ({ collection: () => betweenCalls(coll(name), ...how) }) }) as unknown as MongoClient
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create()
@@ -279,6 +262,33 @@ describe('Undo', () => {
       { _id: 3, s: 'old', who: 'nobody' },
       { _id: 'x', other: 1 }
     ])
+  })
+
+  it('writes nothing when more changed than the question said', async () => {
+    const id = await update(3)
+    const sel = { batchIds: [id] }
+    const theirs = (_id: number, who: string): Promise<unknown> => coll().updateOne({ _id }, { $set: { who } })
+    await theirs(1, 'colleague')
+    const asked = await restorer.plan(connId, sel)
+    expect(asked.conflicts).toHaveLength(1)
+
+    await theirs(2, 'colleague')
+    let r = await restorer.restore(connId, sel, true, asked.state)
+    expect([r.restored, r.batchIds]).toEqual([0, []])
+    expect(r.changed!.conflicts.map((c) => Number(c.docId)).sort()).toEqual([1, 2])
+    expect(await coll().countDocuments({ s: 'new' })).toBe(3)
+
+    // The same document once more: as many as before, but not what the user has agreed to.
+    await theirs(1, 'boss')
+    let next = await restorer.restore(connId, sel, true, r.changed!.state)
+    expect(next.changed!.conflicts).toHaveLength(2)
+    await coll().deleteOne({ _id: 1 })
+    next = await restorer.restore(connId, sel, true, next.changed!.state)
+    expect(next.changed!.conflicts.map((c) => c.reason)).toContain('Deleted since this change')
+
+    r = await restorer.restore(connId, sel, true, next.changed!.state)
+    expect([r.restored, r.changed]).toEqual([3, undefined])
+    expect(await coll().find().sort({ _id: 1 }).toArray()).toEqual([0, 1, 2].map((_id) => ({ _id, s: 'old', who: 'nobody' })))
   })
 
   it('works in a collection with a default collation', async () => {
