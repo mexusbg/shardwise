@@ -81,6 +81,8 @@ export interface FieldReport {
   children: FieldReport[]
   /** Set on an object whose keys are data (ids, dates…): how many keys were merged into its `*` child. */
   mapKeys?: number
+  /** There were more keys than that: once a map is recognised, further ones are not counted. */
+  mapKeysCapped?: boolean
   /** The `*` child of a map and everything below it: merged from many keys, so it has no query path. */
   dynamic?: boolean
 }
@@ -117,6 +119,9 @@ interface Acc {
   keyTotal: number
   dynamic: boolean
   mapKeys: number
+  mapKeysCapped: boolean
+  /** Number of children at which the object is checked for being a map while reading. */
+  checkAt: number
   types: Map<BsonTypeName, TypeAcc>
   values: Map<string, { v: unknown; t: BsonTypeName; n: number }>
   capped: boolean
@@ -129,6 +134,10 @@ interface Acc {
 const NUMERIC = new Set<BsonTypeName>(['int', 'long', 'double', 'decimal'])
 /** Elements read per array: element statistics come from the first ones, array lengths stay exact. */
 const MAX_ELEMENTS = 500
+/** Objects with this many keys are merged while reading, so ids used as keys cannot fill the memory. */
+const LIVE_MAP_KEYS = 2000
+/** Longer texts are not compared: a thousand of them per field would be kept in memory. */
+const MAX_TRACKED_TEXT = 4096
 /** Key of the merged child of a map-like object (a real key never starts with NUL). */
 const MAP_CHILD = '\u0000*'
 
@@ -146,6 +155,8 @@ function newAcc(name: string, path: string, queryPath: string, depth: number, is
     keyTotal: 0,
     dynamic: false,
     mapKeys: 0,
+    mapKeysCapped: false,
+    checkAt: LIVE_MAP_KEYS,
     types: new Map(),
     values: new Map(),
     capped: false,
@@ -169,7 +180,7 @@ export function toNumber(v: unknown): number {
 function valueKey(v: unknown, t: BsonTypeName): string | null {
   switch (t) {
     case 'string':
-      return 's' + (v as string)
+      return (v as string).length > MAX_TRACKED_TEXT ? null : 's' + (v as string)
     case 'int':
     case 'long':
     case 'double':
@@ -205,14 +216,53 @@ function range(ta: TypeAcc, x: number): void {
   ta.sum += x
 }
 
-/** Analyse a sample of documents: field paths, types, presence and value statistics. */
+export interface SchemaAnalyzer {
+  add(doc: unknown): void
+  readonly count: number
+  /** The result; nothing can be added afterwards. */
+  report(): SchemaReport
+}
+
+/** Analyse documents: field paths, types, presence and value statistics. */
 export function analyzeSchema(docs: readonly unknown[], opts: SchemaOptions = {}): SchemaReport {
+  const a = schemaAnalyzer(opts)
+  for (const d of docs) a.add(d)
+  return a.report()
+}
+
+/** The same one document at a time, for collections that do not fit into memory. */
+export function schemaAnalyzer(opts: SchemaOptions = {}): SchemaAnalyzer {
   const t0 = performance.now()
   const cap = opts.distinctCap ?? 1000
   const sampleMax = opts.samples ?? 5
   const root = newAcc('', '', '', -1, false)
+  let total = 0
 
-  const visit = (acc: Acc, v: unknown, doc: number): void => {
+  /** Statistics of a key: its own, or those of the map it belongs to. */
+  const childOf = (acc: Acc, k: string): Acc => {
+    const known = acc.children.get(k)
+    if (known) return known
+    const star = acc.children.get(MAP_CHILD)
+    if (star) {
+      acc.mapKeysCapped = true
+      return star
+    }
+    if (acc.children.size >= acc.checkAt) {
+      acc.checkAt *= 2
+      collapseMap(acc, acc === root ? total : acc.docCount)
+      const now = acc.children.get(MAP_CHILD)
+      if (now) {
+        acc.mapKeys++
+        return now
+      }
+    }
+    const c = newAcc(k, acc.path ? `${acc.path}.${k}` : k, acc.queryPath ? `${acc.queryPath}.${k}` : k, acc.depth + 1, false)
+    c.dynamic = acc.dynamic
+    acc.children.set(k, c)
+    return c
+  }
+
+  function visit(acc: Acc, v: unknown, doc: number): void {
     acc.count++
     if (acc.lastDoc !== doc) {
       acc.lastDoc = doc
@@ -252,7 +302,7 @@ export function analyzeSchema(docs: readonly unknown[], opts: SchemaOptions = {}
       if (e) e.n++
       else if (acc.values.size < cap) acc.values.set(key, { v, t, n: 1 })
       else acc.capped = true
-    }
+    } else if (t === 'string') acc.capped = true
     if (acc.samples.length < sampleMax && t !== 'object' && t !== 'array') {
       const sk = key ?? String(acc.samples.length)
       if (!acc.sampleKeys.has(sk)) {
@@ -265,42 +315,31 @@ export function analyzeSchema(docs: readonly unknown[], opts: SchemaOptions = {}
       const o = v as Record<string, unknown>
       const keys = Object.keys(o)
       acc.keyTotal += keys.length
-      for (const k of keys) {
-        let c = acc.children.get(k)
-        if (!c) {
-          const p = acc.path ? `${acc.path}.${k}` : k
-          const q = acc.queryPath ? `${acc.queryPath}.${k}` : k
-          acc.children.set(k, (c = newAcc(k, p, q, acc.depth + 1, false)))
-        }
-        visit(c, o[k], doc)
-      }
+      for (const k of keys) visit(childOf(acc, k), o[k], doc)
     } else if (t === 'array') {
       const arr = v as unknown[]
       if (arr.length) {
-        if (!acc.element) acc.element = newAcc('[]', acc.path ? `${acc.path}.[]` : '[]', acc.queryPath, acc.depth + 1, true)
+        if (!acc.element) {
+          acc.element = newAcc('[]', acc.path ? `${acc.path}.[]` : '[]', acc.queryPath, acc.depth + 1, true)
+          acc.element.dynamic = acc.dynamic
+        }
         for (let i = 0; i < Math.min(arr.length, MAX_ELEMENTS); i++) visit(acc.element, arr[i], doc)
       }
     }
   }
 
-  docs.forEach((d, i) => {
-    if (d && typeof d === 'object' && !Array.isArray(d)) {
-      root.objectCount++
-      const o = d as Record<string, unknown>
-      const keys = Object.keys(o)
-      root.keyTotal += keys.length
-      for (const k of keys) {
-        let c = root.children.get(k)
-        if (!c) root.children.set(k, (c = newAcc(k, k, k, 0, false)))
-        visit(c, o[k], i)
-      }
-    }
-  })
-
-  const total = docs.length
+  const add = (d: unknown): void => {
+    const doc = total++
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return
+    root.objectCount++
+    const o = d as Record<string, unknown>
+    const keys = Object.keys(o)
+    root.keyTotal += keys.length
+    for (const k of keys) visit(childOf(root, k), o[k], doc)
+  }
 
   // Fold `s` (another key's statistics) into `t`. Document counts can only be estimated: capped at `docCap`.
-  const merge = (t: Acc, s: Acc, docCap: number): void => {
+  function merge(t: Acc, s: Acc, docCap: number): void {
     t.count += s.count
     t.docCount = Math.min(docCap, t.docCount + s.docCount)
     t.objectCount += s.objectCount
@@ -340,12 +379,14 @@ export function analyzeSchema(docs: readonly unknown[], opts: SchemaOptions = {}
   }
 
   // An object whose keys are data: keys present in fewer than half of its values are merged into one `*` child.
-  const collapseMap = (acc: Acc, docCap: number): void => {
-    if (!isMapLike(acc.children.size, acc.objectCount, acc.keyTotal)) return
-    const star = newAcc('*', acc.path ? `${acc.path}.*` : '*', acc.queryPath ? `${acc.queryPath}.*` : '*', acc.depth + 1, false)
+  function collapseMap(acc: Acc, docCap: number): void {
+    const live = acc.children.get(MAP_CHILD)
+    if (!live && !isMapLike(acc.children.size, acc.objectCount, acc.keyTotal)) return
+    const star = live ?? newAcc('*', acc.path ? `${acc.path}.*` : '*', acc.queryPath ? `${acc.queryPath}.*` : '*', acc.depth + 1, false)
     star.dynamic = true
     const kept = new Map<string, Acc>()
     for (const [k, c] of acc.children) {
+      if (c === live) continue
       if (c.count * 2 >= acc.objectCount) kept.set(k, c)
       else {
         merge(star, c, docCap)
@@ -362,7 +403,9 @@ export function analyzeSchema(docs: readonly unknown[], opts: SchemaOptions = {}
   let fieldCount = 0
   let mixedCount = 0
 
-  const finish = (acc: Acc, parentCount: number): FieldReport => {
+  const finish = (acc: Acc, parentCount: number, parentDocs: number): FieldReport => {
+    // Documents of merged keys are partly added up, so they can come out too high.
+    if (acc.dynamic) acc.docCount = Math.min(acc.docCount, parentDocs)
     collapseMap(acc, acc.docCount)
     fieldCount++
     const types: TypeStats[] = [...acc.types.entries()]
@@ -399,8 +442,8 @@ export function analyzeSchema(docs: readonly unknown[], opts: SchemaOptions = {}
             .slice(0, topMax)
             .map((e) => ({ value: e.v, type: e.t, count: e.n, pct: e.n / acc.count }))
         : []
-    const children = [...acc.children.values()].map((c) => finish(c, acc.objectCount))
-    if (acc.element) children.unshift(finish(acc.element, acc.count))
+    const children = [...acc.children.values()].map((c) => finish(c, acc.objectCount, acc.docCount))
+    if (acc.element) children.unshift(finish(acc.element, acc.count, acc.docCount))
     return {
       name: acc.name,
       path: acc.path,
@@ -422,15 +465,24 @@ export function analyzeSchema(docs: readonly unknown[], opts: SchemaOptions = {}
       samples: acc.samples,
       children,
       ...(acc.mapKeys ? { mapKeys: acc.mapKeys } : {}),
+      ...(acc.mapKeysCapped ? { mapKeysCapped: true } : {}),
       ...(acc.dynamic ? { dynamic: true } : {})
     }
   }
 
-  collapseMap(root, total)
-  const fields = [...root.children.values()].map((c) => finish(c, root.objectCount))
-  const id = fields.findIndex((f) => f.name === '_id')
-  if (id > 0) fields.unshift(...fields.splice(id, 1))
-  return { docCount: total, fields, fieldCount, mixedCount, ms: performance.now() - t0 }
+  return {
+    add,
+    get count() {
+      return total
+    },
+    report() {
+      collapseMap(root, total)
+      const fields = [...root.children.values()].map((c) => finish(c, root.objectCount, total))
+      const id = fields.findIndex((f) => f.name === '_id')
+      if (id > 0) fields.unshift(...fields.splice(id, 1))
+      return { docCount: total, fields, fieldCount, mixedCount, ms: performance.now() - t0 }
+    }
+  }
 }
 
 /** Depth-first list of every field node. */

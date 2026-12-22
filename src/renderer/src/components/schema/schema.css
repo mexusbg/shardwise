@@ -437,3 +437,44 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Query row, notes and comparison */
+.sx-query {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.sx-query > .cm-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.sx > .obj-msg {
+  margin: 8px 10px 0;
+}
+.sx-field-note.input {
+  width: 100%;
+  height: auto;
+  min-height: 46px;
+  padding: 6px 8px;
+  resize: vertical;
+  line-height: 1.45;
+}
+.sx-diff {
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+button.sx-bar-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  color: inherit;
+  text-align: left;
+}
+button.sx-bar-row:hover {
+  background: var(--bg-hover);
+}

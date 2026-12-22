@@ -533,7 +533,7 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
             <code className="mono selectable">{command}</code>
             <button
               className="btn ghost icon small"
-              title="Copy command"
+              title="Copy command" aria-label="Copy command"
               onClick={() => api.copyText(command).then(() => toast('Command copied', 'success'))}
             >
               <Icon name="copy" size={13} />

@@ -116,7 +116,10 @@ export function createApi(
       mgr.applySaved(saved)
       return saved
     },
-    deleteConnection: (id) => store.deleteConnection(id),
+    deleteConnection: async (id) => {
+      await store.deleteConnection(id)
+      await objects.forgetConnection(id).catch((e) => console.error('Notes of the deleted connection were not removed:', e))
+    },
     setConnectionStarred: (id, starred) => store.setConnectionStarred(id, starred),
     reorderConnections: (ids) => store.reorderConnections(ids),
     exportConnectionsToFile: async (ids, path, o) => {

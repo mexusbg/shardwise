@@ -27,6 +27,7 @@ import { TaskService } from './tasks/service'
 import { Copies } from './copy/copy'
 import { GridFs } from './gridfs/gridfs'
 import { Searches } from './search/search'
+import { effectiveSetting } from '@shared/connection'
 import { Objects } from './objects/service'
 import { ChangeHistory } from './changes/store'
 import { appFetch } from './net/fetch'
@@ -87,7 +88,7 @@ const migrations = new Migrations(manager, secretCodec, app.getPath('userData'),
 const masking = new Masking(manager, emitJob, changes)
 const copies = new Copies(manager, emitJob)
 const gridfs = new GridFs(manager, emitJob)
-const objects = new Objects(manager, app.getPath('userData'))
+const objects = new Objects(manager, app.getPath('userData'), async (connId) => effectiveSetting(manager.config(connId), 'queryTimeoutMS', (await store.getSettings()).queryTimeoutMS))
 const searches = new Searches(manager, (e) => send('search:event', e))
 const shells = new ShellSessions(manager, (sessionId, log) => send('shell:log', { sessionId, log }), undefined, {
   startup: async (connId) => {

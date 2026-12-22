@@ -2,6 +2,8 @@ import type { Doc } from './api'
 import type { CollStats } from './collStats'
 import type { IndexUsageReport } from './indexAdvice'
 import type { DuplicateReport, IndexEditRequest, IndexEditResult, KeyPairs, SavedIndex, WantedIndex } from './indexEdit'
+import type { SchemaReport } from './schema'
+import type { SchemaRequest, SchemaRunResult, SchemaSnapshot } from './schemaRun'
 import type { SearchIndexList, SearchIndexType } from './searchIndexes'
 
 /** Indexes, collections and other database objects. Implemented by src/main/objects/service.ts. */
@@ -9,6 +11,20 @@ export interface ObjectsApi {
   // --- Collections ---
   /** Sizes and counts; what cannot be read is left out with a reason. */
   collectionStats(connId: string, db: string, coll: string): CollStats
+
+  // --- Schema ---
+  /** Reads the documents and describes their fields. Resolves early, with what was read, after schemaStop. */
+  schemaRun(connId: string, db: string, coll: string, req: SchemaRequest, runId: string): SchemaRunResult
+  /** Documents read so far; null when the run is over. */
+  schemaProgress(runId: string): number | null
+  schemaStop(runId: string): void
+  /** Analyses saved in the app, newest first. They hold no values of documents. */
+  schemaSnapshots(connId: string, db: string, coll: string): SchemaSnapshot[]
+  schemaSaveSnapshot(connId: string, db: string, coll: string, name: string, source: string, report: SchemaReport): SchemaSnapshot
+  schemaDeleteSnapshot(connId: string, db: string, coll: string, id: string): void
+  /** Notes of the user by field path, kept in the app. */
+  fieldNotes(connId: string, db: string, coll: string): Record<string, string>
+  setFieldNote(connId: string, db: string, coll: string, path: string, note: string): void
 
   // --- Search indexes (Atlas, or a server with the search process) ---
   searchIndexes(connId: string, db: string, coll: string): SearchIndexList

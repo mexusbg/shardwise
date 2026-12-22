@@ -7,7 +7,7 @@
   align-items: center;
   gap: 6px 8px;
 }
-.obj-control > .cm-host,
+.obj-control > .cm-wrap,
 .obj-control > .input:only-child,
 .obj-control > .select:only-child {
   flex: 1;
