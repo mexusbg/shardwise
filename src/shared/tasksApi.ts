@@ -1,17 +1,18 @@
 import type { ExportRequest, ImportRequest } from './api'
 import type { CompareRequest, CompareSide, SyncRequest } from './compareApi'
+import type { CopyRequest } from './copyApi'
 import type { FromSqlRequest, ToSqlRequest } from './migrationApi'
 import type { MaskRequest, MaskSource, MaskTarget } from './maskingApi'
 
 /**
- * Tasks & scheduler contract: saved import / export / compare-sync / SQL migration / masking jobs, run on demand
+ * Tasks & scheduler contract: saved import / export / compare-sync / SQL migration / masking / copy jobs, run on demand
  * or on a schedule while the app runs. Implemented by `tasksHandlers()` in src/main/tasks/service.ts.
  *
  * Saved tasks reference saved connections by config id; live connection ids are mapped when saving and again
  * (connecting when needed) at run time.
  */
 
-export type TaskKind = 'export' | 'import' | 'compareSync' | 'sqlExport' | 'sqlImport' | 'mask'
+export type TaskKind = 'export' | 'import' | 'compareSync' | 'sqlExport' | 'sqlImport' | 'mask' | 'copy'
 
 export const TASK_KIND_LABELS: Record<TaskKind, string> = {
   export: 'Export',
@@ -19,7 +20,8 @@ export const TASK_KIND_LABELS: Record<TaskKind, string> = {
   compareSync: 'Compare & sync',
   sqlExport: 'Migrate to SQL',
   sqlImport: 'Import from SQL',
-  mask: 'Data masking'
+  mask: 'Data masking',
+  copy: 'Copy'
 }
 
 /** Days of the week as `Date.getDay()`: 0 = Sunday. Times are local `HH:MM`. */
@@ -58,6 +60,7 @@ export type TaskJobInput =
   | { kind: 'sqlExport'; request: ToSqlRequest }
   | { kind: 'sqlImport'; request: FromSqlRequest }
   | { kind: 'mask'; request: MaskRequest }
+  | { kind: 'copy'; request: CopyRequest }
 
 // Saved requests (connection config ids).
 
@@ -78,6 +81,8 @@ export interface SavedMask {
   target: SavedMaskTarget
 }
 
+export type SavedCopy = Omit<CopyRequest, 'source' | 'target'> & { source: WithConfig<CopyRequest['source']>; target: WithConfig<CopyRequest['target']> }
+
 export type TaskJob =
   | { kind: 'export'; request: WithConfig<ExportRequest> }
   | { kind: 'import'; request: WithConfig<ImportRequest> }
@@ -85,6 +90,7 @@ export type TaskJob =
   | { kind: 'sqlExport'; request: WithConfig<ToSqlRequest> }
   | { kind: 'sqlImport'; request: WithConfig<FromSqlRequest> }
   | { kind: 'mask'; request: SavedMask }
+  | { kind: 'copy'; request: SavedCopy }
 
 export interface TaskSettings {
   name: string

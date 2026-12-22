@@ -13,6 +13,7 @@ import { parseUri } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import { advanceSchedule, nextRunAfter, scheduleText, upcomingRuns, validateSchedule } from '@shared/taskSchedule'
 import type { TaskCreate, TaskJobInput, TaskSchedule } from '@shared/tasksApi'
+import type { CopyConflict, CopyRequest } from '@shared/copyApi'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
 import { ConnectionManager } from '../src/main/mongo/manager'
 import { DEFAULT_SETTINGS } from '../src/main/store'
@@ -172,7 +173,8 @@ async function fakeEnv(dir?: string): Promise<FakeEnv> {
     transfers: { startExport: start('export'), startImport: start('import'), cancel: (id: string) => finish(id, 'cancelled') },
     comparisons: { start: start('compare'), startSync: start('sync'), cancel: (id: string) => finish(id, 'cancelled'), dispose: () => {}, summary: () => ({}), plan: async () => ({}) },
     migrations: { startToSql: start('toSql'), startFromSql: start('fromSql'), cancel: () => {} },
-    masking: { start: start('mask'), cancel: () => {} }
+    masking: { start: start('mask'), cancel: () => {} },
+    copies: { start: async () => start('copy')(), cancel: (id: string) => finish(id, 'cancelled') }
   } as unknown as TaskRunners
   const conns: FakeEnv['conns'] = { live: new Map([['live1', 'cfg1']]), connected: [], disconnected: [] }
   const connections: TaskConnections = {
@@ -422,6 +424,61 @@ describe('task service (fake jobs)', () => {
     await env.svc.idle()
     expect((await env.svc.runsOf(t.id))[0]).toMatchObject({ status: 'cancelled' })
     expect(env.notes).toHaveLength(0)
+  })
+
+  const copyJob = (o: Partial<CopyRequest> = {}, conflict: CopyConflict = 'merge'): TaskJobInput => ({
+    kind: 'copy',
+    request: {
+      source: { connId: 'live1', db: 'a' },
+      target: { connId: 'live2', db: 'b' },
+      options: { documents: true, indexes: true, collectionOptions: true, views: true, conflict, batchSize: 1000 },
+      ...o
+    }
+  })
+
+  it('copy: runs with its connections, and never writes the new passwords of users to disk', async () => {
+    env.conns.live.set('live2', 'cfg2')
+    const t = await env.svc.create(exportInput({ job: copyJob({ security: { roles: true, users: [{ user: 'anna', password: 'geheim' }] } }) }))
+    expect(t.configIds).toEqual(['cfg1', 'cfg2'])
+    await env.svc.idle()
+    const raw = await fs.readFile(join(env.dir, 'tasks.json'), 'utf8')
+    expect(raw).not.toMatch(/geheim|live1|live2/)
+    expect(t.request).toMatchObject({ security: { roles: true, users: [] } })
+    await env.svc.runNow(t.id)
+    await env.svc.idle()
+    expect(env.started.map((s) => s.kind)).toEqual(['copy'])
+    expect((await env.svc.runsOf(t.id))[0]).toMatchObject({ status: 'success' })
+  })
+
+  it('copy: deleting target data needs consent when saving, also for a single collection', async () => {
+    env.conns.live.set('live2', 'cfg2')
+    const single = { items: [{ source: 'x', target: 'x', conflict: 'empty' as const }] }
+    for (const job of [copyJob({}, 'drop'), copyJob({}, 'empty'), copyJob(single)]) {
+      await expect(env.svc.create(exportInput({ job }))).rejects.toThrow(/deletes data of the target/)
+    }
+    const ok = await env.svc.create(exportInput({ job: copyJob({ destructiveConsent: true }, 'drop') }))
+    // A file changed by hand does not get around it.
+    ;(ok.request as unknown as CopyRequest).destructiveConsent = false
+    await env.svc.idle()
+    const file = join(env.dir, 'tasks.json')
+    await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('"destructiveConsent":true', '"destructiveConsent":false'))
+    const svc = env.make()
+    await svc.runNow(ok.id)
+    await svc.idle()
+    expect(env.started).toHaveLength(0)
+    expect((await svc.runsOf(ok.id))[0]).toMatchObject({ status: 'error', summary: expect.stringMatching(/deletes data/) })
+  })
+
+  it('copy: a run that ends with problems counts as failed and notifies', async () => {
+    env.conns.live.set('live2', 'cfg2')
+    env.mode.value = 'manual'
+    const t = await env.svc.create(exportInput({ job: copyJob() }))
+    await env.svc.runNow(t.id)
+    await vi.waitFor(() => expect(env.started).toHaveLength(1))
+    env.watcher.feed({ jobId: 'job1', title: 't', done: 1, state: 'done', message: '5 documents copied, 1 failed', problems: 1, problem: '_id 3: too large' })
+    await env.svc.idle()
+    expect((await env.svc.runsOf(t.id))[0]).toMatchObject({ status: 'error', summary: 'Finished with problems: 5 documents copied, 1 failed (_id 3: too large)' })
+    expect(env.notes).toHaveLength(1)
   })
 
   it('opens a connection that is not live and closes it afterwards', async () => {

@@ -4,13 +4,16 @@ import { dirname, join } from 'path'
 import type { ConnectResult, JobProgress } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
+import { deletesTargetData } from '@shared/copyApi'
 import { advanceSchedule, nextRunAfter, validateSchedule } from '@shared/taskSchedule'
 import type { SyncRequest } from '@shared/compareApi'
+import type { CopyRequest } from '@shared/copyApi'
 import type { Task, TaskCreate, TaskInfo, TaskJob, TaskJobInput, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
 import type { Transfers } from '../transfer/jobs'
 import type { Comparisons } from '../compare/compare'
 import type { Migrations } from '../sql/migrations'
 import type { Masking } from '../masking/masking'
+import type { Copies } from '../copy/copy'
 import { jobConfigIds, toLiveJob, toSavedJob } from './convert'
 import type { JobWatcher } from './jobWatcher'
 import { assertJobWritable } from '../mongo/readOnly'
@@ -34,6 +37,7 @@ export interface TaskRunners {
   comparisons: Pick<Comparisons, 'start' | 'summary' | 'plan' | 'startSync' | 'cancel' | 'dispose'>
   migrations: Pick<Migrations, 'startToSql' | 'startFromSql' | 'cancel'>
   masking: Pick<Masking, 'start' | 'cancel'>
+  copies: Pick<Copies, 'start' | 'cancel'>
 }
 
 export interface TaskNotification {
@@ -188,6 +192,7 @@ export class TaskService {
     await this.load()
     const { job, ...settings } = input
     this.checkSettings(settings)
+    if (job.kind === 'copy') assertCopyConsent(job.request)
     const saved = toSavedJob(job, (connId) => this.o.connections.config(connId).id)
     const now = new Date()
     const t = {
@@ -401,12 +406,14 @@ export class TaskService {
     }
   }
 
-  private async job(a: Active, title: string, start: () => string, cancel: (jobId: string) => void): Promise<JobProgress> {
+  private async job(a: Active, title: string, start: () => string | Promise<string>, cancel: (jobId: string) => void): Promise<JobProgress> {
     if (a.cancelled) throw new Cancelled()
     this.step(a, title)
-    const jobId = start()
+    const jobId = await start()
     a.jobId = jobId
     a.cancelJob = () => cancel(jobId)
+    // Cancelled while the job was being prepared.
+    if (a.cancelled) cancel(jobId)
     this.changed(a.run.taskId)
     const p = await this.o.watcher.wait(jobId)
     a.jobId = null
@@ -418,8 +425,8 @@ export class TaskService {
   }
 
   private async dispatch(j: TaskJobInput, a: Active): Promise<string> {
-    const { transfers, comparisons, migrations, masking } = this.o.runners
-    if (j.kind === 'import' || j.kind === 'sqlImport' || j.kind === 'mask') assertJobWritable(j, (connId) => this.o.connections.config(connId))
+    const { transfers, comparisons, migrations, masking, copies } = this.o.runners
+    if (j.kind === 'import' || j.kind === 'sqlImport' || j.kind === 'mask' || j.kind === 'copy') assertJobWritable(j, (connId) => this.o.connections.config(connId))
     const tCancel = (id: string): void => transfers.cancel(id)
     switch (j.kind) {
       case 'export':
@@ -432,6 +439,13 @@ export class TaskService {
         return (await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id))).message ?? 'Import finished'
       case 'mask':
         return (await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id))).message ?? 'Masking finished'
+      case 'copy': {
+        // Nobody is there to ask: what the user did not agree to when saving is not done.
+        assertCopyConsent(j.request)
+        const p = await this.job(a, 'Copying…', () => copies.start(j.request), (id) => copies.cancel(id))
+        if (p.problems) throw new Error(`Finished with problems: ${p.message ?? ''}${p.problem ? ` (${p.problem})` : ''}`)
+        return p.message ?? 'Copy finished'
+      }
       case 'compareSync': {
         const r = j.request
         const cCancel = (id: string): void => comparisons.cancel(id)
@@ -455,6 +469,10 @@ export class TaskService {
       }
     }
   }
+}
+
+function assertCopyConsent(r: CopyRequest): void {
+  if (deletesTargetData(r) && !r.destructiveConsent) throw new Error('This copy deletes data of the target on every run. Save it as a task again and confirm that')
 }
 
 async function readFile<T>(path: string): Promise<T | null> {

@@ -1,6 +1,6 @@
 import { existsSync } from 'fs'
 import { join } from 'path'
-import { app, BrowserWindow, ipcMain, Menu, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
 import type { ApiEvents, ApiMethod, ApiResponse, JobProgress } from '@shared/api'
 import { createApi } from './api'
@@ -18,6 +18,7 @@ import { Masking } from './masking/masking'
 import { AiService, AiSettingsStore } from './ai'
 import { McpService, mcpHandlers } from './mcp/service'
 import { flushSync as flushHistory, QueryLibrary } from './history'
+import { QuitGuard, RunningJobs } from './quitGuard'
 import { loadWindowState, trackWindowState } from './windowState'
 import { migrateLegacyProfile } from './legacyProfile'
 import { JobWatcher } from './tasks/jobWatcher'
@@ -53,8 +54,11 @@ if (process.platform === 'win32') app.setAppUserModelId('net.fidweb.shardwise')
 
 /** Every job progress event also feeds the watcher that scheduled tasks wait on. */
 const jobWatcher = new JobWatcher()
+const runningJobs = new RunningJobs()
+const quitGuard = new QuitGuard(app, dialog, runningJobs, () => mainWindow)
 const emitJob = (p: JobProgress): void => {
   jobWatcher.feed(p)
+  runningJobs.feed(p)
   send('job:progress', p)
 }
 
@@ -105,7 +109,7 @@ const tasks = new TaskService({
   userData: app.getPath('userData'),
   connections: manager,
   getConnection: (id) => store.getConnection(id),
-  runners: { transfers, comparisons, migrations, masking },
+  runners: { transfers, comparisons, migrations, masking, copies },
   watcher: jobWatcher,
   emit: (taskId) => send('tasks:changed', { taskId }),
   notify: (n) => {
@@ -171,6 +175,7 @@ function createWindow(): void {
   if (state.maximized) mainWindow.maximize()
   trackWindowState(mainWindow, app.getPath('userData'))
   mainWindow.on('ready-to-show', () => mainWindow?.show())
+  mainWindow.on('close', quitGuard.windowClose)
   mainWindow.on('closed', () => (mainWindow = null))
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) void shell.openExternal(url)
@@ -231,7 +236,8 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
+  if (quitGuard.beforeQuit(e)) return
   void manager.closeAll()
   transfers.cleanupSync()
   playground.cancelAll()
