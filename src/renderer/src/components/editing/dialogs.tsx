@@ -288,8 +288,8 @@ async function showSaved(tab: QueryTab, id: unknown, r: Extract<SaveDocumentResu
   else await refreshPage(tab.id)
 }
 
-/** `gone`: the document does not exist any more. */
-export type ValueSaved = 'saved' | 'not saved' | 'gone'
+/** `declined`: the user kept the value of somebody else. `failed`: why it was not saved; GONE when the document does not exist any more. */
+export type ValueSaved = 'saved' | 'declined' | { failed: string }
 export const GONE = 'Not saved: the document was deleted meanwhile.'
 
 /**
@@ -304,7 +304,7 @@ async function saveValue(tab: QueryTab, target: EditTarget, path: string, value:
   try {
     let r = await save()
     while (r.state === 'conflict') {
-      if (!r.current) return 'gone'
+      if (!r.current) return { failed: GONE }
       const now = hasPath(r.current, path) ? shellText(getPath(r.current, path)) : null
       const ok = await confirmDialog({
         title: 'Changed by someone else',
@@ -318,7 +318,7 @@ async function saveValue(tab: QueryTab, target: EditTarget, path: string, value:
       })
       if (!ok) {
         await reloadById(tab.id, doc._id)
-        return 'not saved'
+        return 'declined'
       }
       known = getPath(r.current, path)
       r = await save()
@@ -330,8 +330,7 @@ async function saveValue(tab: QueryTab, target: EditTarget, path: string, value:
     }
     return 'saved'
   } catch (e) {
-    toast(errorText(e), 'error')
-    return 'not saved'
+    return { failed: errorText(e) }
   }
 }
 
@@ -340,11 +339,13 @@ const cut = (s: string): string => (s.length > 120 ? `${s.slice(0, 120)}…` : s
 /** Save a value typed into an in-place editor, keeping the original type. `target`: from when the editor was opened. */
 export async function saveInPlace(tabId: string, target: EditTarget, path: string, text: string): Promise<ValueSaved> {
   const tab = getTab(tabId)
-  if (!tab || !guardPath(tab, target, path)) return 'not saved'
+  if (!tab) return { failed: 'Not saved: the tab is closed.' }
+  const blocked = pathEditBlocked(tab, target, path)
+  if (blocked) return { failed: blocked }
   const old = getPath(target.doc, path)
   const t = bsonTypeOf(old)
   const type: EditableType = isEditableType(t) ? t : 'string'
-  if (type === 'array' || type === 'object') return 'not saved'
+  if (type === 'array' || type === 'object') return { failed: 'Arrays and objects cannot be changed in a cell. Use Edit Document (JSON) instead.' }
   const uuids = uuidOrderOf(tab.connId)
   // Nothing typed: nothing to write, also for values whose text is not exact.
   if (text === editText(old, uuids)) return 'saved'
@@ -352,8 +353,7 @@ export async function saveInPlace(tabId: string, target: EditTarget, path: strin
   try {
     value = parseLike(text, type, old, uuids)
   } catch (e) {
-    toast(errorText(e), 'error')
-    return 'not saved'
+    return { failed: errorText(e) }
   }
   if (sameValue(old, value)) return 'saved'
   return saveValue(tab, target, path, value)
@@ -401,7 +401,7 @@ function EditValueBody({ tab, docIndex, path, onDone }: { tab: QueryTab; docInde
     }
     const done = await saveValue(tab, editTarget(tab, docIndex), path, value)
     if (done === 'saved') onDone()
-    else if (done === 'gone') setErr(`${GONE} Copy the text if you need it.`)
+    else if (done !== 'declined') setErr(done.failed === GONE ? `${GONE} Copy the text if you need it.` : done.failed)
   }
 
   return (
@@ -524,8 +524,8 @@ function FieldOpBody({ tab, kind, path, docIndex, onDone }: { tab: QueryTab; kin
     if (!guardPath(tab, target, p)) return
     if (target && op.kind === 'set') {
       const done = await saveValue(tab, target, p, op.value)
-      if (done === 'gone') setErr(GONE)
-      if (done !== 'saved') return
+      if (done === 'declined') return
+      if (done !== 'saved') return setErr(done.failed)
     } else if (!(await applyFieldOp(tab, scopeOf(tab, scope, docIndex), op, docIndex))) return
     onDone()
   }
@@ -605,7 +605,8 @@ export function fieldOpDialog(tab: QueryTab, kind: 'set' | 'add' | 'rename' | 'r
 export async function setNullInPlace(tab: QueryTab, docIndex: number, path: string): Promise<void> {
   const target = editTarget(tab, docIndex)
   if (!canWrite(tab) || !guardPath(tab, target, path)) return
-  if ((await saveValue(tab, target, path, null)) === 'gone') toast(GONE, 'error')
+  const done = await saveValue(tab, target, path, null)
+  if (typeof done === 'object') toast(done.failed, 'error')
 }
 
 // ---------------------------------------------------------------------------
