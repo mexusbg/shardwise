@@ -24,15 +24,15 @@ export const VALUE_COLOR_TYPES: { key: ValueColorKey; label: string; sample: str
 /** Must match the `--t-*` values in styles.css. */
 export const DEFAULT_VALUE_COLORS: Record<ThemeName, Record<ValueColorKey, string>> = {
   light: {
-    string: '#086b35',
-    number: '#0b5cad',
-    bool: '#7a2df0',
-    date: '#944808',
-    oid: '#b3266b',
-    null: '#5c6370',
-    object: '#505866',
-    regex: '#855800',
-    binary: '#6b5b95'
+    string: '#086632',
+    number: '#0b58a6',
+    bool: '#6d28d7',
+    date: '#8d4408',
+    oid: '#a42362',
+    null: '#525964',
+    object: '#444b57',
+    regex: '#795000',
+    binary: '#5e5083'
   },
   dark: {
     string: '#7ee2a8',

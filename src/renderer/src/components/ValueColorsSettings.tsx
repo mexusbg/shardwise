@@ -4,7 +4,7 @@ import { DEFAULT_VALUE_COLORS, normalizeValueColors, VALUE_COLOR_TYPES, valueCol
 import type { ThemeName, ValueColorKey } from '@shared/valueColors'
 
 const THEMES: { theme: ThemeName; label: string; bg: string }[] = [
-  { theme: 'light', label: 'Light theme', bg: '#ffffff' },
+  { theme: 'light', label: 'Light theme', bg: '#e6e8eb' },
   { theme: 'dark', label: 'Dark theme', bg: '#1e1f22' }
 ]
 

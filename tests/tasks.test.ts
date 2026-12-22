@@ -688,6 +688,17 @@ describe('task service (MongoDB)', () => {
     await svc.idle()
     expect((await svc.runsOf(real.id))[0].summary).toMatch(/^Already in sync/)
 
+    // A chosen field that no document has: equal keys alone are no success.
+    const request = job.request as Extract<TaskJobInput, { kind: 'compareSync' }>['request'] & { compare: object }
+    const only = async (...paths: string[]) => {
+      const task = await svc.create({ ...base, name: paths.join(), job: { ...job, request: { ...request, dryRun: false, compare: { ...request.compare, fields: { mode: 'include', paths } } } } as TaskJobInput })
+      await svc.runNow(task.id)
+      await svc.idle()
+      return (await svc.runsOf(task.id))[0]
+    }
+    expect(await only('nmae')).toMatchObject({ status: 'problems', summary: expect.stringMatching(/^Nothing was compared: no document has the chosen fields \(nmae\)/) })
+    expect(await only('n', 'nmae')).toMatchObject({ status: 'success', summary: expect.stringMatching(/^Already in sync .*Not found in any document: nmae$/) })
+
     // A document the target refuses makes the run fail, also when others were written.
     await client.db('shop').collection('copy').deleteMany({ n: { $gte: 8 } })
     await client.db('shop').command({ collMod: 'copy', validator: { n: { $ne: 9 } } })

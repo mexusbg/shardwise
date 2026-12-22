@@ -768,11 +768,16 @@ export class TaskService {
           const failed = rows.filter((x) => x.state === 'error' || (r.set?.pairs && (x.state === 'source' || x.state === 'target')))
           if (r.set && !done.length && !failed.length) throw new Plain(`No collection exists in both ${source.db} and ${target.db}`)
           // The pairs that could be compared are still synced; the run ends with problems.
+          // Chosen fields that no document has: without them, equal keys say nothing about the documents.
+          const blind = done.filter((x) => x.counts!.notCompared)
+          const absent = [...new Set(done.flatMap((x) => x.counts!.notFound ?? []))]
+          if (absent.length) a.log.push(`Not found in any document: ${absent.join(', ')}`)
           const finish = (text: string, problems?: number): string => {
             const why = a.sensitive ? '' : ` (${failed[0]?.source ?? failed[0]?.target}: ${failed[0]?.error ?? failed[0]?.note})`
             if (failed.length) throw new (done.length ? Problems : Plain)(`${failed.length} of ${rows.length} pairs could not be compared${why}. ${text}`)
+            if (blind.length) throw new Problems(`${r.set ? `Nothing was compared in ${blind.length} of ${rows.length} pairs` : 'Nothing was compared'}: no document has the chosen fields (${absent.join(', ')}). ${text}`)
             if (problems) throw new Problems(text)
-            return text
+            return absent.length ? `${text}. Not found in any document: ${absent.join(', ')}` : text
           }
           if (!r.sync.insertMissing && !r.sync.deleteExtra && r.sync.overwrite === 'none') return finish(`Compared: ${counts}`)
           const plans = r.set ? await comparisons.setPlan({ ...r.sync, setJobId: cmp.jobId, jobIds }) : [await comparisons.plan({ ...r.sync, compareJobId: cmp.jobId })]
@@ -781,7 +786,7 @@ export class TaskService {
           a.log.push(`Sync plan: ${planText}`)
           if (r.dryRun) return finish(`Dry run: ${planText}; nothing written (${counts})`)
           const todo = plans.flatMap((p, i) => (p.inserts || p.updates || p.deletes ? [jobIds[i]] : []))
-          if (!todo.length) return finish(`Already in sync (${counts})`)
+          if (!todo.length) return finish(blind.length ? counts : `Already in sync (${counts})`)
           const sync = await this.job(a, 'Syncing…', () => (r.set ? comparisons.startSetSync({ ...r.sync, setJobId: cmp.jobId, jobIds: todo }) : comparisons.startSync({ ...r.sync, compareJobId: cmp.jobId })), cCancel)
           // Documents were refused or changed in between: the run must not look like a success.
           return finish(sync.message ?? `Synced: ${planText}`, sync.problems)
