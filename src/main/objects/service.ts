@@ -6,6 +6,7 @@ import type { DroppedIndexes } from '../mongo/indexEdit'
 import { indexUsageReport } from '../mongo/indexes'
 import { IndexSafety } from '../mongo/indexSafety'
 import { memberReader } from '../mongo/members'
+import * as search from '../mongo/searchIndexes'
 
 type Handlers = { [K in keyof ObjectsApi]: (...args: Parameters<ObjectsApi[K]>) => Promise<ReturnType<ObjectsApi[K]>> | ReturnType<ObjectsApi[K]> }
 
@@ -29,6 +30,10 @@ export class Objects {
     const { mgr, safety } = this
     return {
       collectionStats: (connId, db, coll) => collectionStats(mgr.get(connId), db, coll),
+      searchIndexes: (connId, db, coll) => search.listSearchIndexes(mgr.get(connId), db, coll),
+      searchIndexCreate: (connId, db, coll, name, type, definition) => search.createSearchIndex(mgr.get(connId), db, coll, name, type, definition),
+      searchIndexUpdate: (connId, db, coll, name, definition) => search.updateSearchIndex(mgr.get(connId), db, coll, name, definition),
+      searchIndexDrop: (connId, db, coll, name) => search.dropSearchIndex(mgr.get(connId), db, coll, name),
       indexUsage: (connId, db, coll) => indexUsageReport(mgr.get(connId), db, coll, memberReader(mgr.config(connId))),
       indexCreate: (connId, db, coll, index) => createWanted(mgr.get(connId), db, coll, index),
       indexEdit: (connId, db, coll, req) => editIndex(mgr.get(connId), db, coll, req, this.dropped(connId)),

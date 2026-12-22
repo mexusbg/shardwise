@@ -344,3 +344,22 @@
   font-weight: 600;
   user-select: text;
 }
+.obj-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.obj-table .obj-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.obj-actions .btn + .btn {
+  margin-left: 6px;
+}
+.obj-def {
+  margin: 6px 0 2px;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+}

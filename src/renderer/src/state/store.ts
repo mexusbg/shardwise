@@ -154,7 +154,7 @@ export interface PlaygroundTab extends TabBase {
 }
 
 /** Phase 2 tools. Each view keeps its own working state while the tab stays mounted. */
-export type ToolKind = 'aggregation' | 'indexes' | 'shell' | 'queries' | 'schema' | 'sql' | 'users' | 'compare' | 'migration' | 'masking' | 'reschema' | 'history' | 'tasks' | 'gridfs' | 'search' | 'server' | 'collstats' | 'validation'
+export type ToolKind = 'aggregation' | 'indexes' | 'shell' | 'queries' | 'schema' | 'sql' | 'users' | 'compare' | 'migration' | 'masking' | 'reschema' | 'history' | 'tasks' | 'gridfs' | 'search' | 'server' | 'collstats' | 'validation' | 'searchindexes'
 
 export interface ToolTab extends TabBase {
   kind: ToolKind
@@ -169,7 +169,7 @@ export interface ToolTab extends TabBase {
 
 export type AnyTab = QueryTab | ProfilerTab | PlaygroundTab | ToolTab
 
-const TOOL_KINDS: string[] = ['aggregation', 'indexes', 'shell', 'queries', 'schema', 'sql', 'users', 'compare', 'migration', 'masking', 'reschema', 'history', 'tasks', 'gridfs', 'search', 'server', 'collstats', 'validation']
+const TOOL_KINDS: string[] = ['aggregation', 'indexes', 'shell', 'queries', 'schema', 'sql', 'users', 'compare', 'migration', 'masking', 'reschema', 'history', 'tasks', 'gridfs', 'search', 'server', 'collstats', 'searchindexes', 'validation']
 export const isToolTab = (t: AnyTab): t is ToolTab => TOOL_KINDS.includes(t.kind)
 
 export interface ToastAction {
@@ -722,6 +722,8 @@ export const openSearchTab = (connId: string, db: string): string => openToolTab
 export const openServerStatusTab = (connId: string): string => openToolTab({ kind: 'server', connId, db: 'admin', title: toolTitle('server'), icon: 'activity' }, true)
 
 export const openCollstatsTab = (connId: string, db: string, coll?: string): string => openToolTab({ kind: 'collstats', connId, db, coll, title: toolTitle('collstats', { coll }), icon: 'count' }, true)
+
+export const openSearchindexesTab = (connId: string, db: string, coll: string): string => openToolTab({ kind: 'searchindexes', connId, db, coll, title: toolTitle('searchindexes', { coll }), icon: 'search' }, true)
 
 export const openValidationTab = (connId: string, db: string, coll: string): string =>
   openToolTab({ kind: 'validation', connId, db, coll, title: toolTitle('validation', { coll }), icon: 'shield' }, true)

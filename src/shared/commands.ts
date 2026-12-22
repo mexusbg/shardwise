@@ -31,6 +31,7 @@ const DEFS = [
   { id: 'tool.schema', label: TOOL_NAMES.schema, category: 'Tools', scope: 'global', keys: [], keywords: 'analysis fields types' },
   { id: 'tool.validation', label: TOOL_NAMES.validation, category: 'Tools', scope: 'global', keys: [], keywords: 'rules json schema' },
   { id: 'tool.collstats', label: TOOL_NAMES.collstats, category: 'Tools', scope: 'global', keys: [], keywords: 'size storage documents space disk' },
+  { id: 'tool.searchindexes', label: TOOL_NAMES.searchindexes, category: 'Tools', scope: 'global', keys: [], keywords: 'atlas vector full text lucene' },
   { id: 'tool.compare', label: TOOL_NAMES.compare, category: 'Tools', scope: 'global', keys: [], keywords: 'diff difference' },
   { id: 'tool.masking', label: TOOL_NAMES.masking, category: 'Tools', scope: 'global', keys: [], keywords: 'anonymize' },
   { id: 'tool.reschema', label: TOOL_NAMES.reschema, category: 'Tools', scope: 'global', keys: [], keywords: 'rename move fields reschema' },
