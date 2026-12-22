@@ -37,6 +37,7 @@ import { Icon } from '../Icon'
 import { StageList } from './StageList'
 import type { StageCount, StageListActions } from './StageList'
 import { AggExplain, DocsView, ViewSwitch, docsTab } from './AggResults'
+import { openCopyResultDialog } from '../copy/CopyResultDialog'
 import { explainStageWithAi, generatePipelineDialog } from '../ai/AiActions'
 import './aggregation.css'
 
@@ -535,6 +536,15 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
     }
   }
 
+  const copyToCollection = (): void => {
+    const docs = enabledDocs()
+    if (!docs || !checkOptions()) return
+    const out = docs.map((d) => Object.keys(d)[0]).find((op) => OUTPUT_STAGES.has(op))
+    if (out) return toast(`The pipeline writes its result itself (${out}). Turn this stage off to copy the result.`, 'error')
+    const { allowDiskUse, collation: c } = aggOpts()
+    void openCopyResultDialog({ kind: 'aggregate', connId, db, coll, pipeline: docs, allowDiskUse, collation: c })
+  }
+
   const copyShell = (): void => {
     const o = aggOpts()
     void api.copyText(shellCommand(coll, stages, { ...o })).then(() => toast('Shell code copied', 'success'))
@@ -794,6 +804,9 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
         <span className="spacer" />
         <button className="btn ghost small" onClick={copyShell} title="Copy db.getCollection(…).aggregate([…]) to the clipboard">
           <Icon name="copy" size={13} /> Copy code
+        </button>
+        <button className="btn ghost small" onClick={copyToCollection} disabled={!live || !ready} title="Copy the whole result into a collection, also on another connection">
+          <Icon name="paste" size={13} /> Copy to collection…
         </button>
         <button className="btn ghost small" onClick={() => void savePipeline()} title="Save the pipeline to the Query Library">
           <Icon name="bookmark" size={13} /> Save…

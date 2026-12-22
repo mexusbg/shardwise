@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { JobProgress } from '@shared/api'
-import { announcement, elapsedMs, jobOutcome, jobPercent, jobText, remainingMs, remainingText, summary, timeText, trackJob } from '../src/renderer/src/lib/jobProgress'
+import { announcement, elapsedMs, jobOutcome, jobPercent, jobText, remainingMs, remainingText, summary, timeText, trackJob } from '@shared/jobProgress'
 
 const job = (o: Partial<JobProgress> = {}): JobProgress => ({ jobId: 'j', title: 'Copy a', done: 0, state: 'running', ...o })
 

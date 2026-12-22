@@ -1,18 +1,40 @@
-/* ---------- Copy / paste collections & databases ---------- */
+/* ---------- Copy / paste collections & databases, query results, indexes ---------- */
 
 .cp {
-  --cp-src: var(--accent);
-  --cp-tgt: var(--t-bool);
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
+.cp section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .cp-label {
+  margin: 0;
+  padding: 0;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  color: var(--text-3);
+  color: var(--text-2);
+}
+.cp-optional {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+}
+.cp-hint {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.cp-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
 }
 
 .cp-flow {
@@ -26,39 +48,33 @@
   justify-content: center;
   color: var(--text-3);
 }
-.cp-end {
+.cp-end,
+.cp-source {
   display: flex;
   flex-direction: column;
   gap: 5px;
   padding: 9px 11px 10px;
   border: 1px solid var(--border);
-  border-top: 2px solid var(--cp-side);
   border-radius: 8px;
   background: color-mix(in srgb, var(--bg-2) 60%, var(--bg));
   min-width: 0;
-}
-.cp-end.source {
-  --cp-side: var(--cp-src);
-}
-.cp-end.target {
-  --cp-side: var(--cp-tgt);
-}
-.cp-end-label {
-  font-size: 10.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--cp-side);
 }
 .cp-end-conn {
   display: flex;
   align-items: center;
   gap: 6px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.cp-host {
   color: var(--text-2);
   font-size: 12px;
+  flex: 0 100 auto;
+  min-width: 0;
 }
 .cp-end-conn .badge {
   margin-left: auto;
+  flex: none;
 }
 .cp-end-ns {
   display: flex;
@@ -68,13 +84,12 @@
   font-weight: 600;
   min-width: 0;
 }
-.cp-end-ns svg,
-.cp-end-conn svg {
+.cp-end-ns svg {
   flex: none;
   color: var(--text-3);
 }
 .cp-new {
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  background: color-mix(in srgb, var(--ok) 5%, var(--bg));
   color: var(--ok);
 }
 
@@ -96,13 +111,17 @@
   border-bottom: 1px solid var(--border);
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+  color: var(--text-2);
 }
 .cp-list-body {
   max-height: 228px;
   overflow: auto;
+  scrollbar-gutter: stable;
+}
+.cp-list-head {
+  /* Keeps the headings above their columns beside the scroll bar. */
+  overflow: hidden;
+  scrollbar-gutter: stable;
 }
 .cp-row {
   height: 34px;
@@ -115,12 +134,16 @@
   background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
 }
 .cp-row.off .cp-src {
-  opacity: 0.45;
+  color: var(--text-3);
 }
 .cp-src {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+.cp-src .badge {
+  flex: none;
 }
 .cp-type {
   flex: none;
@@ -132,52 +155,64 @@
 .cp-type-timeseries {
   color: var(--t-date);
 }
-.cp-col-arrow {
-  width: 14px;
-  text-align: center;
-  flex: none;
-}
-.cp-col-target {
-  width: 210px;
-  flex: none;
-}
-.cp-col-count {
-  width: 78px;
-  flex: none;
-  text-align: right;
-  font-size: 11.5px;
-}
-.cp-col-state {
-  width: 48px;
+.cp-col-check {
   flex: none;
   display: flex;
-  justify-content: flex-end;
+}
+.cp-col-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.cp-col-count {
+  width: 74px;
+  flex: none;
+  text-align: right;
+}
+.cp-row .cp-col-count {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.cp-col-target {
+  width: 180px;
+  flex: none;
+}
+.cp-col-target .input,
+.cp-col-policy .select {
+  width: 100%;
+}
+.cp-col-now {
+  width: 96px;
+  flex: none;
+}
+.cp-col-policy {
+  width: 138px;
+  flex: none;
 }
 .input.cp-exists {
-  border-color: color-mix(in srgb, var(--warn) 65%, var(--border));
+  border-color: var(--warn);
 }
 .cp-pill {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 9px;
-  line-height: 15px;
+  line-height: 16px;
+  white-space: nowrap;
 }
 .cp-pill.new {
   color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  background: color-mix(in srgb, var(--ok) 5%, var(--bg));
 }
 .cp-pill.warn {
-  color: var(--warn);
+  color: var(--text);
   background: var(--warn-soft);
-}
-.cp-pill.bad {
-  color: var(--danger);
-  background: var(--danger-soft);
 }
 .cp-empty {
   padding: 18px 12px;
   text-align: center;
+}
+.cp-check:empty {
+  display: none;
 }
 
 .cp-filter {
@@ -185,44 +220,47 @@
   flex-direction: column;
   gap: 6px;
 }
-.cp-filter .cp-label .faint {
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 400;
-}
 
 .cp-options {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px 22px;
+  gap: 14px 26px;
   align-items: flex-start;
+}
+.cp fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
 }
 .cp-opt-group {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  min-width: 0;
 }
-.cp-opt-group.grow {
-  flex: 1 1 240px;
+.cp-opt-group .cp-label,
+.cp-conflicts .cp-label {
+  margin-bottom: 7px;
 }
 .cp-conflicts {
+  flex: 1 1 380px;
+}
+.cp-conflict-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
   gap: 6px;
 }
 .cp-conflict {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 28px;
-  padding: 0 9px;
+  min-height: 28px;
+  padding: 3px 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-2);
   cursor: pointer;
   font-size: 12.5px;
-  white-space: nowrap;
 }
 .cp-conflict:hover {
   background: var(--bg-hover);
@@ -234,25 +272,142 @@
 .cp-conflict.on {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--text);
   font-weight: 600;
 }
 .cp-conflict.danger.on {
   border-color: var(--danger);
   background: var(--danger-soft);
-  color: var(--danger);
 }
 .cp-conflict.danger.on input {
   accent-color: var(--danger);
 }
-.cp-batch {
-  width: 96px;
+.cp-conflicts > .cp-hint {
+  margin-top: 7px;
 }
+
+.cp-security {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+}
+.cp-security > :not(:first-child) {
+  margin-left: 21px;
+}
+.cp-users {
+  align-self: stretch;
+  max-height: 170px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.cp-user {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 180px;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.cp-user + .cp-user {
+  border-top: 1px solid var(--border);
+}
+
+.cp-advanced summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  width: fit-content;
+}
+.cp-advanced .cp-fields {
+  margin-top: 8px;
+}
+.cp-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 7px 12px;
+}
+.cp-field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.cp-field svg {
+  flex: none;
+  color: var(--text-3);
+}
+.cp-field .select {
+  min-width: 0;
+}
+.cp-num {
+  width: 96px;
+  flex: none;
+}
+
+.cp-query {
+  margin: 0;
+  max-height: 110px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cp-indexes {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 2px;
+}
+.cp-indexes .check {
+  min-width: 0;
+  font-size: 12.5px;
+}
+.cp-indexes .check > input {
+  flex: none;
+}
+
 .cp-msg {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.cp-msg > .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cp-impact ul,
+.cp-confirm ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  max-height: 140px;
+  overflow: auto;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.cp-impact svg {
+  vertical-align: -2px;
+}
+.cp-confirm dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0 0 10px;
+}
+.cp-confirm dt {
+  color: var(--text-2);
+}
+.cp-confirm dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cp-confirm p {
+  margin: 10px 0 0;
 }
 .cp-foot-summary {
   flex: 1;

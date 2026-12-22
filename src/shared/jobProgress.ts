@@ -1,4 +1,4 @@
-import type { JobProgress } from '@shared/api'
+import type { JobProgress } from './api'
 
 /** What the jobs panel says about a job. No DOM here, so it can be tested. */
 
