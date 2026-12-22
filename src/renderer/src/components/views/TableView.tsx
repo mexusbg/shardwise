@@ -88,7 +88,9 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
     setEditing(null)
   }, [tab.applied, tab.page, base])
 
-  useEffect(() => rowVirtualizer.measure(), [rowVirtualizer, rowH])
+  useEffect(() => {
+    rowVirtualizer.measure()
+  }, [rowVirtualizer, rowH])
 
   const fullPath = (c: string): string => columnPath(base, c)
   const appliedSort = (tab.applied?.sort ?? {}) as Record<string, { valueOf(): unknown } | number>

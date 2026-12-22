@@ -164,7 +164,8 @@ export async function runQuery(tabId: string, page = 0, opts: { keepApplied?: bo
     }
     patchTab(tabId, { loading: true, runStartedAt: Date.now(), stoppedAfterMS: undefined, error: undefined })
     const c = await castQuery(tab, applied.filter)
-    if (stale()) return
+    // Closed or run again in the meantime.
+    if (stale() || !getTab(tabId)) return
     applied = { ...applied, filter: c.filter }
     patchTab(tabId, { casts: c.casts })
   }

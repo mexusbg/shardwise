@@ -310,7 +310,9 @@ function ReferrerRow({ connId, db, row, open }: { connId: string; db: string; ro
     if (run.current) void api.stopRun(run.current).catch(() => {})
     run.current = null
   }, [])
-  useEffect(() => stop, [stop])
+  useEffect(() => {
+    return stop
+  }, [stop])
   const search = async (): Promise<void> => {
     const id = (run.current = crypto.randomUUID())
     setFound({ running: true })
