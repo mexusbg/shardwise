@@ -19,7 +19,7 @@ databases.
 **How it was made.** Shardwise was created mainly with Claude, Anthropic's AI model, under the direction of its
 author.
 
-**How it was tested.** The project has a large automated test suite: about 1,800 unit and integration tests, many of
+**How it was tested.** The project has a large automated test suite: about 1,950 unit and integration tests, many of
 them against a real MongoDB server, and an end-to-end test that clicks through the packaged app on Windows and
 Linux. Some features have only been verified by these automated tests and have not yet been tested in everyday use
 with real-world data. Expect rough edges, especially with unusual data, very large collections and less common
