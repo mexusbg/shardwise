@@ -15,6 +15,7 @@ import type { GridFsApi } from './gridfsApi'
 import type { SearchApi, SearchEvents } from './searchApi'
 import type { Collation } from './collation'
 import type { DocIssue } from './docIssues'
+import type { ReferencesApi } from './referencesApi'
 import type { RunRef } from './queryRuns'
 import type { DelimitedOptions } from './delimited'
 import type { ProxySettings } from './proxy'
@@ -816,7 +817,7 @@ export interface ToolsStatus {
   source?: 'settings' | 'bundled' | 'path' | 'downloaded'
 }
 
-export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi {
+export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi, ReferencesApi {
   // settings
   getSettings(): AppSettings
   getSession(): SavedSession | null

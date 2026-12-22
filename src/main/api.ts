@@ -12,6 +12,7 @@ import { ConnectionManager } from './mongo/manager'
 import * as ops from './mongo/ops'
 import { Binary } from 'bson'
 import { binaryBytes } from '@shared/uuid'
+import { referenceHandlers } from './mongo/references'
 import { QueryRuns } from './mongo/runs'
 import { trackUndo } from './changes/recorder'
 import { Store } from './store'
@@ -341,6 +342,7 @@ export function createApi(
       return files.gridfsSetMetadata(connId, ...a)
     },
     ...searchHandlers(searches),
-    ...changeHistoryHandlers(changes)
+    ...changeHistoryHandlers(changes),
+    ...referenceHandlers(runs, (connId) => mgr.get(connId), timeout)
   }
 }

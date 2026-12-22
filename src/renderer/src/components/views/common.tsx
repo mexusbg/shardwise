@@ -1,12 +1,13 @@
 import { updateDocumentsDialog } from '../editing/UpdateDocumentsDialog'
 import type { ReactElement } from 'react'
 import { EJSON } from 'bson'
+import type { ObjectId } from 'bson'
 import { bsonTypeOf, cellText, TYPE_LABELS } from '@shared/bsonValue'
 import type { BsonTypeName } from '@shared/bsonValue'
 import { getPath } from '@shared/docPaths'
 import type { MenuItem } from '../ContextMenu'
 import type { QueryTab } from '../../state/store'
-import { patchTab, useStore } from '../../state/store'
+import { patchTab, toast, useStore } from '../../state/store'
 import { refreshPage, reloadDoc } from '../../state/queryActions'
 import {
   copyDocs,
@@ -23,8 +24,10 @@ import {
   setNullInPlace,
   viewDocumentDialog
 } from '../editing/dialogs'
+import { referenceMenu } from '../references/references'
 import { addFieldToBuilder } from '../vqb/vqbActions'
 import { openTabExport } from '../transfer/TransferDialogs'
+import { api } from '../../lib/api'
 import { shortcutLabel } from '../../lib/commands'
 import { useUuidOrder } from '../../lib/uuidOrder'
 
@@ -116,6 +119,13 @@ export const isContainer = (v: unknown): boolean => {
 /** No edits here: a view, a locked tab or a read-only connection. The main process refuses them as well. */
 export const isLocked = (tab: QueryTab): boolean => tab.isView || tab.readOnly || !!useStore.getState().live[tab.connId]?.readOnly
 
+/** The creation time inside an ObjectId, as ISO text. */
+async function copyIdDate(id: ObjectId): Promise<void> {
+  const text = id.getTimestamp().toISOString().replace('.000Z', 'Z')
+  await api.copyText(text)
+  toast(`Copied ${text}`, 'success')
+}
+
 /** Context menu for a value / field inside a document (Table and List views). `copies`: more ways to copy. */
 export function docMenu(tab: QueryTab, docIndex: number, path: string, extra: MenuItem[] = [], copies: MenuItem[] = []): MenuItem[] {
   const doc = tab.docs![docIndex]
@@ -154,13 +164,15 @@ export function docMenu(tab: QueryTab, docIndex: number, path: string, extra: Me
         ...(isField
           ? ([
               { label: 'Copy Value', shortcut: key('table.copyValue'), onClick: () => copyValue(v, tab.connId) },
-              { label: 'Copy Path', onClick: () => copyPath(path) }
+              { label: 'Copy Path', onClick: () => copyPath(path) },
+              ...(bsonTypeOf(v) === 'objectId' ? [{ label: 'Copy ObjectId Date', hint: 'When the id was made', onClick: () => copyIdDate(v as ObjectId) }] : [])
             ] as MenuItem[])
           : []),
         { label: many ? `Copy Selected Documents (${selectedDocs.length})` : 'Copy Document', onClick: () => copyDocs(selectedDocs, tab.connId) },
         ...(copies.length ? ([{ separator: true }, ...copies] as MenuItem[]) : [])
       ]
     },
+    ...(doc ? referenceMenu(tab, doc, path, v) : []),
     // The query result, this page, the selection or the whole collection, as JSON, CSV, Excel or BSON.
     { label: 'Export…', icon: 'export', shortcut: shortcutLabel('query.export') || undefined, onClick: () => void openTabExport(tab) },
     { separator: true },

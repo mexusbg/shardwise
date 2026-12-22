@@ -138,3 +138,38 @@ describe('query tab', () => {
     expect(out).toMatch(/<button[^>]*>[^<]*(5 minutes|without)/i)
   })
 })
+
+describe('menu of a value', () => {
+  interface Item {
+    label?: string
+    disabled?: boolean
+    submenu?: Item[]
+  }
+  let docMenu: (tab: Tab, i: number, path: string) => Item[]
+  beforeAll(async () => {
+    docMenu = (await renderer<{ docMenu: typeof docMenu }>('components/views/common.tsx')).docMenu
+  })
+  const menu = (path: string, doc: object, p: object = {}): Item[] => {
+    store.patchTab(id, { docs: [doc], selection: [0], ...p })
+    return docMenu(store.useStore.getState().tabs.find((t) => t.id === id)!, 0, path)
+  }
+  const labels = (items: Item[]): (string | undefined)[] => items.flatMap((i) => [i.label, ...(i.submenu ? labels(i.submenu) : [])])
+  const doc = { _id: docs[0]._id, customerId: new ObjectId(), name: 'Ada', refs: [new ObjectId()] }
+
+  it('follows ids, also inside arrays, and finds what refers to the document', () => {
+    for (const path of ['customerId', 'refs', 'refs.0']) expect(labels(menu(path, doc)), path).toContain('Follow Reference')
+    expect(labels(menu('name', doc))).not.toContain('Follow Reference')
+    expect(labels(menu('name', doc))).toContain('Find Documents That Refer to This One…')
+    expect(labels(menu('customerId', doc))).toContain('Copy ObjectId Date')
+  })
+
+  it('offers no edit on a read-only connection or of the _id', () => {
+    const change = (items: Item[]): Item => items.find((i) => i.label === 'Change Value or Type…')!
+    expect(change(menu('name', doc)).disabled).toBe(false)
+    expect(change(menu('_id', doc)).disabled).toBe(true)
+    store.useStore.setState({ live: { c1: { connId: 'c1', configId: 'k1', name: 'Local', readOnly: true } } })
+    const items = menu('name', doc)
+    for (const label of ['Change Value or Type…', 'Rename…', 'Remove…', 'Add Field…', 'Edit as JSON…', 'New Document…', 'Duplicate…', 'Delete Document…', 'Delete All Matching…']) expect(items.find((i) => i.label === label)?.disabled, label).toBe(true)
+    store.useStore.setState({ live: { c1: { connId: 'c1', configId: 'k1', name: 'Local' } } })
+  })
+})
