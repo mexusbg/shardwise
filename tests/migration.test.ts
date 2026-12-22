@@ -537,7 +537,7 @@ function dockerSuite(name: string, image: string, port: number, env: string[], c
       if (setup) config = await setup(config)
     }, 600000)
     afterAll(() => {
-      if (container) spawnSync('docker', ['rm', '-f', container], { timeout: 60000 })
+      if (container) spawnSync('docker', ['rm', '-f', '-v', container], { timeout: 60000 })
     })
     it('round-trips MongoDB → SQL → MongoDB', () => roundTrip(config), 180000)
   })
