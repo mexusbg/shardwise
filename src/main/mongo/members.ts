@@ -2,6 +2,7 @@ import type { Document, MongoClient } from 'mongodb'
 import type { ConnectionConfig } from '@shared/connection'
 import { parseUri } from '@shared/connection'
 import { openClient } from './manager'
+import type { OpenOptions } from './manager'
 
 /** `host:port` as MongoDB writes it, also for IPv6 (`[::1]:27017`). */
 export function parseHostPort(text: string): { host: string; port: number } {
@@ -46,11 +47,11 @@ export const hello = (client: MongoClient): Promise<Document> => {
 
 export type ReadMember = <T>(host: string, read: (client: MongoClient) => Promise<T>) => Promise<T>
 
-/** Reads from one member over a connection of its own, which is closed afterwards. */
-export function memberReader(cfg: ConnectionConfig): ReadMember {
+/** Reads from one member over a connection of its own, which is closed afterwards. `token`: of the open connection, when it signed in with the browser. */
+export function memberReader(cfg: ConnectionConfig, token?: OpenOptions['token']): ReadMember {
   return async (host, read) => {
     const one = memberConfig(cfg, host)
-    const { client, tunnel } = await openClient({ ...one, options: { ...one.options, serverSelectionTimeoutMS: 4000, maxPoolSize: 2 } })
+    const { client, tunnel } = await openClient({ ...one, options: { ...one.options, serverSelectionTimeoutMS: 4000, maxPoolSize: 2 } }, undefined, { token })
     try {
       return await read(client)
     } finally {

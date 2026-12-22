@@ -38,6 +38,7 @@ import { aiHandlers } from './ai'
 import type { AiService } from './ai'
 import { tasksHandlers } from './tasks/service'
 import { serverHandlers } from './server/handlers'
+import { connectionHelpersHandlers } from './mongo/topology'
 import { changeHistoryHandlers } from './changes/handlers'
 import type { ChangeHistory } from './changes/store'
 import { copyHandlers } from './copy/copy'
@@ -49,6 +50,9 @@ import type { Searches } from './search/search'
 import type { Objects } from './objects/service'
 import type { TaskService } from './tasks/service'
 import { assertJobWritable } from './mongo/readOnly'
+import { assertDataStays, assertTextMayLeave, SensitiveError } from './sensitive'
+import type { DataOrigin } from '@shared/sensitive'
+import { SharedFolder, sharedHandlers } from './shared/folder'
 import { MongoshLauncher } from './mongosh'
 
 type Handlers = { [K in keyof Api]: (...args: Parameters<Api[K]>) => Promise<ReturnType<Api[K]>> | ReturnType<Api[K]> }
@@ -94,7 +98,27 @@ export function createApi(
   const masks = maskingHandlers(masking)
   const migrationsApi = migrationHandlers(migrations)
   const files = gridFsHandlers(gridfs)
+  const pasting = copyHandlers(copies)
+  const sharedStore = {
+    getConnection: (id: string) => store.getConnection(id),
+    saveConnection: async (c: ConnectionConfig) => {
+      const saved = await store.saveConnection(c)
+      mgr.applySaved(saved)
+      return saved
+    }
+  }
+  const shared = new SharedFolder({
+    ...sharedStore,
+    folder: async () => (await store.getSettings()).sharedFolder,
+    sensitiveName: async ({ configId, connId }) => {
+      const c = connId ? mgr.config(connId) : configId ? (await store.listConnections()).find((x) => x.id === configId) : undefined
+      return c?.sensitive ? c.name : null
+    }
+  })
   const writable = (connId: string, action: string): void => mgr.assertWritable(connId, action)
+  /** Text on its way to the clipboard or a file. */
+  const leaving = (origin: DataOrigin | undefined, action: string): void =>
+    assertTextMayLeave(origin, mgr.openConfigs(), action)
   const mongosh = new MongoshLauncher(mgr, async () => (await store.getSettings()).mongoshPath)
   /** Connect attempts still in progress, by the renderer's attempt id (Cancel in the progress dialog). */
   const attempts = new Map<string, AbortController>()
@@ -151,7 +175,16 @@ export function createApi(
     },
     parseUri: (uri, base) => parseUri(uri, base),
     buildUri: (c, withPassword) => buildUri(c, withPassword),
-    testConnection: (c) => mgr.test(c),
+    testConnection: async (c, attemptId) => {
+      if (!attemptId) return mgr.test(c)
+      const ctl = new AbortController()
+      attempts.set(attemptId, ctl)
+      try {
+        return await mgr.test(c, { signal: ctl.signal })
+      } finally {
+        attempts.delete(attemptId)
+      }
+    },
 
     connect: async (id, secrets, attemptId) => {
       if (!attemptId) return mgr.connect(withSecrets(await store.getConnection(id), secrets))
@@ -227,7 +260,11 @@ export function createApi(
     shellClose: (sessionId) => shells.close(sessionId),
     shellConfirmReply: (sessionId, requestId, approved) => shells.confirmReply(sessionId, requestId, approved),
     mongoshStatus: (path) => mongosh.status(path),
-    openInMongosh: (connId, db) => mongosh.open(connId, db),
+    openInMongosh: (connId, db) => {
+      // A terminal of its own: nothing would be hidden there.
+      if (mgr.isSensitive(connId)) throw new SensitiveError(mgr.config(connId).name, 'opening it in mongosh')
+      return mongosh.open(connId, db)
+    },
 
     addHistory: (e) => library.addHistory(e),
     listHistory: (f) => library.listHistory(f),
@@ -240,13 +277,19 @@ export function createApi(
     playgroundRun: (req) => playground.run(req),
     playgroundCancel: (runId) => playground.cancel(runId),
     readTextFile: (path) => fs.readFile(path, 'utf8'),
-    writeTextFile: (path, text) => fs.writeFile(path, text, 'utf8'),
+    writeTextFile: (path, text, origin) => {
+      leaving(origin, 'writing it to a file')
+      return fs.writeFile(path, text, 'utf8')
+    },
     readBinaryFile: async (path) => {
       const max = 16 * 1024 * 1024
       if ((await fs.stat(path)).size > max) throw new Error('The file is larger than 16 MB, the limit of a document. Store it with GridFS instead.')
       return new Binary(await fs.readFile(path))
     },
-    writeBinaryFile: (path, data) => fs.writeFile(path, binaryBytes(data)),
+    writeBinaryFile: (path, data, origin) => {
+      leaving(origin, 'writing it to a file')
+      return fs.writeFile(path, binaryBytes(data))
+    },
 
     insertDocuments: (connId, db, coll, docs) => ops.insertDocuments(mgr.get(connId), db, coll, docs, changes.forConn(connId)),
     replaceDocument: (connId, db, coll, id, doc) => ops.replaceDocument(mgr.get(connId), db, coll, id, doc, changes.forConn(connId)),
@@ -279,7 +322,10 @@ export function createApi(
       const r = w ? await dialog.showSaveDialog(w, opts) : await dialog.showSaveDialog(opts)
       return r.canceled || !r.filePath ? null : r.filePath
     },
-    copyText: (text) => clipboard.writeText(text),
+    copyText: (text, origin) => {
+      leaving(origin, 'copying it')
+      return clipboard.writeText(text)
+    },
     systemDateFormat: () => systemDateFormat(),
     appInfo: () => ({ version: app.getVersion(), electron: process.versions.electron, node: process.versions.node, notices: noticesPath() }),
     openThirdPartyNotices: async () => {
@@ -291,7 +337,10 @@ export function createApi(
     toolsStatus: () => transfers.toolsStatus(),
     downloadTools: () => transfers.downloadTools(),
     previewImport: (format, source, opts) => transfers.preview(format, source, opts),
-    startExport: (req) => transfers.startExport(req),
+    startExport: (req) => {
+      assertDataStays({ kind: 'export', request: req }, configOf)
+      return transfers.startExport(req)
+    },
     startImport: (req) => {
       // mongorestore talks to the server itself, so this check is what stops BSON imports.
       assertJobWritable({ kind: 'import', request: req }, configOf)
@@ -311,8 +360,13 @@ export function createApi(
       gridfs.cancel(jobId)
     },
     ...serverHandlers(mgr),
-    ...compareHandlers(comparisons),
+    ...connectionHelpersHandlers(),
+    ...compareHandlers(comparisons, configOf),
     ...migrationsApi,
+    migrationStartToSql: (req) => {
+      assertDataStays({ kind: 'sqlExport', request: req }, configOf)
+      return migrationsApi.migrationStartToSql(req)
+    },
     migrationStartFromSql: (req) => {
       assertJobWritable({ kind: 'sqlImport', request: req }, configOf)
       return migrationsApi.migrationStartFromSql(req)
@@ -320,6 +374,7 @@ export function createApi(
     ...masks,
     maskingStart: (req) => {
       assertJobWritable({ kind: 'mask', request: req }, configOf)
+      assertDataStays({ kind: 'mask', request: req }, configOf)
       return masks.maskingStart(req)
     },
     reschemaStart: (req, o) => {
@@ -327,9 +382,22 @@ export function createApi(
       return masks.reschemaStart(req, o)
     },
     ...aiHandlers(ai),
+    ...sharedHandlers(shared, sharedStore),
     ...tasksHandlers(tasks),
-    ...copyHandlers(copies),
+    ...pasting,
+    copyStart: (req) => {
+      assertDataStays({ kind: 'copy', request: req }, configOf)
+      return pasting.copyStart(req)
+    },
+    copyResultStart: (req) => {
+      assertDataStays({ kind: 'copy', request: req }, configOf)
+      return pasting.copyResultStart(req)
+    },
     ...files,
+    gridfsDownload: (connId, ...a) => {
+      assertDataStays({ kind: 'gridfs', request: { connId } }, configOf)
+      return files.gridfsDownload(connId, ...a)
+    },
     gridfsUpload: (connId, ...a) => {
       writable(connId, 'uploading GridFS files')
       return files.gridfsUpload(connId, ...a)

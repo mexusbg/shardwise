@@ -27,6 +27,10 @@ export interface ConnectionConfig {
   exposeToMcp?: boolean
   /** Every write through Shardwise (UI, jobs, MCP, AI) is refused on this connection. */
   readOnly?: boolean
+  /** Sensitive-data mode: values are hidden until asked for and do not leave the app (see sensitive.ts). */
+  sensitive?: boolean
+  /** Came from the shared folder: the user has to agree to its servers before the first connect. */
+  unconfirmed?: boolean
   /** Which databases the tree shows (users without the listDatabases privilege). */
   databases?: VisibleDatabases
   /** Per-connection values of app preferences; a missing field means "use the global preference". */
@@ -67,6 +71,7 @@ export type AuthMechanism =
   | 'PLAIN'
   | 'GSSAPI'
   | 'MONGODB-AWS'
+  | 'MONGODB-OIDC'
 
 export const AUTH_LABELS: Record<AuthMechanism, string> = {
   none: 'None',
@@ -76,8 +81,47 @@ export const AUTH_LABELS: Record<AuthMechanism, string> = {
   'MONGODB-X509': 'X.509 certificate',
   PLAIN: 'LDAP (PLAIN)',
   GSSAPI: 'Kerberos (GSSAPI)',
-  'MONGODB-AWS': 'AWS IAM'
+  'MONGODB-AWS': 'AWS IAM',
+  'MONGODB-OIDC': 'Single sign-on (OIDC)'
 }
+
+/** Mechanisms whose users live outside MongoDB: the server accepts them on `$external` only. */
+export const EXTERNAL_AUTH: AuthMechanism[] = ['MONGODB-X509', 'GSSAPI', 'MONGODB-AWS', 'MONGODB-OIDC', 'PLAIN']
+
+/** Where the access token of an OIDC login comes from. */
+export type OidcFlow = 'browser' | 'azure' | 'gcp' | 'k8s' | 'tokenFile'
+
+export const OIDC_FLOW_LABELS: Record<OidcFlow, string> = {
+  browser: 'Sign in with the browser',
+  azure: 'Azure managed identity',
+  gcp: 'Google Cloud service account',
+  k8s: 'Kubernetes service account',
+  tokenFile: 'Token file'
+}
+
+/** Address the browser returns to after the sign-in, unless the connection sets another one. */
+export const OIDC_REDIRECT_DEFAULT = 'http://localhost:27097/redirect'
+
+/** Hosts a browser sign-in may send its token to without being listed in the connection (the driver's own list). */
+export const OIDC_TRUSTED_HOSTS = ['*.mongodb.net', '*.mongodb-qa.net', '*.mongodb-dev.net', '*.mongodbgov.net', 'localhost', '127.0.0.1', '::1', '*.mongo.com']
+
+/** OIDC settings. None of them is secret; tokens are kept in memory only and never saved. */
+export interface OidcConfig {
+  /** Missing = browser. */
+  flow?: OidcFlow
+  /** Azure and Google Cloud: the audience the token is requested for. */
+  tokenResource?: string
+  /** Token file: read again for every login. */
+  tokenFile?: string
+  /** Browser: loopback address registered with the identity provider; missing = OIDC_REDIRECT_DEFAULT. */
+  redirectUri?: string
+  /** Browser: more hosts the token may be sent to (`*.example.com`). */
+  allowedHosts?: string[]
+  /** Browser: send the ID token instead of the access token (providers whose access tokens are not JWTs). */
+  useIdToken?: boolean
+}
+
+export type KerberosHostName = 'none' | 'forward' | 'forwardAndReverse'
 
 export interface AuthConfig {
   mechanism: AuthMechanism
@@ -87,7 +131,16 @@ export interface AuthConfig {
   askPassword?: boolean
   authSource?: string
   gssapiServiceName?: string
+  /** Realm of the MongoDB service when it differs from the user's. */
+  gssapiServiceRealm?: string
+  /** Host name in the service principal when it differs from the server address. */
+  gssapiServiceHost?: string
+  /** How the server's host name is looked up for the service principal; missing = used as typed. */
+  gssapiHostName?: KerberosHostName
   awsSessionToken?: string
+  /** Profile of the AWS config files (SSO, assumed role…) used instead of an access key. */
+  awsProfile?: string
+  oidc?: OidcConfig
 }
 
 export interface TlsConfig {
@@ -178,6 +231,42 @@ export function newConnectionConfig(): ConnectionConfig {
 
 const enc = encodeURIComponent
 
+/** The database a user logs in on. External mechanisms accept `$external` only, whatever was typed. */
+export function effectiveAuthSource(a: AuthConfig): string {
+  if (a.mechanism === 'none') return ''
+  if (a.mechanism === 'PLAIN') return a.authSource && a.authSource !== 'admin' ? a.authSource : '$external'
+  return EXTERNAL_AUTH.includes(a.mechanism) ? '$external' : (a.authSource ?? '')
+}
+
+/** `authMechanismProperties` that can be written in a connection string. Secrets only with `withSecret`. */
+export function mechanismProperties(a: AuthConfig, withSecret = false): Record<string, string> {
+  const p: Record<string, string> = {}
+  if (a.mechanism === 'GSSAPI') {
+    if (a.gssapiServiceName) p.SERVICE_NAME = a.gssapiServiceName
+    if (a.gssapiServiceRealm) p.SERVICE_REALM = a.gssapiServiceRealm
+    if (a.gssapiServiceHost) p.SERVICE_HOST = a.gssapiServiceHost
+    if (a.gssapiHostName && a.gssapiHostName !== 'none') p.CANONICALIZE_HOST_NAME = a.gssapiHostName
+  }
+  if (a.mechanism === 'MONGODB-AWS' && withSecret && a.awsSessionToken) p.AWS_SESSION_TOKEN = a.awsSessionToken
+  if (a.mechanism === 'MONGODB-OIDC') {
+    const o = a.oidc
+    if (o?.flow === 'azure' || o?.flow === 'gcp' || o?.flow === 'k8s') p.ENVIRONMENT = o.flow
+    if ((o?.flow === 'azure' || o?.flow === 'gcp') && o.tokenResource) p.TOKEN_RESOURCE = o.tokenResource
+  }
+  return p
+}
+
+/** User name of the login; mechanisms that take none (or none in this mode) get none. */
+function loginUser(a: AuthConfig): string {
+  if (a.mechanism === 'none' || !a.username) return ''
+  if (a.mechanism === 'MONGODB-OIDC' && ['gcp', 'k8s', 'tokenFile'].includes(a.oidc?.flow ?? '')) return ''
+  if (a.mechanism === 'MONGODB-AWS' && a.awsProfile) return ''
+  return a.username
+}
+
+/** X.509 and OIDC logins have no password; the driver refuses one. */
+const loginPassword = (a: AuthConfig): string => (a.mechanism === 'MONGODB-X509' || a.mechanism === 'MONGODB-OIDC' ? '' : (a.password ?? ''))
+
 /** `mongodb://user:secret@host` → `mongodb://user@host`. */
 export function stripUriPassword(uri: string): string {
   return uri.replace(/^(mongodb(?:\+srv)?:\/\/)([^@/:]*):[^@/]*@/, '$1$2@')
@@ -200,9 +289,11 @@ export function buildUri(c: ConnectionConfig, withPassword = false): string {
   const scheme = c.mode === 'srv' ? 'mongodb+srv' : 'mongodb'
   const a = c.auth
   let cred = ''
-  if (a.mechanism !== 'none' && a.username) {
-    cred = enc(a.username)
-    if (withPassword && a.password) cred += `:${enc(a.password)}`
+  const user = loginUser(a)
+  if (user) {
+    cred = enc(user)
+    const password = loginPassword(a)
+    if (withPassword && password) cred += `:${enc(password)}`
     cred += '@'
   }
   const q = new URLSearchParams()
@@ -210,10 +301,10 @@ export function buildUri(c: ConnectionConfig, withPassword = false): string {
   if (c.directConnection) q.set('directConnection', 'true')
   if (a.mechanism !== 'none') {
     if (a.mechanism !== 'DEFAULT') q.set('authMechanism', a.mechanism)
-    const defaultSource = a.mechanism === 'MONGODB-X509' || a.mechanism === 'GSSAPI' || a.mechanism === 'MONGODB-AWS' ? '$external' : ''
-    const src = a.authSource || defaultSource
+    const src = effectiveAuthSource(a)
     if (src) q.set('authSource', src)
-    if (a.mechanism === 'GSSAPI' && a.gssapiServiceName) q.set('authMechanismProperties', `SERVICE_NAME:${a.gssapiServiceName}`)
+    const props = Object.entries(mechanismProperties(a, withPassword)).map(([k, v]) => `${k}:${v}`)
+    if (props.length) q.set('authMechanismProperties', props.join(','))
   }
   if (c.tls.enabled) {
     q.set('tls', 'true')
@@ -329,6 +420,60 @@ const numParam = (v: string | null): number | undefined => {
   return Number.isFinite(n) && n >= 0 ? n : undefined
 }
 
+/** Reads `authMechanismProperties`; settings a connection string cannot hold are kept from `base`. */
+function applyMechanismProperties(a: AuthConfig, text: string | null, base: AuthConfig): void {
+  const p = new Map<string, string>()
+  for (const part of (text ?? '').split(',')) {
+    const i = part.indexOf(':')
+    if (i > 0) p.set(part.slice(0, i).trim().toUpperCase(), part.slice(i + 1))
+  }
+  if (a.mechanism === 'GSSAPI') {
+    a.gssapiServiceName = p.get('SERVICE_NAME') || undefined
+    a.gssapiServiceRealm = p.get('SERVICE_REALM') || undefined
+    a.gssapiServiceHost = p.get('SERVICE_HOST') || undefined
+    const canon = p.get('CANONICALIZE_HOST_NAME')
+    a.gssapiHostName = canon === 'true' || canon === 'forwardAndReverse' ? 'forwardAndReverse' : canon === 'forward' ? 'forward' : undefined
+  }
+  const same = base.mechanism === a.mechanism ? base : undefined
+  if (a.mechanism === 'MONGODB-AWS') {
+    a.awsSessionToken = p.get('AWS_SESSION_TOKEN') || same?.awsSessionToken
+    if (!a.username) a.awsProfile = same?.awsProfile
+  }
+  if (a.mechanism === 'MONGODB-OIDC') {
+    const env = p.get('ENVIRONMENT')
+    const flow = env === 'azure' || env === 'gcp' || env === 'k8s' ? env : same?.oidc?.flow === 'tokenFile' ? 'tokenFile' : 'browser'
+    a.oidc = { ...same?.oidc, flow, tokenResource: p.get('TOKEN_RESOURCE') || undefined }
+  }
+}
+
+/** The login a connection uses, also when it is given as a raw connection string. */
+export function effectiveAuth(c: ConnectionConfig): AuthConfig {
+  if (c.mode !== 'uri') return c.auth
+  try {
+    return parseUri(c.uri ?? '', c).auth
+  } catch {
+    return c.auth
+  }
+}
+
+/** The user signs in through the browser: nobody is there to do it for a scheduled task or an MCP client. */
+export function signsInWithBrowser(c: ConnectionConfig): boolean {
+  const a = effectiveAuth(c)
+  return a.mechanism === 'MONGODB-OIDC' && (a.oidc?.flow ?? 'browser') === 'browser'
+}
+
+/** Host name of an address list entry without brackets, for the trusted-host check. */
+const bareHost = (h: string): string => h.replace(/^\[|\]$/g, '').toLowerCase()
+
+/** `*.example.com` also covers example.com itself, as in the driver. */
+export function hostAllowed(host: string, allowed: readonly string[]): boolean {
+  const h = bareHost(host)
+  return allowed.some((a) => {
+    const p = a.trim().toLowerCase()
+    return p.startsWith('*.') ? h === p.slice(2) || h.endsWith(p.slice(1)) : h === p
+  })
+}
+
 /**
  * Parse a connection string into structured settings. Unknown options are kept in `options.extra`.
  * Throws on malformed URIs.
@@ -377,15 +522,14 @@ export function parseUri(uri: string, base: ConnectionConfig = newConnectionConf
     username = decodeURIComponent(i >= 0 ? userinfo.slice(0, i) : userinfo)
     password = i >= 0 ? decodeURIComponent(userinfo.slice(i + 1)) : undefined
   }
+  const external = !!mech && EXTERNAL_AUTH.includes(mech)
   c.auth = {
     mechanism: mech ?? (username ? 'DEFAULT' : 'none'),
     username,
     password: password ?? (username ? base.auth.password : undefined),
-    authSource: get('authSource') ?? (username || mech ? (dbPart ? decodeURIComponent(dbPart) : 'admin') : base.auth.authSource)
+    authSource: get('authSource') ?? (external ? '$external' : username || mech ? (dbPart ? decodeURIComponent(dbPart) : 'admin') : base.auth.authSource)
   }
-  const props = get('authMechanismProperties')
-  const svc = props && /SERVICE_NAME:([^,]+)/.exec(props)
-  if (svc) c.auth.gssapiServiceName = svc[1]
+  applyMechanismProperties(c.auth, get('authMechanismProperties'), base.auth)
 
   const tlsParam = get('tls') ?? get('ssl')
   c.tls = {

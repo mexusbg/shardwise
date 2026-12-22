@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
-import type { ExportMark, JobProgress, TransferFormat } from '@shared/api'
-import { COPY_CONFLICT_LABELS } from '@shared/copyApi'
+import type { ExportMark, JobProgress } from '@shared/api'
+import { deletesText } from '@shared/taskRules'
 import { scheduleText } from '@shared/taskSchedule'
 import { TASK_KIND_LABELS } from '@shared/tasksApi'
 import type { TaskInfo, TaskRun, TaskRunStatus, TaskTrigger } from '@shared/tasksApi'
@@ -9,7 +9,10 @@ import { api, onEvent } from '../../lib/api'
 import { errorText, toast, useStore } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
-import { confirmDialog } from '../Modal'
+import { confirmDialog, promptDialog } from '../Modal'
+import { showMenu } from '../ContextMenu'
+import { describe } from './describeTask'
+import { exportTasks, importTasks } from './TaskImportDialog'
 import { formatWhen, openEditTaskDialog, TASK_KIND_ICONS } from './SaveTaskDialog'
 import { onTasksChanged, tasksApi } from './tasksClient'
 import './tasks.css'
@@ -17,14 +20,11 @@ import { fmtDateTime } from '../../lib/datetime'
 
 const onceText = (d: Date): string => fmtDateTime(d, false)
 
-const fileName = (p: string): string => p.split(/[\\/]/).pop() || p
 const fmt = (n: number): string => n.toLocaleString()
 
-const FORMAT: Record<TransferFormat, string> = { json: 'JSON', csv: 'CSV', xlsx: 'Excel', bson: '.bson', 'bson-folder': 'BSON', 'bson-archive': 'BSON archive' }
-
-const STATUS_LABEL: Record<TaskRunStatus, string> = { running: 'Running', success: 'Succeeded', error: 'Failed', cancelled: 'Cancelled', skipped: 'Skipped' }
-const STATUS_ICON: Record<TaskRunStatus, string> = { running: 'play', success: 'check', error: 'warn', cancelled: 'close', skipped: 'chevronRight' }
-const TRIGGER_LABEL: Record<TaskTrigger, string> = { manual: 'Manual', schedule: 'Scheduled', catchUp: 'Catch-up' }
+const STATUS_LABEL: Record<TaskRunStatus, string> = { running: 'Running', success: 'Succeeded', problems: 'With problems', error: 'Failed', cancelled: 'Cancelled', skipped: 'Skipped' }
+const STATUS_ICON: Record<TaskRunStatus, string> = { running: 'play', success: 'check', problems: 'warn', error: 'warn', cancelled: 'close', skipped: 'chevronRight' }
+const TRIGGER_LABEL: Record<TaskTrigger, string> = { manual: 'Manual', schedule: 'Scheduled', catchUp: 'Catch-up', chain: 'After a task' }
 
 function relTime(d: Date, now: number): string {
   const diff = d.getTime() - now
@@ -35,58 +35,15 @@ function relTime(d: Date, now: number): string {
   return diff >= 0 ? `in ${s}` : `${s} ago`
 }
 
+/** For moments that are over: the clock of the list is up to half a minute behind and must not turn them into the future. */
+const ago = (d: Date, now: number): string => relTime(d, Math.max(now, d.getTime() + 1))
+
 function duration(r: TaskRun): string {
   if (!r.endedAt) return ''
   const ms = r.endedAt.getTime() - r.startedAt.getTime()
   if (ms < 1000) return `${ms} ms`
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`
   return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`
-}
-
-/** One line describing what the task does. */
-function describe(t: TaskInfo): string {
-  switch (t.kind) {
-    case 'export': {
-      const r = t.request
-      const own = r.collections.length === 1 ? `${r.db}${r.collections[0] ? `.${r.collections[0]}` : ''}` : r.collections.length ? `${r.db} (${r.collections.length} collections)` : ''
-      const what = r.bson?.wholeServer ? 'Whole server' : [own, ...(r.moreDatabases ?? [])].filter(Boolean).join(', ')
-      return `${what} → ${FORMAT[r.format]} ${fileName(r.target)}${r.pipeline ? ' · aggregation' : r.query ? ' · with query' : ''}${r.incremental ? ` · new by ${r.incremental.field}` : ''}`
-    }
-    case 'import': {
-      const r = t.request
-      const files = r.files?.length ? (r.files.length === 1 ? fileName(r.files[0].source) : `${r.files.length} files`) : fileName(r.source)
-      const coll = r.files?.length === 1 ? r.files[0].collection : r.files?.length ? '' : r.collection
-      return `${files} → ${r.db || 'databases as in the dump'}${coll ? `.${coll}` : ''}${r.dropFirst ? ' · drop first' : r.clearFirst ? ' · delete documents first' : ''}`
-    }
-    case 'compareSync': {
-      const { compare: c, sync, dryRun, set } = t.request
-      const name = (s: { db: string; coll: string }): string => (set ? `${s.db} (${set.pairs ? `${set.pairs.length} collection${set.pairs.length === 1 ? '' : 's'}` : 'all collections'})` : `${s.db}.${s.coll}`)
-      const s2t = sync.direction === 'sourceToTarget'
-      const actions = [sync.insertMissing && 'insert', sync.overwrite !== 'none' && 'overwrite', sync.deleteExtra && (sync.emptySource ? 'delete, also from an empty source' : 'delete')].filter(Boolean).join(' + ')
-      return `${name(c.source)} ${s2t ? '→' : '←'} ${name(c.target)} · ${dryRun ? 'dry run' : actions || 'compare only'}`
-    }
-    case 'sqlExport': {
-      const r = t.request
-      const n = r.collections.filter((c) => c.include).length
-      return `${r.db} (${n} collection${n === 1 ? '' : 's'}) → ${r.target.kind === 'file' ? fileName(r.target.path) : 'SQL database'}`
-    }
-    case 'sqlImport': {
-      const r = t.request
-      const n = r.sources.filter((s) => s.include).length
-      return `${n} SQL source${n === 1 ? '' : 's'} → ${r.db}`
-    }
-    case 'mask': {
-      const r = t.request
-      const to = r.target.kind === 'collection' ? `${r.target.db}.${r.target.coll}` : r.target.kind === 'file' ? fileName(r.target.path) : 'in place'
-      return `${r.source.db}.${r.source.coll} → ${to}`
-    }
-    case 'copy': {
-      const r = t.request
-      const one = r.items?.length === 1 ? r.items[0] : null
-      const what = one ? `${r.source.db}.${one.source} → ${r.target.db}.${one.target}` : `${r.source.db}${r.items ? ` (${r.items.length} collections)` : ''} → ${r.target.db}`
-      return `${what} · ${COPY_CONFLICT_LABELS[one?.conflict ?? r.options.conflict].toLowerCase()}${r.items?.some((i) => i.filter) ? ' · with filter' : ''}`
-    }
-  }
 }
 
 function StatusBadge({ status, title }: { status: TaskRunStatus; title?: string }): ReactElement {
@@ -180,6 +137,11 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
   const [openRun, setOpenRun] = useState<string | null>(null)
   const [jobs, setJobs] = useState<Record<string, JobProgress>>({})
   const [now, setNow] = useState(() => Date.now())
+  const [paused, setPaused] = useState(false)
+  /** Ticked for "Run one after another" and the other actions on several tasks, in the order they were ticked. */
+  const [picked, setPicked] = useState<string[]>([])
+  const [stopOnError, setStopOnError] = useState(true)
+  const [folded, setFolded] = useState<Set<string>>(new Set())
   const selectedRef = useRef<string | null>(null)
   selectedRef.current = selectedId
 
@@ -187,7 +149,10 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      setTasks(await tasksApi.tasksList())
+      const [list, hold] = await Promise.all([tasksApi.tasksList(), tasksApi.tasksPaused()])
+      setTasks(list)
+      setPaused(hold)
+      setPicked((p) => (p.every((id) => list.some((t) => t.id === id)) ? p : p.filter((id) => list.some((t) => t.id === id))))
       setError(null)
     } catch (e) {
       setError(errorText(e))
@@ -240,6 +205,15 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
     void loadRuns(selectedId)
   }, [selectedId, loadRuns])
 
+  /** Tasks without a folder first, then the folders by name. */
+  const groups = useMemo(() => {
+    const by = new Map<string, TaskInfo[]>()
+    for (const t of shown) by.set(t.folder ?? '', [...(by.get(t.folder ?? '') ?? []), t])
+    return [...by].sort(([a], [b]) => a.localeCompare(b))
+  }, [shown])
+  const nameOf = (id: string): string => tasks?.find((t) => t.id === id)?.name ?? 'a deleted task'
+  const queued = (tasks ?? []).filter((t) => t.queued).length
+
   const selected = shown.find((t) => t.id === selectedId) ?? null
 
   const act = async (fn: () => Promise<unknown>, ok?: string): Promise<void> => {
@@ -253,7 +227,26 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
 
   const runNow = (t: TaskInfo): Promise<void> => act(() => tasksApi.tasksRunNow(t.id))
   const cancel = (t: TaskInfo): Promise<void> => act(() => tasksApi.tasksCancel(t.id))
-  const toggle = (t: TaskInfo, enabled: boolean): Promise<void> => act(() => tasksApi.tasksUpdate(t.id, { enabled }))
+  const toggle = async (t: TaskInfo, enabled: boolean): Promise<void> => {
+    // Enabling a task that deletes needs the agreement: the dialog asks for it.
+    if (enabled && t.agreement && t.agreement !== 'given') return void edit({ ...t, enabled: true })
+    await act(() => tasksApi.tasksUpdate(t.id, { enabled }))
+  }
+  const pick = (id: string): void => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
+  const runPicked = (): Promise<void> =>
+    act(async () => {
+      await tasksApi.tasksRunMany(picked, { stopOnError })
+      setPicked([])
+    })
+  const movePicked = async (): Promise<void> => {
+    const folder = await promptDialog({ title: 'Move to folder', label: 'Folder (leave empty for none)', initial: tasks?.find((t) => t.id === picked[0])?.folder ?? '', confirmLabel: 'Move' })
+    if (folder === null) return
+    await act(async () => {
+      for (const id of picked) await tasksApi.tasksUpdate(id, { folder: folder.trim() })
+      setPicked([])
+    })
+  }
+  const hold = (on: boolean): Promise<void> => act(() => tasksApi.tasksSetPaused(on))
   const edit = async (t: TaskInfo): Promise<void> => {
     if (await openEditTaskDialog(t)) void load()
   }
@@ -269,7 +262,8 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
       confirmLabel: 'Delete',
       message: (
         <>
-          Delete <b>{t.name}</b> and its run history?{t.running ? ' The current run is cancelled.' : ''} Files and data it produced are kept.
+          Delete <b>{t.name}</b> and its run history?{t.running ? ' The current run is cancelled.' : ''}
+          {tasks?.some((x) => x.after === t.id) ? ` Tasks that run after it stay, but no longer start by themselves: ${tasks.filter((x) => x.after === t.id).map((x) => x.name).join(', ')}.` : ''} Files and data it produced are kept.
         </>
       )
     })
@@ -304,8 +298,24 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
           </button>
         </div>
       )}
-      <button className="btn ghost icon small" title="Refresh" onClick={() => void load()}>
+      <button className="btn ghost icon small" title="Refresh" aria-label="Refresh" onClick={() => void load()}>
         <Icon name="refresh" size={14} />
+      </button>
+      <button
+        className="btn ghost icon small"
+        title="More"
+        aria-label="More"
+        aria-haspopup="menu"
+        onClick={(e) =>
+          showMenu(e, [
+            { label: 'Import tasks…', icon: 'import', onClick: () => void importTasks() },
+            { label: 'Export all tasks…', icon: 'export', disabled: !tasks?.length, onClick: () => void exportTasks([]) },
+            { separator: true },
+            { label: 'Hold all schedules', checked: paused, onClick: () => void hold(!paused) }
+          ])
+        }
+      >
+        <Icon name="more" size={14} />
       </button>
     </div>
   )
@@ -354,11 +364,26 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
             <li>
               <Icon name="mask" size={13} />
               <span>
-                <b>Data masking</b>, from the run dialog
+                <b>Data masking</b>, from the run dialog, and <b>Restructure Fields</b>
+              </span>
+            </li>
+            <li>
+              <Icon name="paste" size={13} />
+              <span>
+                <b>Paste</b> of collections and databases
+              </span>
+            </li>
+            <li>
+              <Icon name="terminal" size={13} />
+              <span>
+                <b>Playground</b> scripts
               </span>
             </li>
           </ul>
           <p className="faint tk-small">Scheduled tasks run while Shardwise is open; connections are opened for the run when needed.</p>
+          <button className="btn small" onClick={() => void importTasks()}>
+            <Icon name="import" size={13} /> Import tasks…
+          </button>
         </div>
       </div>
     )
@@ -366,21 +391,80 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
   return (
     <div className="tk">
       {header}
+      {paused && (
+        <div className="notice tk-bar">
+          <span className="grow">All schedules are on hold. Tasks start only by hand.</span>
+          <button className="btn small" onClick={() => void hold(false)}>
+            Go on
+          </button>
+        </div>
+      )}
+      {queued > 0 && (
+        <div className="tk-bar" role="status">
+          <span className="grow">
+            {queued} {queued === 1 ? 'task waits' : 'tasks wait'} for {queued === 1 ? 'its' : 'their'} turn
+          </span>
+          <button className="btn small" onClick={() => void act(() => tasksApi.tasksCancelQueue())}>
+            Do not run them
+          </button>
+        </div>
+      )}
+      {picked.length > 0 && (
+        <div className="tk-bar" role="toolbar" aria-label="Ticked tasks">
+          <span>{picked.length} ticked</span>
+          <button className="btn small primary" disabled={queued > 0} onClick={() => void runPicked()} title={`In this order: ${picked.map(nameOf).join(', ')}`}>
+            <Icon name="play" size={11} /> Run one after another
+          </button>
+          <label className="check tk-small">
+            <input type="checkbox" checked={stopOnError} onChange={(e) => setStopOnError(e.target.checked)} /> Stop when one fails
+          </label>
+          <span className="spacer" />
+          <button className="btn small" onClick={() => void movePicked()}>
+            <Icon name="folder" size={12} /> Folder…
+          </button>
+          <button className="btn small" onClick={() => void exportTasks(picked)}>
+            <Icon name="export" size={12} /> Export…
+          </button>
+          <button className="btn ghost small" onClick={() => setPicked([])}>
+            Untick all
+          </button>
+        </div>
+      )}
       <div className="tk-body">
-        <div className="tk-list" role="listbox" aria-label="Tasks">
+        <div className="tk-list" role="group" aria-label="Tasks">
           {!tasks && <div className="tk-list-msg faint">Loading…</div>}
           {tasks && !shown.length && <div className="tk-list-msg faint">No task uses this connection.</div>}
-          {shown.map((t) => {
+          {groups.flatMap(([folder, list]) => [
+            ...(folder
+              ? [
+                  <button key={`folder ${folder}`} className="tk-folder" aria-expanded={!folded.has(folder)} onClick={() => setFolded((f) => new Set(f.has(folder) ? [...f].filter((x) => x !== folder) : [...f, folder]))}>
+                    <Icon name={folded.has(folder) ? 'chevronRight' : 'chevronDown'} size={12} />
+                    <Icon name="folder" size={13} />
+                    <span className="ellipsis">{folder}</span>
+                    <span className="faint">{list.length}</span>
+                  </button>
+                ]
+              : []),
+            ...(folded.has(folder) ? [] : list).map((t) => {
             const job = t.running?.jobId ? jobs[t.running.jobId] : undefined
             return (
               <div
                 key={t.id}
-                role="option"
-                aria-selected={t.id === selectedId}
+                role="group"
+                aria-label={t.name}
+                aria-current={t.id === selectedId}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+                  e.preventDefault()
+                  if (e.key === ' ') pick(t.id)
+                  else setSelectedId(t.id)
+                }}
                 className={`tk-row ${t.id === selectedId ? 'sel' : ''} ${t.enabled ? '' : 'off'}`}
                 onClick={() => setSelectedId(t.id)}
                 onDoubleClick={() => void edit(t)}
               >
+                <input type="checkbox" aria-label={`Tick ${t.name}`} checked={picked.includes(t.id)} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onChange={() => pick(t.id)} />
                 <span className={`tk-kind-ico k-${t.kind}`} title={TASK_KIND_LABELS[t.kind]}>
                   <Icon name={TASK_KIND_ICONS[t.kind]} size={15} />
                 </span>
@@ -388,11 +472,18 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
                   <div className="tk-row-name ellipsis">{t.name}</div>
                   <div className="tk-row-sub ellipsis faint">{describe(t)}</div>
                   <div className="tk-row-conns ellipsis">{connLabel(t.configIds)}</div>
+                  {t.agreement && t.agreement !== 'given' && (
+                    <div className="tk-warn-text tk-small ellipsis" title={`Every run ${deletesText(t) ?? 'deletes data'}. Edit the task to confirm that.`}>
+                      <Icon name="warn" size={11} /> {t.agreement === 'before' ? 'Deletes data, not confirmed yet' : 'Does not run until you confirm what it deletes'}
+                    </div>
+                  )}
                 </div>
                 <div className="tk-row-sched">
-                  <div className="ellipsis">{scheduleText(t.schedule, onceText)}</div>
+                  <div className="ellipsis" title={scheduleText(t.schedule, onceText)}>
+                    {t.after && t.schedule.kind === 'none' ? `After ${nameOf(t.after)}` : scheduleText(t.schedule, onceText)}
+                  </div>
                   <div className="faint ellipsis tk-small">
-                    {t.schedule.kind === 'none' ? 'On demand' : !t.enabled ? 'Paused' : t.nextRunAt ? `Next ${relTime(t.nextRunAt, now)}` : 'No upcoming run'}
+                    {t.queued ? 'Waits for its turn' : t.schedule.kind === 'none' ? (t.after ? (t.enabled ? 'When it succeeded' : 'Paused') : 'On demand') : !t.enabled ? 'Paused' : paused ? 'On hold' : t.nextRunAt ? `Next ${relTime(t.nextRunAt, now)}` : 'No upcoming run'}
                   </div>
                 </div>
                 <div className="tk-row-status">
@@ -401,13 +492,13 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
                   ) : t.lastRun ? (
                     <>
                       <StatusBadge status={t.lastRun.status} title={t.lastRun.summary} />
-                      <span className="faint tk-small">{relTime(t.lastRun.endedAt ?? t.lastRun.startedAt, now)}</span>
+                      <span className="faint tk-small">{ago(t.lastRun.endedAt ?? t.lastRun.startedAt, now)}</span>
                     </>
                   ) : (
                     <span className="faint tk-small">Never run</span>
                   )}
                 </div>
-                {t.schedule.kind !== 'none' ? <Switch on={t.enabled} onChange={(v) => void toggle(t, v)} title={t.enabled ? 'Scheduled — click to pause' : 'Paused — click to enable'} /> : <span className="tk-switch-gap" />}
+                {t.schedule.kind !== 'none' || t.after ? <Switch on={t.enabled} onChange={(v) => void toggle(t, v)} title={t.enabled ? 'Scheduled — click to pause' : 'Paused — click to enable'} /> : <span className="tk-switch-gap" />}
                 {t.running ? (
                   <button
                     className="btn icon small"
@@ -433,7 +524,8 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
                 )}
               </div>
             )
-          })}
+            })
+          ])}
         </div>
 
         {selected && (
@@ -470,7 +562,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
               <div className="tk-live">
                 <div className="row">
                   <StatusBadge status="running" />
-                  <span className="faint tk-small">started {relTime(selected.running.startedAt, now)}</span>
+                  <span className="faint tk-small">started {ago(selected.running.startedAt, now)}</span>
                 </div>
                 <Progress job={selected.running.jobId ? jobs[selected.running.jobId] : undefined} step={selected.running.step} />
               </div>
@@ -482,6 +574,33 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
               {selected.kind === 'export' && selected.request.incremental && <ExportPosition key={selected.id} taskId={selected.id} runs={runs.length} busy={!!selected.running} />}
               <dt>Connections</dt>
               <dd>{connLabel(selected.configIds)}</dd>
+              {selected.agreement && selected.agreement !== 'given' && (
+                <>
+                  <dt>Confirmation</dt>
+                  <dd>
+                    <span className="tk-warn-text">Every run {deletesText(selected)}.</span> {selected.agreement === 'before' ? 'This task was saved before Shardwise asked about that; it goes on running.' : 'It does not run until you confirm that.'}{' '}
+                    <button className="btn small" onClick={() => void edit(selected)}>
+                      Confirm…
+                    </button>
+                  </dd>
+                </>
+              )}
+              {selected.after && (
+                <>
+                  <dt>Runs after</dt>
+                  <dd>
+                    {nameOf(selected.after)}, when it succeeded{!selected.enabled && <span className="tk-paused">paused</span>}
+                  </dd>
+                </>
+              )}
+              {selected.retry && (
+                <>
+                  <dt>Tries again</dt>
+                  <dd>
+                    {selected.retry.times} more {selected.retry.times === 1 ? 'time' : 'times'}, every {selected.retry.pauseSeconds} s, when the server cannot be reached
+                  </dd>
+                </>
+              )}
               <dt>Schedule</dt>
               <dd>
                 {scheduleText(selected.schedule, onceText)}
@@ -496,7 +615,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
                 </>
               )}
               <dt>Notifications</dt>
-              <dd>{[selected.notify.success && 'success', selected.notify.failure && 'failure'].filter(Boolean).join(' and ') || 'off'}</dd>
+              <dd>{[selected.notify.success && 'success', selected.notify.failure && 'failure or problems'].filter(Boolean).join(' and ') || 'off'}</dd>
             </dl>
 
             <div className="tk-runs-head">

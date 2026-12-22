@@ -56,6 +56,10 @@ export const ASSISTANT_TOOLS: BetaTool[] = [
   })
 ]
 
+/** Tools of a connection in sensitive-data mode: structure and plans, no values. */
+const STRUCTURE_TOOLS = new Set(['list_databases', 'list_collections', 'collection_schema', 'count', 'explain'])
+export const assistantTools = (sensitive: boolean): BetaTool[] => (sensitive ? ASSISTANT_TOOLS.filter((t) => STRUCTURE_TOOLS.has(t.name)) : ASSISTANT_TOOLS)
+
 export const TOOL_NAMES = ASSISTANT_TOOLS.map((t) => t.name)
 
 export interface ToolRun {
@@ -130,6 +134,8 @@ export interface ToolEnv {
   db?: string
   coll?: string
   maxDocs: number
+  /** The connection is in sensitive-data mode: no tool may return values, or numbers that tell them. */
+  sensitive?: boolean
 }
 
 const plural = (n: number, w: string): string => `${n.toLocaleString('en-US')} ${w}${n === 1 ? '' : 's'}`
@@ -144,8 +150,11 @@ export async function runTool(toolName: string, input: Record<string, unknown>, 
   }
 }
 
+const PRIVATE = 'The user keeps the values of this connection private, so documents cannot be read. Work with field names and types.'
+
 async function execute(toolName: string, input: Record<string, unknown>, env: ToolEnv): Promise<ToolRun> {
   const maxDocs = Math.max(1, Math.min(env.maxDocs, MAX_TOOL_DOCS))
+  if (env.sensitive && !STRUCTURE_TOOLS.has(toolName)) throw new Error(PRIVATE)
   switch (toolName) {
     case 'list_databases': {
       const dbs = await ops.listDatabases(env.client())
@@ -187,6 +196,7 @@ async function execute(toolName: string, input: Record<string, unknown>, env: To
       const db = name(input.db, env.db, 'db')
       const coll = name(input.collection, env.coll, 'collection')
       const filter = docArg(input.filter, 'filter', false) ?? {}
+      if (env.sensitive && Object.keys(filter).length) throw new Error(`${PRIVATE} Only all documents can be counted.`)
       const n = await ops.count(env.client(), db, coll, filter, TOOL_TIMEOUT_MS)
       return { ok: true, content: String(n), summary: plural(n, 'document') }
     }
@@ -194,16 +204,18 @@ async function execute(toolName: string, input: Record<string, unknown>, env: To
       const db = name(input.db, env.db, 'db')
       const coll = name(input.collection, env.coll, 'collection')
       const pipelineText = typeof input.pipeline === 'string' ? input.pipeline.trim() : ''
+      // Execution statistics count the matches of a filter, which tells values.
+      const verbosity = env.sensitive ? 'queryPlanner' : 'executionStats'
       const doc = pipelineText
-        ? await aggregation.explainAggregate(env.client(), db, coll, readOnlyPipeline(pipelineText), { maxTimeMS: TOOL_TIMEOUT_MS }, 'executionStats')
+        ? await aggregation.explainAggregate(env.client(), db, coll, readOnlyPipeline(pipelineText), { maxTimeMS: TOOL_TIMEOUT_MS }, verbosity)
         : await ops.explain(
             env.client(),
             db,
             coll,
             { filter: docArg(input.filter, 'filter', false) ?? {}, projection: docArg(input.projection, 'projection', true), sort: docArg(input.sort, 'sort', true), skip: 0, limit: 0 },
-            'executionStats'
+            verbosity
           )
-      const text = explainText(doc)
+      const text = explainText(doc, env.sensitive)
       return { ok: true, content: text, summary: text.split('\n')[2] ?? 'explained' }
     }
     default:

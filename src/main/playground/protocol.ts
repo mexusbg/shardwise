@@ -3,11 +3,15 @@ import type { PlaygroundLanguage, PlaygroundLog, PlaygroundResult } from '@share
 import type { ShellSource } from '@shared/shell'
 import type { ShellEvalOptions, ShellOpLevel, ShellStartupReport } from '@shared/shellOptions'
 import type { StartupScript } from './core'
+import type { LoginHelper } from '../auth/login'
+import type { OidcAnswer, OidcRequest } from '../auth/oidc'
 
 /** workerData passed to the playground worker. */
 export interface WorkerInit {
   uri: string
   options: MongoClientOptions
+  /** A login that needs a function in the driver options: the worker builds it. */
+  login?: LoginHelper
   db: string
   code: string
   language: PlaygroundLanguage
@@ -22,7 +26,11 @@ export interface WorkerInit {
 export type ExecResult = Omit<PlaygroundResult, 'runId' | 'logs'>
 
 /** Messages from the worker. `data` of 'done' is an encodeIpc()'d ExecResult so BSON values survive. */
-export type WorkerMessage = { t: 'log'; log: PlaygroundLog } | { t: 'done'; data: string }
+export type WorkerMessage = { t: 'log'; log: PlaygroundLog } | { t: 'done'; data: string } | TokenAsk
+
+/** The driver in the worker needs a sign-in token; the main process, which holds the sign-in, answers. */
+export type TokenAsk = { t: 'token'; id: number; req: OidcRequest }
+export type TokenReply = { t: 'token'; id: number; answer?: OidcAnswer; error?: string }
 
 /** Largest array shown as the result. */
 export const RESULT_LIMIT = 1000
@@ -32,6 +40,8 @@ export interface SessionInit {
   mode: 'session'
   uri: string
   options: MongoClientOptions
+  /** A login that needs a function in the driver options: the worker builds it. */
+  login?: LoginHelper
   db: string
   /** Name of a read-only connection: the worker's client refuses writes. */
   readOnly?: string
@@ -40,7 +50,7 @@ export interface SessionInit {
 }
 
 /** Messages to a session worker. 'confirmed' answers a 'confirm' message. */
-export type SessionRequest = { t: 'eval'; id: number; code: string; opts?: ShellEvalOptions } | { t: 'close' } | { t: 'confirmed'; id: number; ok: boolean }
+export type SessionRequest = { t: 'eval'; id: number; code: string; opts?: ShellEvalOptions } | { t: 'close' } | { t: 'confirmed'; id: number; ok: boolean } | TokenReply
 
 /** What the worker asks the user to approve. */
 export interface ConfirmAsk {
@@ -59,6 +69,7 @@ export type SessionMessage =
   | { t: 'log'; log: PlaygroundLog }
   | { t: 'done'; id: number; data: string }
   | { t: 'confirm'; id: number; ask: ConfirmAsk }
+  | TokenAsk
 
 /** Result of one shell evaluation: the current database and whether `it` has more documents. */
 export type ShellExecResult = ExecResult & { db: string; more?: boolean; source?: ShellSource }

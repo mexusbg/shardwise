@@ -106,9 +106,22 @@ export interface AiTarget {
   coll?: string
 }
 
+export const MAX_CONTEXT_TABS = 8
+
+/** An open tab the user chose as context, with what is typed in it. */
+export interface AiContextTab extends AiTarget {
+  kind: 'find' | 'aggregate' | 'sql' | 'other'
+  find?: AiQueryTexts
+  /** Pipeline or SQL. */
+  text?: string
+}
+
 export interface AiChatRequest {
   chatId: string
+  /** Where the query tools run. */
   target: AiTarget | null
+  /** Chosen tabs; undefined = only the target. An empty list shares nothing. */
+  tabs?: AiContextTab[]
   text: string
 }
 

@@ -188,3 +188,9 @@
 .qtab.stacked .querybar.short > :nth-child(n + 4) {
   display: none;
 }
+/* Little height: the documents come first, the builder scrolls. */
+@media (max-height: 720px) {
+  .qtab.stacked .vqb {
+    max-height: 27%;
+  }
+}

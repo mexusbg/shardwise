@@ -1,10 +1,12 @@
 import { mkdtemp, readFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { parseUri } from '@shared/connection'
+import { newConnectionConfig, parseUri } from '@shared/connection'
 import { withMark } from '@shared/marks'
+import { memberReader } from '../src/main/mongo/members'
+import { assertDataStays, assertTextMayLeave, SensitiveError } from '../src/main/sensitive'
 import { ConnectionManager } from '../src/main/mongo/manager'
 import { QueryRuns } from '../src/main/mongo/runs'
 import { Objects } from '../src/main/objects/service'
@@ -72,6 +74,45 @@ describe('service', () => {
     // Asking every member how its indexes are used only reads, too.
     await mgr.unguarded(connId).db('shop').collection('x').insertOne({ a: 1 }, { writeConcern: { w: 2 } })
     expect((await h.indexUsage(connId, 'shop', 'x')).members).toHaveLength(2)
+    // From a member to another one: named after the saved connection, not after the first member.
+    expect(mgr.config((await h.connectMember(one.connId, members[1])).connId).name).toBe(`New name · ${members[1]}`)
     await expect(h.connectMember(connId, 'elsewhere.example:27017')).rejects.toThrow(/not a member/)
+  }, 60_000)
+
+  it('one member keeps the data as private as the saved connection', async () => {
+    const h = objects.handlers(runs)
+    const saved = { ...parseUri(set.getUri()), id: 'private', name: 'Private', sensitive: true }
+    const { connId } = await mgr.connect(saved)
+    const [first] = await h.replicaMembers(connId)
+    const one = (await h.connectMember(connId, first)).connId
+    expect(mgr.isSensitive(one)).toBe(true)
+    const copy = (origin?: { connIds: string[] }) => () => assertTextMayLeave(origin, mgr.openConfigs(), 'copying it')
+    expect(copy({ connIds: [one] })).toThrow(`"Private · ${first}" keeps its data private`)
+    expect(() => assertDataStays({ kind: 'export', request: { connId: one } as never }, (id) => mgr.config(id))).toThrow(SensitiveError)
+    // Also when only the member is still open, and text comes without its origin.
+    await mgr.disconnect(connId)
+    expect(copy()).toThrow(SensitiveError)
+    mgr.applySaved({ ...saved, sensitive: undefined })
+    expect(mgr.isSensitive(one)).toBe(false)
+    mgr.applySaved(saved)
+    expect(mgr.isSensitive(one)).toBe(true)
+    await mgr.disconnect(one)
+  }, 60_000)
+
+  it('one member of a connection from the shared folder waits for the confirmation, too', async () => {
+    const h = objects.handlers(runs)
+    const saved = { ...parseUri(set.getUri()), id: 'shared', name: 'Shared' }
+    const { connId } = await mgr.connect(saved)
+    const [first] = await h.replicaMembers(connId)
+    const open = mgr.openConfigs().length
+    for (const c of [saved, { ...newConnectionConfig(), id: 'shared', name: 'Shared', mode: 'uri' as const, uri: set.getUri() }]) {
+      const waiting = { ...c, unconfirmed: true }
+      const config = vi.spyOn(mgr, 'config').mockReturnValue(waiting)
+      await expect(Promise.resolve(h.connectMember(connId, first))).rejects.toThrow(/confirm its servers first/)
+      config.mockRestore()
+      await expect(memberReader(waiting)(first, async () => 'read')).rejects.toThrow(/confirm its servers first/)
+    }
+    expect(mgr.openConfigs()).toHaveLength(open)
+    await mgr.disconnect(connId)
   }, 60_000)
 })

@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import type { AppSettings, EditorArea, JsonStyle, ResultViewKind, ToolsStatus } from '@shared/api'
 import { clampHistoryLimit, DEFAULT_SETTINGS, EDITOR_FONT_SIZES, HISTORY_LIMIT_MAX, HISTORY_LIMIT_MIN, UI_ZOOM_STEPS } from '@shared/settings'
 import { JSON_STYLE_LABELS } from '@shared/docText'
-import { api, modKey } from '../lib/api'
+import { api, isMac, modKey } from '../lib/api'
 import { fontFamilyCss } from '../lib/uiPrefs'
 import { highlightParts, hitsByTab, PREF_TABS, searchPrefs } from '@shared/prefSearch'
 import type { PrefEntry, PrefTab } from '@shared/prefSearch'
@@ -140,6 +140,27 @@ function WorkspaceTab({ s, setS }: { s: AppSettings; setS: SetS }): ReactElement
         <Field id="connectionManagerOnStart" label="Show the connection list" hint="At launch, when no tabs were reopened.">
           <Switch checked={s.connectionManagerOnStart} onChange={(v) => setS({ ...s, connectionManagerOnStart: v })} />
         </Field>
+      </Group>
+
+      <Group title="Without a window">
+        {!isMac && (
+          <Field
+            id="keepInTray"
+            label="Keep running in the tray"
+            hint="Closing the window then only hides it: scheduled tasks and running jobs go on, and open connections stay open. An icon near the clock opens the window, puts tasks on hold and quits. Off: closing the window quits Shardwise."
+          >
+            <Switch checked={s.keepInTray} onChange={(v) => setS({ ...s, keepInTray: v })} />
+          </Field>
+        )}
+        {window.bridge.platform !== 'linux' && (
+          <Field
+            id="startAtSignIn"
+            label="Start when I sign in"
+            hint={`Adds Shardwise to the programs that start with your account on this computer. ${isMac ? '' : s.keepInTray ? 'It starts in the tray, without a window. ' : 'It opens its window; turn on the tray above to start without one. '}Turning this off takes it out again.`}
+          >
+            <Switch checked={s.startAtSignIn} onChange={(v) => setS({ ...s, startAtSignIn: v })} />
+          </Field>
+        )}
       </Group>
 
       <Group title="Clipboard">

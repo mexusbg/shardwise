@@ -8,15 +8,18 @@ import type {
 } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import type { ChatCompletion, ChatCompletionMessageParam } from 'openai/resources/chat/completions/completions'
 import { aiHost } from '@shared/aiApi'
-import type { AiChatRequest, AiChatResult, AiProvider, AiSettings, AiStreamEvent, AiTarget } from '@shared/aiApi'
+import { MAX_CONTEXT_TABS } from '@shared/aiApi'
+import type { AiChatRequest, AiChatResult, AiContextTab, AiProvider, AiSettings, AiStreamEvent, AiTarget } from '@shared/aiApi'
 import type { Doc } from '@shared/api'
 import { friendlyError, isAbort, refusalText, STREAM_MAX_TOKENS } from './client'
 import type { AiCore } from './client'
-import { collectionContext } from './context'
-import { ASSISTANT_TOOLS, runTool } from './tools'
+import { pipelineWithoutValues, queryLabel, queryWithoutValues } from './actions'
+import { capText, collectionContext } from './context'
+import { ASSISTANT_TOOLS, assistantTools, runTool } from './tools'
 import { compatError, compatTools, compatUsage, isCompatAbort } from './compatible'
 
 export const MAX_STEPS = 12
+const MAX_TAB_TEXT = 6000
 
 export const ASSISTANT_SYSTEM = `You are the assistant built into Shardwise, a desktop MongoDB GUI. You help the user explore and query their MongoDB data: write find queries and aggregation pipelines, explain query plans and indexing, and answer questions about the data and MongoDB itself.
 
@@ -40,6 +43,13 @@ Proposing queries: put every query the user might want to run in a fenced block 
 - In mongo-find blocks leave out keys you don't need. Prefer find; use a pipeline for grouping, joins, computed fields or reshaping.
 - Use other code blocks (\`\`\`javascript) for shell scripts and driver code.
 
+Charts: when numbers are easier to read as a picture (a comparison, a development over time), or the user asks for a chart, add a fenced block that the app draws:
+\`\`\`chart
+{ "type": "bar", "title": "Orders by status", "x": ["open", "paid"], "series": [{ "name": "Orders", "values": [20, 10] }] }
+\`\`\`
+- Strict JSON. "bar" for categories (at most 40), "line" for a development (at most 500 points, dates as "2026-01-31"). At most 4 series of the same unit, each with one number or null for every x.
+- Only numbers from tool results or from the user. Never estimate or invent them, and say it when they are sampled or cut off. No chart for one or two numbers.
+
 Style: be direct and concise. Answer first, then the query, then a short explanation. Use short paragraphs, bullet lists, inline code and code blocks. No tables and no headings. Do not invent data: say when a result is truncated or sampled.`
 
 interface Chat {
@@ -53,10 +63,13 @@ interface Chat {
 }
 
 const COMPAT_TOOLS = compatTools(ASSISTANT_TOOLS)
+const COMPAT_PRIVATE_TOOLS = compatTools(assistantTools(true))
 
 export interface AssistantDeps {
   core: AiCore
   mongo: (connId: string) => MongoClient
+  /** Is this connection in sensitive-data mode? */
+  sensitive?: (connId: string) => boolean
   emit: (e: AiStreamEvent) => void
   maxSteps?: number
 }
@@ -95,24 +108,71 @@ export class Assistant {
     for (const c of this.chats.values()) c.running?.abort()
   }
 
-  private async context(chat: Chat, target: AiTarget | null, s: AiSettings): Promise<string> {
+  private sensitive(t: AiTarget): boolean {
+    return !!this.deps.sensitive?.(t.connId)
+  }
+
+  /** What the tabs the user chose hold. Typed queries hold values: they are sent whole only if sample values are, too. */
+  private async tabContext(chat: Chat, target: AiTarget, all: AiContextTab[], s: AiSettings): Promise<string[]> {
+    const tabs = all.slice(0, MAX_CONTEXT_TABS)
+    const conns = [...new Set([target.connId, ...tabs.map((t) => t.connId)])]
+    const lines = ['', 'Open tabs the user chose as context:']
+    const schemas = new Map<string, { t: AiContextTab; samples: boolean }>()
+    for (const [i, t] of tabs.entries()) {
+      const hidden = this.sensitive(t)
+      const samples = s.sendSamples && !hidden
+      const ns = [t.db, t.coll].filter(Boolean).join('.')
+      const other = t.connId !== target.connId ? ', on another connection: the tools cannot reach it' : ''
+      const what = { find: 'find query', aggregate: 'aggregation pipeline', sql: 'SQL query', other: 'tab' }[t.kind] ?? 'tab'
+      lines.push(`${i + 1}. ${what} on ${ns || '(no database)'}${conns.length > 1 ? ` (connection ${conns.indexOf(t.connId) + 1}${other})` : ''}`)
+      if (hidden && other) lines.push('The values of that connection are private. Never ask for them.')
+      if (t.kind === 'find' && t.find) lines.push(capText(queryLabel(samples ? t.find : queryWithoutValues(t.find)), MAX_TAB_TEXT))
+      else if (t.kind === 'aggregate' && t.text?.trim()) lines.push(capText(samples ? t.text : pipelineWithoutValues(t.text), MAX_TAB_TEXT))
+      // SQL cannot be told apart from its values reliably.
+      else if (t.kind === 'sql' && t.text?.trim()) lines.push(samples ? capText(t.text, MAX_TAB_TEXT) : '(the SQL text is left out: it may hold values, and values are not sent)')
+      if (t.db && t.coll) schemas.set(JSON.stringify([t.connId, t.db, t.coll]), { t, samples })
+    }
+    lines.push('A collection of another tab is named <database>.<collection> after the language tag of a query block.')
+    const key = JSON.stringify([s.allowQueries, [...schemas].map(([k, v]) => [k, v.samples])])
+    if (key === chat.contextKey) return lines
+    chat.contextKey = key
+    for (const { t, samples } of schemas.values()) {
+      try {
+        lines.push('', await collectionContext(this.deps.mongo(t.connId), t.db!, t.coll!, samples))
+      } catch {
+        // As below: a convenience only.
+      }
+    }
+    return lines
+  }
+
+  private async context(chat: Chat, req: AiChatRequest, s: AiSettings): Promise<string> {
+    const { target, tabs } = req
     const lines: string[] = []
-    if (!target) {
+    if (!target && tabs) {
+      lines.push('The user shares no open tab with you. You cannot query anything; answer in general terms.')
+    } else if (!target) {
       lines.push('The user has no connection open. You cannot query anything; answer in general terms.')
     } else {
       lines.push(`Current database: ${target.db || '(none selected)'}`, `Current collection: ${target.coll || '(none selected)'}`)
       lines.push(s.allowQueries ? `Read-only query tools: enabled (at most ${s.maxDocs} documents per result).` : 'Read-only query tools: disabled by the user.')
-      const key = JSON.stringify([target.connId, target.db, target.coll, s.allowQueries, s.sendSamples])
-      if (target.db && target.coll && key !== chat.contextKey) {
+      const hidden = this.sensitive(target)
+      if (hidden) lines.push('The user keeps the values of this connection private: only names, types, unfiltered counts and query plans are available. Never ask for values.')
+      if (tabs) lines.push(...(await this.tabContext(chat, target, tabs, s)))
+      const samples = s.sendSamples && !hidden
+      const key = JSON.stringify([target.connId, target.db, target.coll, s.allowQueries, samples])
+      if (!tabs && target.db && target.coll && key !== chat.contextKey) {
         try {
-          lines.push('', await collectionContext(this.deps.mongo(target.connId), target.db, target.coll, s.sendSamples))
+          lines.push('', await collectionContext(this.deps.mongo(target.connId), target.db, target.coll, samples))
         } catch {
           // Schema is a convenience; the tools can still look it up.
         }
       }
-      chat.contextKey = key
+      if (!tabs) chat.contextKey = key
     }
-    return `<context>\n${lines.join('\n')}\n</context>\n\n`
+    // Field names and typed texts must not end the block.
+    const body = lines.join('\n').replace(/<(?=\/?context\b)/gi, '‹')
+    return `<context>\n${body}\n</context>\n\n`
   }
 
   async send(req: AiChatRequest): Promise<AiChatResult> {
@@ -135,8 +195,8 @@ export class Assistant {
       if (s.provider === 'openai') return await this.sendCompat(chat, req, s, ctrl)
       const client = await core.client()
       const target = req.target
-      const tools = s.allowQueries && target ? ASSISTANT_TOOLS : undefined
-      pushUser(chat.history, [{ type: 'text', text: (await this.context(chat, target, s)) + req.text }])
+      const tools = s.allowQueries && target ? assistantTools(this.sensitive(target)) : undefined
+      pushUser(chat.history, [{ type: 'text', text: (await this.context(chat, req, s)) + req.text }])
       const maxSteps = this.deps.maxSteps ?? MAX_STEPS
 
       for (let step = 0; ; step++) {
@@ -185,7 +245,7 @@ export class Assistant {
               emit({ chatId, kind: 'tool', id: b.id, name: b.name, input })
               const r =
                 tools && target
-                  ? await runTool(b.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs })
+                  ? await runTool(b.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs, sensitive: this.sensitive(target) })
                   : { ok: false, content: 'Error: query tools are disabled.', summary: 'tools disabled' }
               emit({ chatId, kind: 'toolResult', id: b.id, ok: r.ok, summary: r.summary, preview: r.content.slice(0, 4000) })
               results.push({ type: 'tool_result', tool_use_id: b.id, content: r.content, ...(r.ok ? {} : { is_error: true }) })
@@ -211,9 +271,9 @@ export class Assistant {
     const model = core.compatModel(s)
     const client = await core.compat(s)
     const target = req.target
-    const tools = s.allowQueries && target ? COMPAT_TOOLS : undefined
+    const tools = s.allowQueries && target ? (this.sensitive(target) ? COMPAT_PRIVATE_TOOLS : COMPAT_TOOLS) : undefined
     const start = chat.compat.length
-    chat.compat.push({ role: 'user', content: (await this.context(chat, target, s)) + req.text })
+    chat.compat.push({ role: 'user', content: (await this.context(chat, req, s)) + req.text })
     const maxSteps = this.deps.maxSteps ?? MAX_STEPS
 
     for (let step = 0; ; step++) {
@@ -262,7 +322,7 @@ export class Assistant {
           const r = bad
             ? { ok: false, content: bad, summary: 'invalid arguments' }
             : tools && target
-              ? await runTool(c.function.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs })
+              ? await runTool(c.function.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs, sensitive: this.sensitive(target) })
               : { ok: false, content: 'Error: query tools are disabled.', summary: 'tools disabled' }
           emit({ chatId, kind: 'toolResult', id: c.id, ok: r.ok, summary: r.summary, preview: r.content.slice(0, 4000) })
           chat.compat.push({ role: 'tool', tool_call_id: c.id, content: r.content })

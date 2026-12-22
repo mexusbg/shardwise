@@ -634,7 +634,7 @@ describe('what was confirmed', () => {
 
   it('is asked for by every sync started in the window', async () => {
     const id = await prepare('conf2')
-    const h = compareHandlers(cmp)
+    const h = compareHandlers(cmp, (connId) => mgr.config(connId))
     expect(() => h.compareSyncStart({ ...o, compareJobId: id })).toThrow(/confirm/i)
     expect(() => h.compareSetSyncStart({ ...o, setJobId: 'x', jobIds: [id] })).toThrow(/confirm/i)
   })

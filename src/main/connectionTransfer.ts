@@ -109,6 +109,7 @@ function mechanismOf(v: unknown): AuthMechanism {
   if (m.includes('PLAIN') || m.includes('LDAP')) return 'PLAIN'
   if (m.includes('GSSAPI') || m.includes('KERBEROS')) return 'GSSAPI'
   if (m.includes('AWS')) return 'MONGODB-AWS'
+  if (m.includes('OIDC')) return 'MONGODB-OIDC'
   return 'DEFAULT'
 }
 

@@ -65,7 +65,7 @@ export class Objects {
         const cfg = mgr.config(connId)
         // Only servers the set itself names: the user's password goes there.
         if (!dataMembers(await hello(mgr.get(connId))).includes(member)) throw new Error(`${member} is not a member of this replica set`)
-        return mgr.connect({ ...memberConfig(cfg, member), name: `${cfg.name} · ${member}` }, { member })
+        return mgr.connect({ ...memberConfig(cfg, member), name: `${mgr.savedName(connId)} · ${member}` }, { member })
       },
       storedFunctions: (connId, db) => code.storedFunctions(mgr.get(connId), db),
       saveFunction: (connId, db, name, text, was) => code.saveFunction(mgr.get(connId), db, name, text, was),
@@ -80,7 +80,7 @@ export class Objects {
       searchIndexCreate: (connId, db, coll, name, type, definition) => search.createSearchIndex(mgr.get(connId), db, coll, name, type, definition),
       searchIndexUpdate: (connId, db, coll, name, definition) => search.updateSearchIndex(mgr.get(connId), db, coll, name, definition),
       searchIndexDrop: (connId, db, coll, name) => search.dropSearchIndex(mgr.get(connId), db, coll, name),
-      indexUsage: (connId, db, coll) => indexUsageReport(mgr.get(connId), db, coll, memberReader(mgr.config(connId))),
+      indexUsage: (connId, db, coll) => indexUsageReport(mgr.get(connId), db, coll, memberReader(mgr.config(connId), mgr.tokenCallback(connId))),
       indexCreate: (connId, db, coll, index) => createWanted(mgr.get(connId), db, coll, index),
       indexEdit: (connId, db, coll, req) => editIndex(mgr.get(connId), db, coll, req, this.dropped(connId)),
       indexDuplicates: (connId, db, coll, keys, options) => findDuplicates(mgr.get(connId), db, coll, keys, options),

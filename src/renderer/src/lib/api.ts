@@ -1,5 +1,6 @@
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
 import type { Api, ApiEvents, ApiMethod } from '@shared/api'
+import type { DataOrigin } from '@shared/sensitive'
 
 type Promisified = { [K in ApiMethod]: (...args: Parameters<Api[K]>) => Promise<Awaited<ReturnType<Api[K]>>> }
 
@@ -11,8 +12,19 @@ async function call(method: ApiMethod, args: unknown[]): Promise<unknown> {
 
 /** Typed proxy: `api.find(...)` invokes the main-process method of the same name. */
 export const api = new Proxy({} as Promisified, {
-  get: (_t, method: string) => (...args: unknown[]) => call(method as ApiMethod, args)
+  get: (_t, method: string) => (...args: unknown[]) => call(method as ApiMethod, withOrigin(method, args))
 }) as Promisified
+
+/** Text for the clipboard or a file says which connection it comes from (sensitive-data mode, see sensitive.ts). */
+let textOrigin: () => DataOrigin | undefined = () => undefined
+export const setTextOrigin = (fn: typeof textOrigin): void => void (textOrigin = fn)
+
+function withOrigin(method: string, args: unknown[]): unknown[] {
+  const at = method === 'copyText' ? 1 : method === 'writeTextFile' ? 2 : -1
+  if (at < 0 || args[at] !== undefined) return args
+  const origin = textOrigin()
+  return origin ? [...args.slice(0, at), origin] : args
+}
 
 type Listener<K extends keyof ApiEvents> = (payload: ApiEvents[K]) => void
 const listeners = new Map<string, Set<Listener<never>>>()

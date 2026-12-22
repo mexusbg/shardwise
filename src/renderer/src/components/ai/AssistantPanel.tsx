@@ -2,13 +2,18 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { create } from 'zustand'
 import { parseProposedQuery, fenceInfo, AGGREGATE_FENCE, FIND_FENCE } from '@shared/aiQuery'
-import type { AiChatResult, AiStatus, AiStreamEvent, AiTarget, AiUsage } from '@shared/aiApi'
+import { CHART_FENCE, parseChart } from '@shared/aiChart'
+import { MAX_CONTEXT_TABS } from '@shared/aiApi'
+import type { AiChatResult, AiContextTab, AiStatus, AiStreamEvent, AiTarget, AiUsage } from '@shared/aiApi'
 import type { Doc } from '@shared/api'
 import { splitterProps } from '../../lib/splitter'
-import { errorText, isToolTab, useStore } from '../../state/store'
+import { connName, errorText, useStore } from '../../state/store'
+import { tabIcon, tabLabel, tabPlace } from '../../state/tabs'
 import { Icon } from '../Icon'
 import { openSettings } from '../SettingsDialog'
 import { aiApi, onAiEvent } from './aiClient'
+import { AnswerChart } from './AnswerChart'
+import { assistantTarget, choosableTabs, chosenTabs, contextOf, queryPlaces } from './contextTabs'
 import { CodeBlock, Markdown } from './Markdown'
 import { openFindQuery, openPipeline } from './openQuery'
 import './assistant.css'
@@ -33,6 +38,8 @@ interface ChatMessage {
   role: 'user' | 'assistant'
   parts: (TextPart | ToolPart)[]
   target: AiTarget | null
+  /** The tabs chosen for this question. */
+  tabs?: AiContextTab[]
   pending?: boolean
   stopReason?: AiChatResult['stopReason']
   note?: string
@@ -63,6 +70,8 @@ interface AssistantState {
   messages: ChatMessage[]
   busy: boolean
   draft: string
+  /** Ids of the tabs that are the context; null = the active tab. */
+  context: string[] | null
   /** This chat / the whole session. */
   chatUsage: AiUsage
   sessionUsage: AiUsage | null
@@ -78,6 +87,7 @@ export const useAssistant = create<AssistantState>((set) => ({
   messages: [],
   busy: false,
   draft: '',
+  context: null,
   chatUsage: emptyUsage(),
   sessionUsage: null,
   toggle: () => set((s) => ({ open: !s.open })),
@@ -146,16 +156,10 @@ function onStream(e: AiStreamEvent): void {
 
 onAiEvent('ai:stream', onStream)
 
-/** The active tab's connection / database / collection. */
+/** Where questions are pointed: the active tab, or the tabs the user chose. */
 function currentTarget(): AiTarget | null {
   const s = useStore.getState()
-  const tab = s.tabs.find((t) => t.id === s.activeTab)
-  if (tab && s.live[tab.connId]) {
-    const coll = tab.kind === 'query' ? tab.coll : isToolTab(tab) ? tab.coll : undefined
-    return { connId: tab.connId, db: tab.db || undefined, coll: coll || undefined }
-  }
-  const first = Object.keys(s.live)[0]
-  return first ? { connId: first } : null
+  return assistantTarget(s.tabs, s.activeTab, s.live, get().context)
 }
 
 let seq = 0
@@ -163,11 +167,13 @@ export async function sendToAssistant(text: string): Promise<void> {
   const s = get()
   if (s.busy || !text.trim()) return
   const target = currentTarget()
+  const app = useStore.getState()
+  const tabs = chosenTabs(app.tabs, app.live, s.context)?.map(contextOf)
   const chatId = s.chatId
-  const reply: ChatMessage = { id: `m${++seq}`, role: 'assistant', parts: [], target, pending: true }
-  set({ messages: [...s.messages, { id: `m${++seq}`, role: 'user', parts: [{ type: 'text', text: text.trim() }], target }, reply], busy: true, draft: '', open: true })
+  const reply: ChatMessage = { id: `m${++seq}`, role: 'assistant', parts: [], target, tabs, pending: true }
+  set({ messages: [...s.messages, { id: `m${++seq}`, role: 'user', parts: [{ type: 'text', text: text.trim() }], target, tabs }, reply], busy: true, draft: '', open: true })
   try {
-    const r = await aiApi.aiChatSend({ chatId, target, text: text.trim() })
+    const r = await aiApi.aiChatSend({ chatId, target, ...(tabs ? { tabs } : {}), text: text.trim() })
     flushText()
     patchMessage(reply.id, { pending: false, stopReason: r.stopReason, note: r.note ?? (r.stopReason === 'stopped' ? 'Stopped.' : undefined) })
   } catch (e) {
@@ -232,24 +238,27 @@ function ToolCard({ part }: { part: ToolPart }): ReactElement {
   )
 }
 
-function QueryFence({ info, code, closed, target }: { info: string; code: string; closed: boolean; target: AiTarget | null }): ReactElement {
+function QueryFence({ info, code, closed, target, tabs }: { info: string; code: string; closed: boolean; target: AiTarget | null; tabs?: AiContextTab[] }): ReactElement {
   const { lang, coll } = fenceInfo(info)
   let action: ReactNode = null
   let problem: string | null = null
-  if (closed && target?.db) {
+  if (closed && target) {
     try {
       const q = parseProposedQuery(lang, code, coll)
-      const db = target.db
-      action =
-        q.kind === 'find' ? (
-          <button className="btn small md-code-action" onClick={() => openFindQuery(target.connId, db, q, target.coll)} title="Open in a new query tab and run it">
-            <Icon name="play" size={10} /> Open in query tab
+      const places = queryPlaces(target, tabs, q.coll).filter((p) => p.db)
+      action = places.map((p) => {
+        // The same collection may be open on two connections: each is offered by name.
+        const where = places.length > 1 ? ` · ${connName(p.connId)}` : ''
+        return q.kind === 'find' ? (
+          <button key={p.connId} className="btn small md-code-action" onClick={() => openFindQuery(p.connId, p.db!, { ...q, coll: p.coll })} title="Open in a new query tab and run it">
+            <Icon name="play" size={10} /> Open in query tab{where}
           </button>
         ) : (
-          <button className="btn small md-code-action" onClick={() => openPipeline(target.connId, db, q, target.coll)} title="Open in the aggregation editor">
-            <Icon name="aggregate" size={12} /> Open in pipeline editor
+          <button key={p.connId} className="btn small md-code-action" onClick={() => openPipeline(p.connId, p.db!, { ...q, coll: p.coll })} title="Open in the aggregation editor">
+            <Icon name="aggregate" size={12} /> Open in pipeline editor{where}
           </button>
         )
+      })
     } catch (e) {
       problem = errorText(e)
     }
@@ -263,18 +272,37 @@ function QueryFence({ info, code, closed, target }: { info: string; code: string
   )
 }
 
+function ChartFence({ code, closed }: { code: string; closed: boolean }): ReactElement {
+  if (!closed) return <CodeBlock info="chart" code={code} />
+  try {
+    return <AnswerChart chart={parseChart(code)} />
+  } catch (e) {
+    return (
+      <>
+        <CodeBlock info="chart" code={code} />
+        <div className="as-fence-problem">This chart can’t be drawn: {errorText(e)}.</div>
+      </>
+    )
+  }
+}
+
+/** "shop.orders, crm.people": the chosen tabs of a question. */
+const contextNames = (tabs: AiContextTab[]): string => [...new Set(tabs.map((t) => [t.db, t.coll].filter(Boolean).join('.') || 'a tab'))].join(', ')
+
 // Memoized: typing a draft or streaming into the last answer must not re-render (and re-parse) every earlier message.
 const MessageView = memo(function MessageView({ m }: { m: ChatMessage }): ReactElement {
   if (m.role === 'user') {
     return (
       <div className="as-msg user">
         <div className="as-bubble selectable">{(m.parts[0] as TextPart).text}</div>
+        {m.tabs && <div className="as-used faint">{m.tabs.length ? `With ${contextNames(m.tabs)}` : 'Without any tab'}</div>}
       </div>
     )
   }
   const renderCode = (info: string, code: string, closed: boolean): ReactNode | undefined => {
     const { lang } = fenceInfo(info)
-    return lang === FIND_FENCE || lang === AGGREGATE_FENCE ? <QueryFence info={info} code={code} closed={closed} target={m.target} /> : undefined
+    if (lang === CHART_FENCE) return <ChartFence code={code} closed={closed} />
+    return lang === FIND_FENCE || lang === AGGREGATE_FENCE ? <QueryFence info={info} code={code} closed={closed} target={m.target} tabs={m.tabs} /> : undefined
   }
   const keyError = m.error && /api key/i.test(m.error)
   return (
@@ -350,13 +378,60 @@ function Empty({ target, status }: { target: AiTarget | null; status: AiStatus |
   )
 }
 
+/** Chooses which open tabs go along with the questions. */
+export function ContextPicker(): ReactElement {
+  const chosen = useAssistant((s) => s.context)
+  const tabs = useStore((s) => s.tabs)
+  const live = useStore((s) => s.live)
+  const connections = useStore((s) => s.connections)
+  const list = choosableTabs(tabs, live)
+  const on = chosenTabs(tabs, live, chosen)
+  const toggle = (id: string): void => {
+    const ids = (on ?? []).map((t) => t.id)
+    set({ context: ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id] })
+  }
+  return (
+    <fieldset className="as-picker">
+      <legend>What the assistant knows about</legend>
+      <label>
+        <input type="radio" name="as-context" checked={!on} onChange={() => set({ context: null })} /> The active tab: its collection and field names
+      </label>
+      <label>
+        <input type="radio" name="as-context" checked={!!on} onChange={() => set({ context: [] })} /> Only the tabs chosen here, with the queries typed in them
+      </label>
+      {on && (
+        <div className="as-picker-tabs">
+          {list.map((t) => {
+            const checked = on.includes(t)
+            const priv = connections.find((c) => c.id === live[t.connId]?.configId)?.sensitive
+            return (
+              <label key={t.id} title={tabPlace(t, connName(t.connId))}>
+                <input type="checkbox" checked={checked} disabled={!checked && on.length >= MAX_CONTEXT_TABS} onChange={() => toggle(t.id)} />
+                <Icon name={tabIcon(t)} size={12} />
+                <span className="ellipsis">
+                  {tabLabel(t)} <span className="faint">{tabPlace(t, connName(t.connId))}</span>
+                </span>
+                {priv && <span className="as-private">no values</span>}
+              </label>
+            )
+          })}
+          {!list.length && <span className="faint">No tab of an open connection.</span>}
+          {on.length >= MAX_CONTEXT_TABS && <span className="faint">At most {MAX_CONTEXT_TABS} tabs.</span>}
+        </div>
+      )}
+      <div className="faint">Values typed in queries are sent only if sample values are allowed in the settings. What was sent before stays in this chat; a new chat starts without it.</div>
+    </fieldset>
+  )
+}
+
 export function AssistantPanel(): ReactElement {
-  const { width, messages, busy, draft, chatUsage, sessionUsage, chatId } = useAssistant()
+  const { width, messages, busy, draft, chatUsage, sessionUsage, chatId, context } = useAssistant()
+  const [picking, setPicking] = useState(false)
   // Re-render when the active tab's target or the connections change: the context follows them.
   // (A string, so edits inside tabs, e.g. typing a query, do not re-render the panel.)
   useStore((s) => {
-    const t = s.tabs.find((x) => x.id === s.activeTab)
-    return t ? `${t.connId}\u0000${t.db}\u0000${t.kind === 'query' ? t.coll : isToolTab(t) ? (t.coll ?? '') : ''}` : ''
+    const coll = (t: object): string => ('coll' in t && typeof t.coll === 'string' ? t.coll : '')
+    return s.tabs.map((t) => [t.id === s.activeTab, t.id, t.connId, t.db, coll(t)].join('\u0000')).join('\u0001')
   })
   const live = useStore((s) => s.live)
   const [status, setStatus] = useState<AiStatus | null>(null)
@@ -387,6 +462,8 @@ export function AssistantPanel(): ReactElement {
 
   const target = currentTarget()
   const conn = target ? live[target.connId] : undefined
+  const app = useStore.getState()
+  const shared = chosenTabs(app.tabs, live, context)
 
   const submit = (): void => {
     stick.current = true
@@ -432,16 +509,19 @@ export function AssistantPanel(): ReactElement {
       <div className="as-head">
         <Icon name="sparkle" size={15} className="as-head-icon" />
         <b>Assistant</b>
-        <span className="as-context ellipsis" title={target ? `${conn?.name ?? ''} › ${target.db ?? ''}${target.coll ? `.${target.coll}` : ''}` : 'No connection'}>
-          {target ? (
+        <button className="as-context" aria-expanded={picking} onClick={() => setPicking(!picking)} title={`${target ? `${conn?.name ?? ''} › ${target.db ?? ''}${target.coll ? `.${target.coll}` : ''}` : shared ? 'No tab chosen' : 'No connection'}. Click to choose the tabs the assistant knows about.`}>
+          {shared && shared.length !== 1 ? (
+            shared.length ? `${shared.length} tabs` : 'No tab'
+          ) : target ? (
             <>
               <span className="conn-dot" style={{ background: conn?.color ?? 'var(--leaf)' }} />
-              {target.db ? `${target.db}${target.coll ? `.${target.coll}` : ''}` : conn?.name}
+              <span className="ellipsis">{target.db ? `${target.db}${target.coll ? `.${target.coll}` : ''}` : conn?.name}</span>
             </>
           ) : (
             'No connection'
           )}
-        </span>
+          <Icon name={picking ? 'chevronUp' : 'chevronDown'} size={10} />
+        </button>
         <span className="spacer" />
         <button className="btn ghost icon small" title="New chat" onClick={newChat} disabled={!messages.length && !busy}>
           <Icon name="plus" size={14} />
@@ -450,6 +530,8 @@ export function AssistantPanel(): ReactElement {
           <Icon name="close" size={14} />
         </button>
       </div>
+
+      {picking && <ContextPicker />}
 
       {status?.configured === false && (
         <div className="notice as-banner">

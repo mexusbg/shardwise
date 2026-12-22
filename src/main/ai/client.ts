@@ -98,6 +98,13 @@ export class AiCore {
 
   constructor(public deps: AiDeps) {}
 
+  /** For a connection in sensitive-data mode: sample documents are never sent, whatever the setting says. */
+  withoutSamples(): AiCore {
+    const core = Object.create(this) as AiCore
+    core.settings = async () => ({ ...(await this.settings()), sendSamples: false })
+    return core
+  }
+
   async status(): Promise<AiStatus> {
     const s = await this.settings()
     if (s.provider === 'openai') {
