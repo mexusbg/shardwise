@@ -8,6 +8,7 @@ import { connectionRoute, sharedConnection } from '@shared/sharedConnection'
 import { safeFileName, sharedPath } from '@shared/sharedApi'
 import type { SharedInput } from '@shared/sharedApi'
 import { ConnectionManager } from '../src/main/mongo/manager'
+import { findMembers } from '../src/main/mongo/topology'
 import { SharedFolder, sharedHandlers } from '../src/main/shared/folder'
 
 let dir: string
@@ -221,6 +222,7 @@ describe('files from others are not trusted', () => {
     await expect(mgr.connect(c)).rejects.toThrow(/confirm its servers first/)
     await expect(mgr.connect(c, { unattended: true })).rejects.toThrow(/confirm its servers first/)
     await expect(mgr.test(c)).rejects.toThrow(/confirm its servers first/)
+    await expect(findMembers(c)).rejects.toThrow(/confirm its servers first/)
     await sharedHandlers(shared, { getConnection, saveConnection }).connectionTrust(id)
     expect(conns.find((x) => x.id === id)!.unconfirmed).toBeUndefined()
   })

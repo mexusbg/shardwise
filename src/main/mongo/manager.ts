@@ -192,6 +192,7 @@ export async function openClient(cfg: ConnectionConfig, step: (s: TestStep) => v
     await tunnel?.close()
     throw new ConnectCancelled()
   }
+  assertConfirmed(cfg)
   assertSecretsGiven(cfg)
   refreshDnsServers()
   // Fails early (e.g. an unreadable CA file) before a tunnel is opened.
