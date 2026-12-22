@@ -2,13 +2,13 @@ import type { ApplyRequest, CompareCategory, CompareDetails, CompareDoc, Compare
 import { BSON } from 'mongodb'
 import type { Doc } from '@shared/api'
 import type { ChangeRecorders } from '../changes/recorder'
-import { docVal, fieldsOf, hasOdd, isContainer, T } from './raw'
+import { docVal, fieldsOf, hasOdd, hexOf, isContainer, T } from './raw'
 import type { Val } from './raw'
-import { bulkRaw, byIds, hash, idOf, unchanged, valKey } from './server'
+import { bulkRaw, byIds, exactId, hash, idOf, onlyId, unchanged, valKey } from './server'
 import { orderText, show } from './state'
 import type { CompareState, Side } from './state'
 import type { Rec } from './store'
-import { byKey, overwrite, reason } from './sync'
+import { byKey, emptyTimestamps, notConfirmed, overwrite, reason } from './sync'
 import { diffRaw, treeOf } from './walk'
 import type { RawDiff } from './walk'
 
@@ -28,11 +28,6 @@ async function load(st: CompareState, cat: CompareCategory, r: Rec): Promise<Rec
   }
   const [source, target] = await Promise.all([one('source'), cat === 'identical' && !r.targetId ? byKey(st, 'target', st.key(r)).then((l) => l[0] ?? null) : one('target')])
   return { source, target }
-}
-
-const hexOf = (v: Val): string => {
-  const h = v.buf.toString('hex', v.at, Math.min(v.end, v.at + 64))
-  return v.end - v.at > 64 ? `${h}…` : h
 }
 
 function fieldDiff(d: RawDiff): FieldDiff {
@@ -129,7 +124,7 @@ export async function refresh(st: CompareState, cat: CompareCategory, index: num
   } else if (cat !== 'different') {
     const which: Side = cat === 'onlySource' ? 'source' : 'target'
     const doc = which === 'source' ? source : target
-    if (doc) st.settle(cat, index, { ...st.oneSided(which, doc, st.key(r), r.grouped), outsideFilter: r.outsideFilter })
+    if (doc) st.settle(cat, index, { ...st.oneSided(which, doc, st.key(r), r.grouped), outsideFilter: r.outsideFilter, group: r.group })
   }
   return st.entry(cat, index, await st.record(cat, index))
 }
@@ -149,7 +144,8 @@ export async function applyFields(st: CompareState, req: ApplyRequest, recorders
     const into = st.collection(which, true)
     let res: Awaited<ReturnType<typeof bulkRaw>>
     try {
-      res = await bulkRaw(into, [{ op: 'update', q: unchanged(before), u: w.update ?? w.doc }])
+      res = await bulkRaw(into, [{ op: 'update', q: unchanged(before), u: w.update ?? w.doc, exact: st.collated(which) && exactId(idOf(before)!) }])
+      if (res.stopped) throw res.stopped
     } catch (e) {
       throw new Error(`Cannot write to ${into.dbName}.${into.collectionName}: ${reason(e)}`)
     }
@@ -158,6 +154,14 @@ export async function applyFields(st: CompareState, req: ApplyRequest, recorders
     const s = st.side(which)
     const read = (b: Buffer): Doc => BSON.deserialize(b, { promoteValues: false, promoteLongs: false, validation: { utf8: false } }) as Doc
     recorders?.forConn(s.connId)?.begin(s.db, s.coll, 'sync', 'Take fields from the comparison')?.add([{ op: w.update ? 'update' : 'replace', before: read(before), after: read(w.doc) }])
+    // Replacing a document lets the server fill in its empty timestamps.
+    const stamps = w.update ? null : emptyTimestamps(w.doc)
+    const filled = stamps && (await bulkRaw(into, [{ op: 'update', q: onlyId(idOf(w.doc)!), u: stamps }]))
+    if (filled && !filled.matched) throw new Error(`Written, but the server filled in an empty timestamp of this document in ${into.dbName}.${into.collectionName}`)
+    if (res.unconfirmed) {
+      await refresh(st, req.category, req.index)
+      throw new Error(notConfirmed(`${into.dbName}.${into.collectionName}`, res.unconfirmed))
+    }
   }
   return refresh(st, req.category, req.index)
 }

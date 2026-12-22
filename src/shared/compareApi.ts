@@ -43,7 +43,10 @@ export interface CompareRequest {
   key: string
   /** Several match fields; replaces `key` when present. Names as in the source. */
   keys?: string[]
-  /** Compare all fields, only `paths`, or everything except `paths`. Names as in the source. */
+  /**
+   * Compare all fields, only `paths`, or everything except `paths`. Names as in the source; a path goes through
+   * lists (`items.price`, also written `items[].price` or `items.0.price`: all three mean every item).
+   */
   fields: { mode: FieldMode; paths: string[] }
   /** Always ignored (e.g. `updatedAt`, `__v`). */
   ignore: string[]
@@ -140,6 +143,10 @@ export interface CompareSummary extends CompareCounts {
   orderOnly: number
   /** Changed fields and in how many documents, most frequent first. */
   changedFields: { path: string; docs: number }[]
+  /** Of the fields to compare (mode `include`): those that no document has. */
+  notFound?: string[]
+  /** None of them was found: so many pairs of documents, of which nothing was compared (not part of `identical`). */
+  notCompared?: number
   /** Both sides are one collection (also through two connections): syncing is refused. */
   sameCollection: boolean
 }
@@ -266,6 +273,8 @@ export interface SyncPlan {
   updates: number
   /** Chosen entries that a sync leaves alone (see CompareEntry). */
   leftAlone: number
+  /** Large collections in which every match value has to be looked for without an index: this takes long. */
+  noIndex?: SyncPlace[]
   /** First operations, for display. */
   sample: SyncOperation[]
 }
