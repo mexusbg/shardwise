@@ -659,6 +659,18 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
                 enforced by the server, also connect with a database user that only has read roles.
               </div>
             )}
+            <Field label="">
+              <label className="check" title="Values stay on this screen: hidden until you show them, and not copied, exported or sent anywhere">
+                <input type="checkbox" checked={!!c.sensitive} onChange={(e) => patch({ sensitive: e.target.checked || undefined })} />
+                <Icon name="shield" size={12} /> Sensitive data
+              </label>
+            </Field>
+            {c.sensitive && (
+              <div className="notice" style={{ marginBottom: 12 }}>
+                Values in results are hidden until you show them. Export, copying to the clipboard, copying to connections without this setting, mongosh, and sending values to the AI
+                assistant or MCP clients are refused, in saved tasks too. Field names are not hidden. If Change History is on, it still keeps changed documents on this computer.
+              </div>
+            )}
             <Field label="Databases to show">
               <div className="segmented">
                 <button className={c.databases?.mode !== 'manual' ? 'on' : ''} aria-pressed={c.databases?.mode !== 'manual'} onClick={() => setDbMode('auto')}>
@@ -771,7 +783,7 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
                 <code className="mono selectable ce-uri">{uriPreview}</code>
                 <span className="faint" style={{ fontSize: 12 }}>
                   Without the password. Options in &ldquo;Extra URI options&rdquo; win over the same option set on another tab.
-                  <button className="link" style={{ marginLeft: 8 }} onClick={() => void api.copyText(uriPreview)}>
+                  <button className="link" style={{ marginLeft: 8 }} onClick={() => void api.copyText(uriPreview, 'app')}>
                     Copy
                   </button>
                 </span>

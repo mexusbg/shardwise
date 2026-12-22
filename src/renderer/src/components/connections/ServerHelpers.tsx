@@ -12,7 +12,7 @@ type Result = { kind: 'srv'; lookup: SrvLookup } | { kind: 'members'; found: Fou
 
 const ROLES = { primary: 'primary', secondary: 'secondary', passive: 'never primary', arbiter: 'arbiter, holds no data' }
 
-const copy = (text: string): void => void api.copyText(text).then(() => toast('Copied', 'success'), (e) => toast(errorText(e), 'error'))
+const copy = (text: string): void => void api.copyText(text, 'app').then(() => toast('Copied', 'success'), (e) => toast(errorText(e), 'error'))
 
 function HostList({ hosts }: { hosts: (HostPort & { note?: string })[] }): ReactElement {
   return (

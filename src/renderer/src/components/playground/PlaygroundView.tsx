@@ -9,6 +9,7 @@ import { splitterProps } from '../../lib/splitter'
 import { connName, dbKey, errorText, getPlayground, openPlaygroundTab, patchPlayground, toast, useStore } from '../../state/store'
 import type { PlaygroundTab } from '../../state/store'
 import { Icon } from '../Icon'
+import { SensitiveCover } from '../sensitive/Sensitive'
 import { PlaygroundEditor } from './PlaygroundEditor'
 import { ConsoleView, fmtMs, ResultView, resultSummary } from './PlaygroundResults'
 import type { ResultPane } from './PlaygroundResults'
@@ -397,7 +398,15 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
           </div>
           <div className="result-area">
             {tab.running && <div className="loading-bar" />}
-            {pane === 'result' ? <ResultView tab={tab} /> : <ConsoleView logs={tab.logs} running={tab.running} />}
+            {r || tab.logs.length ? (
+              <SensitiveCover connId={tab.connId} scope={tab.id}>
+                {pane === 'result' ? <ResultView tab={tab} /> : <ConsoleView logs={tab.logs} running={tab.running} />}
+              </SensitiveCover>
+            ) : pane === 'result' ? (
+              <ResultView tab={tab} />
+            ) : (
+              <ConsoleView logs={tab.logs} running={tab.running} />
+            )}
           </div>
         </div>
       </div>

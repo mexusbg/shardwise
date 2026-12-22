@@ -5,6 +5,7 @@ import { collectPaths, getPath } from '@shared/docPaths'
 import { parseExplain } from '@shared/explain'
 import type { PlanNode } from '@shared/explain'
 import type { Doc } from '@shared/api'
+import { hideValues } from '@shared/sensitive'
 import { RAW_TYPES } from '../mongo/ops'
 
 export const MAX_RESULT_BYTES = 20_000
@@ -86,15 +87,16 @@ export async function collectionContext(client: MongoClient, db: string, coll: s
   return text
 }
 
-function planLines(n: PlanNode, depth: number, out: string[]): void {
+function planLines(n: PlanNode, depth: number, out: string[], hidden: boolean): void {
   const d = n.details
+  const shown = (v: unknown): string => shellText(hidden ? hideValues(v) : v)
   const st = n.stats
   const parts = [n.stage + (n.label ? ` [${n.label}]` : '')]
   if (typeof d.indexName === 'string') parts.push(`index=${d.indexName}`)
   if (isPlainDoc(d.keyPattern)) parts.push(`keyPattern=${shellText(d.keyPattern)}`)
   if (d.isMultiKey === true) parts.push('multikey')
-  if (isPlainDoc(d.indexBounds)) parts.push(`bounds=${shellText(d.indexBounds).slice(0, 300)}`)
-  if (isPlainDoc(d.filter)) parts.push(`filter=${shellText(d.filter).slice(0, 300)}`)
+  if (isPlainDoc(d.indexBounds)) parts.push(`bounds=${shown(d.indexBounds).slice(0, 300)}`)
+  if (isPlainDoc(d.filter)) parts.push(`filter=${shown(d.filter).slice(0, 300)}`)
   if (isPlainDoc(d.sortPattern)) parts.push(`sort=${shellText(d.sortPattern)}`)
   if (st) {
     if (st.nReturned !== undefined) parts.push(`returned=${st.nReturned}`)
@@ -104,11 +106,11 @@ function planLines(n: PlanNode, depth: number, out: string[]): void {
     if (st.usedDisk) parts.push('usedDisk')
   }
   out.push(`${'  '.repeat(depth)}${parts.join(' ')}`)
-  for (const c of n.children) planLines(c, depth + 1, out)
+  for (const c of n.children) planLines(c, depth + 1, out, hidden)
 }
 
-/** Compact, value-light text of an explain result: summary, winning plan tree, rejected plans. */
-export function explainText(doc: Doc): string {
+/** Compact, value-light text of an explain result: summary, winning plan tree, rejected plans. `hidden`: without the values of filters and bounds. */
+export function explainText(doc: Doc, hidden = false): string {
   try {
     const p = parseExplain(doc)
     const s = p.summary
@@ -119,17 +121,18 @@ export function explainText(doc: Doc): string {
         : 'queryPlanner only (no execution stats)',
       `indexes used: ${s.indexes.join(', ') || 'none'}${s.collscan ? ' (COLLSCAN)' : ''}; in-memory sort: ${s.inMemorySort ? 'yes' : 'no'}${s.covered ? '; covered' : ''}`,
       `rejected plans: ${s.rejectedPlans}${s.isCached !== undefined ? `; plan cache: ${s.isCached ? 'cached' : 'not cached'}` : ''}`,
-      ...s.warnings.map((w) => `warning: ${w.text}`),
+      ...s.warnings.filter((w) => !hidden || w.kind !== 'failed').map((w) => `warning: ${w.text}`),
       '',
       'Winning plan (root first; data flows from the leaves up):'
     ]
-    planLines(p.root, 1, lines)
+    planLines(p.root, 1, lines, hidden)
     p.rejected.slice(0, 3).forEach((r, i) => {
       lines.push('', `Rejected plan ${i + 1}:`)
-      planLines(r, 1, lines)
+      planLines(r, 1, lines, hidden)
     })
     return capText(lines.join('\n'), 12_000)
   } catch {
+    if (hidden) return '(the plan could not be read)'
     const copy = { ...doc }
     delete copy.serverInfo
     delete copy.serverParameters

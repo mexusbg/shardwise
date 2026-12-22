@@ -397,6 +397,10 @@ export class ConnectionManager {
     return this.live.get(connId)?.oidc?.callback()
   }
 
+  isSensitive(connId: string): boolean {
+    return !!this.live.get(connId)?.config.sensitive
+  }
+
   isReadOnly(connId: string): boolean {
     return !!this.live.get(connId)?.config.readOnly
   }
@@ -415,7 +419,7 @@ export class ConnectionManager {
   applySaved(cfg: ConnectionConfig): void {
     for (const l of this.live.values()) {
       if (l.config.id !== cfg.id) continue
-      l.config = { ...l.config, name: cfg.name, color: cfg.color, readOnly: cfg.readOnly, databases: cfg.databases, overrides: cfg.overrides, exposeToMcp: cfg.exposeToMcp, shellStartupScript: cfg.shellStartupScript }
+      l.config = { ...l.config, name: cfg.name, color: cfg.color, readOnly: cfg.readOnly, sensitive: cfg.sensitive, databases: cfg.databases, overrides: cfg.overrides, exposeToMcp: cfg.exposeToMcp, shellStartupScript: cfg.shellStartupScript }
     }
   }
 

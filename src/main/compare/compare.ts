@@ -35,6 +35,8 @@ import { SortedSide, WAIT } from './reader'
 import type { Group } from './reader'
 import { existingKeys, hash, idOf, rawFind, valKey } from './server'
 import { SetRunner } from './sets'
+import { assertDataStays } from '../sensitive'
+import type { ConnectionConfig } from '@shared/connection'
 import { CompareState, IDENTICAL_CAP, keyFields } from './state'
 import type { CompareConnections, Side } from './state'
 import { SpillPool } from './store'
@@ -480,6 +482,11 @@ export class Comparisons {
     return compareStructure(this.state(jobId))
   }
 
+  /** The two collections of a comparison. */
+  sides(jobId: string): Pick<CompareRequest, 'source' | 'target'> {
+    return this.state(jobId).request
+  }
+
   startExport(req: CompareExportRequest): string {
     const st = this.ready(req.jobId)
     const r = st.request
@@ -607,23 +614,37 @@ const EMPTY_HASH = Buffer.alloc(20)
 type Handlers = { [K in keyof CompareApi]: (...args: Parameters<CompareApi[K]>) => Promise<ReturnType<CompareApi[K]>> | ReturnType<CompareApi[K]> }
 
 /** IPC handlers for the Diff & Sync methods; spread into createApi()'s result. */
-export function compareHandlers(c: Comparisons): Handlers {
+export function compareHandlers(c: Comparisons, config: (connId: string) => Pick<ConnectionConfig, 'name' | 'sensitive'>): Handlers {
+  /** Sensitive-data mode: documents stay on connections that have it. */
+  const stays = (jobId: string, sync: Pick<SyncRequest, 'direction'>): void => assertDataStays({ kind: 'compareSync', request: { compare: c.sides(jobId), sync } }, config)
   return {
     compareStart: (req) => c.start(req),
     compareSummary: (jobId) => c.summary(jobId),
     compareResult: (jobId, category, offset, limit, filter) => c.result(jobId, category, offset, limit, filter),
     compareDetails: (jobId, category, index) => c.details(jobId, category, index),
     compareRefresh: (jobId, category, index) => c.refresh(jobId, category, index),
-    compareApply: (req) => c.apply(req),
+    compareApply: (req) => {
+      stays(req.jobId, req)
+      return c.apply(req)
+    },
     compareStructure: (jobId) => c.structure(jobId),
-    compareExport: (req) => c.startExport(req),
+    compareExport: (req) => {
+      assertDataStays({ kind: 'compareExport', request: c.sides(req.jobId) }, config)
+      return c.startExport(req)
+    },
     compareSyncPlan: (req) => c.plan(req),
-    compareSyncStart: (req) => c.startSync(req),
+    compareSyncStart: (req) => {
+      stays(req.compareJobId, req)
+      return c.startSync(req)
+    },
     compareSyncResult: (jobId) => c.syncResult(jobId),
     compareSetStart: (req) => c.startSet(req),
     compareSetSummary: (jobId) => c.setSummary(jobId),
     compareSetPlan: (req) => c.setPlan(req),
-    compareSetSyncStart: (req) => c.startSetSync(req),
+    compareSetSyncStart: (req) => {
+      req.jobIds.forEach((id) => stays(id, req))
+      return c.startSetSync(req)
+    },
     compareCancel: (jobId) => c.cancel(jobId),
     compareDispose: (jobId) => c.dispose(jobId)
   }

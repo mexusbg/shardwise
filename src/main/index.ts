@@ -104,6 +104,7 @@ void store.getSettings().then((s) => library.setHistoryLimit(s.historyLimit), ()
 const ai = new AiService({
   secrets: store,
   mongo: (connId) => manager.get(connId),
+  sensitive: (connId) => manager.isSensitive(connId),
   settingsFile: AiSettingsStore.path(app.getPath('userData')),
   emit: (e) => send('ai:stream', e),
   fetch: appFetch

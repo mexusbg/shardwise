@@ -13,7 +13,7 @@ import type { Doc } from '@shared/api'
 import { friendlyError, isAbort, refusalText, STREAM_MAX_TOKENS } from './client'
 import type { AiCore } from './client'
 import { collectionContext } from './context'
-import { ASSISTANT_TOOLS, runTool } from './tools'
+import { ASSISTANT_TOOLS, assistantTools, runTool } from './tools'
 import { compatError, compatTools, compatUsage, isCompatAbort } from './compatible'
 
 export const MAX_STEPS = 12
@@ -53,10 +53,13 @@ interface Chat {
 }
 
 const COMPAT_TOOLS = compatTools(ASSISTANT_TOOLS)
+const COMPAT_PRIVATE_TOOLS = compatTools(assistantTools(true))
 
 export interface AssistantDeps {
   core: AiCore
   mongo: (connId: string) => MongoClient
+  /** Is this connection in sensitive-data mode? */
+  sensitive?: (connId: string) => boolean
   emit: (e: AiStreamEvent) => void
   maxSteps?: number
 }
@@ -95,6 +98,10 @@ export class Assistant {
     for (const c of this.chats.values()) c.running?.abort()
   }
 
+  private sensitive(t: AiTarget): boolean {
+    return !!this.deps.sensitive?.(t.connId)
+  }
+
   private async context(chat: Chat, target: AiTarget | null, s: AiSettings): Promise<string> {
     const lines: string[] = []
     if (!target) {
@@ -102,10 +109,13 @@ export class Assistant {
     } else {
       lines.push(`Current database: ${target.db || '(none selected)'}`, `Current collection: ${target.coll || '(none selected)'}`)
       lines.push(s.allowQueries ? `Read-only query tools: enabled (at most ${s.maxDocs} documents per result).` : 'Read-only query tools: disabled by the user.')
-      const key = JSON.stringify([target.connId, target.db, target.coll, s.allowQueries, s.sendSamples])
+      const hidden = this.sensitive(target)
+      if (hidden) lines.push('The user keeps the values of this connection private: only names, types, unfiltered counts and query plans are available. Never ask for values.')
+      const samples = s.sendSamples && !hidden
+      const key = JSON.stringify([target.connId, target.db, target.coll, s.allowQueries, samples])
       if (target.db && target.coll && key !== chat.contextKey) {
         try {
-          lines.push('', await collectionContext(this.deps.mongo(target.connId), target.db, target.coll, s.sendSamples))
+          lines.push('', await collectionContext(this.deps.mongo(target.connId), target.db, target.coll, samples))
         } catch {
           // Schema is a convenience; the tools can still look it up.
         }
@@ -135,7 +145,7 @@ export class Assistant {
       if (s.provider === 'openai') return await this.sendCompat(chat, req, s, ctrl)
       const client = await core.client()
       const target = req.target
-      const tools = s.allowQueries && target ? ASSISTANT_TOOLS : undefined
+      const tools = s.allowQueries && target ? assistantTools(this.sensitive(target)) : undefined
       pushUser(chat.history, [{ type: 'text', text: (await this.context(chat, target, s)) + req.text }])
       const maxSteps = this.deps.maxSteps ?? MAX_STEPS
 
@@ -185,7 +195,7 @@ export class Assistant {
               emit({ chatId, kind: 'tool', id: b.id, name: b.name, input })
               const r =
                 tools && target
-                  ? await runTool(b.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs })
+                  ? await runTool(b.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs, sensitive: this.sensitive(target) })
                   : { ok: false, content: 'Error: query tools are disabled.', summary: 'tools disabled' }
               emit({ chatId, kind: 'toolResult', id: b.id, ok: r.ok, summary: r.summary, preview: r.content.slice(0, 4000) })
               results.push({ type: 'tool_result', tool_use_id: b.id, content: r.content, ...(r.ok ? {} : { is_error: true }) })
@@ -211,7 +221,7 @@ export class Assistant {
     const model = core.compatModel(s)
     const client = await core.compat(s)
     const target = req.target
-    const tools = s.allowQueries && target ? COMPAT_TOOLS : undefined
+    const tools = s.allowQueries && target ? (this.sensitive(target) ? COMPAT_PRIVATE_TOOLS : COMPAT_TOOLS) : undefined
     const start = chat.compat.length
     chat.compat.push({ role: 'user', content: (await this.context(chat, target, s)) + req.text })
     const maxSteps = this.deps.maxSteps ?? MAX_STEPS
@@ -262,7 +272,7 @@ export class Assistant {
           const r = bad
             ? { ok: false, content: bad, summary: 'invalid arguments' }
             : tools && target
-              ? await runTool(c.function.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs })
+              ? await runTool(c.function.name, input, { client: () => this.deps.mongo(target.connId), db: target.db, coll: target.coll, maxDocs: s.maxDocs, sensitive: this.sensitive(target) })
               : { ok: false, content: 'Error: query tools are disabled.', summary: 'tools disabled' }
           emit({ chatId, kind: 'toolResult', id: c.id, ok: r.ok, summary: r.summary, preview: r.content.slice(0, 4000) })
           chat.compat.push({ role: 'tool', tool_call_id: c.id, content: r.content })

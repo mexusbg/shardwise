@@ -12,6 +12,7 @@ import { ejson, formatDocs, formatValue, parseDoc, parseDocs, parseValue, quote,
 import { captureBefore, recordUpdated, RAW } from '../changes/recorder'
 import type { ChangeBatch, ConnRecorder } from '../changes/recorder'
 import { ReadOnlyError } from '../mongo/readOnly'
+import { SensitiveError } from '../sensitive'
 
 export const READ_TOOLS = ['list_connections', 'list_databases', 'list_collections', 'collection_schema', 'find', 'aggregate', 'count', 'explain', 'list_indexes'] as const
 export const WRITE_TOOLS = ['insert_documents', 'update_documents', 'delete_documents', 'create_index'] as const
@@ -26,6 +27,8 @@ export interface ExposedConnection {
   connected: boolean
   /** Writes are refused on this connection. */
   readOnly?: boolean
+  /** Values are private: find, aggregate and filtered counts are refused. */
+  sensitive?: boolean
 }
 
 export interface WriteRequest {
@@ -224,7 +227,8 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
       }
     },
     async (a) => {
-      const { client } = await ctx.resolve(a.connection)
+      const { client, config } = await ctx.resolve(a.connection)
+      if (config.sensitive) throw new SensitiveError(config.name, 'reading documents through MCP')
       const max = ctx.options().maxDocs
       const limit = Math.min(a.limit ?? max, max)
       const f = parseDoc(a.filter, 'filter', {})
@@ -265,6 +269,7 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
         await c.aggregate(pipeline as Document[], { allowDiskUse: a.allowDiskUse, maxTimeMS: MAX_TIME_MS }).toArray()
         return `Pipeline finished; its output was written by ${writes.join(' / ')}.`
       }
+      if (config.sensitive) throw new SensitiveError(config.name, 'reading documents through MCP')
       const max = ctx.options().maxDocs
       const docs = await c
         .aggregate([...pipeline, { $limit: max + 1 }] as Document[], { ...ops.RAW_TYPES, allowDiskUse: a.allowDiskUse, maxTimeMS: MAX_TIME_MS })
@@ -278,8 +283,11 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
     'count',
     { title: 'Count documents', description: 'Count the documents matching a filter (exact count).', inputSchema: { connection, database, collection, filter } },
     async (a) => {
-      const { client } = await ctx.resolve(a.connection)
-      return String(await ops.count(client, a.database, a.collection, parseDoc(a.filter, 'filter', {}), MAX_TIME_MS))
+      const { client, config } = await ctx.resolve(a.connection)
+      const f = parseDoc(a.filter, 'filter', {})
+      // The number of matches tells values, one guess at a time.
+      if (config.sensitive && Object.keys(f).length) throw new SensitiveError(config.name, 'counting with a filter through MCP')
+      return String(await ops.count(client, a.database, a.collection, f, MAX_TIME_MS))
     }
   )
 
@@ -302,8 +310,9 @@ export function registerTools(server: McpServer, ctx: ToolContext, clientName: (
       }
     },
     async (a) => {
-      const { client } = await ctx.resolve(a.connection)
+      const { client, config } = await ctx.resolve(a.connection)
       const verbosity = a.verbosity ?? 'queryPlanner'
+      if (config.sensitive && verbosity !== 'queryPlanner') throw new SensitiveError(config.name, 'reading execution statistics through MCP')
       if (a.pipeline !== undefined) {
         const pipeline = parseDocs(a.pipeline, 'pipeline')
         if (writeStages(pipeline).length) throw new Error('Pipelines with $out / $merge cannot be explained through MCP.')

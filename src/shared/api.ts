@@ -1,3 +1,4 @@
+import type { DataOrigin } from './sensitive'
 import type { SchemaOptions, SchemaReport } from './schema'
 import type { UpdateInfo } from './updates'
 import type { ValueColors } from './valueColors'
@@ -828,7 +829,8 @@ export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, Mas
   playgroundRun(req: PlaygroundRunRequest): PlaygroundResult
   playgroundCancel(runId: string): void
   readTextFile(path: string): string
-  writeTextFile(path: string, text: string): void
+  /** `origin` as for copyText. */
+  writeTextFile(path: string, text: string, origin?: DataOrigin): void
 
   // aggregation (phase 2)
   aggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions): AggregateResult
@@ -890,7 +892,8 @@ export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, Mas
   // native dialogs / shell
   openFile(o: FileDialogOptions): string[] | null
   saveFile(o: FileDialogOptions): string | null
-  copyText(text: string): void
+  /** `origin`: where the text comes from; the window fills in the connection of the active tab when it is left out. */
+  copyText(text: string, origin?: DataOrigin): void
   /** App version and where its third-party notices live. */
   appInfo(): { version: string; electron: string; node: string; notices: string }
   systemDateFormat(): SystemDateFormat

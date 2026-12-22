@@ -20,6 +20,8 @@ import type { NamedConnection } from './definitions'
 import type { TaskTarget } from '@shared/taskRules'
 import type { JobWatcher } from './jobWatcher'
 import { assertJobWritable } from '../mongo/readOnly'
+import { assertDataStays } from '../sensitive'
+import { withoutKeyValues } from '@shared/sensitive'
 
 export const TICK_MS = 30_000
 /** A due run handled later than this (computer asleep, app busy) counts as missed. */
@@ -73,6 +75,8 @@ interface Active {
   cancelled: boolean
   cancelJob: (() => void) | null
   log: string[]
+  /** A connection in sensitive-data mode takes part: no values in the log. */
+  sensitive?: boolean
   /** A job was started: the target may have been written to. */
   began: boolean
   /** Runs of other tasks this one set off. */
@@ -498,7 +502,8 @@ export class TaskService {
         summary = status === 'cancelled' ? 'Cancelled' : (e as Error)?.message || String(e)
         a.log.push(status === 'cancelled' ? 'Cancelled' : status === 'problems' ? `Finished with problems: ${summary}` : `Error: ${summary}`)
       }
-      const done: TaskRun = { ...run, status, summary, endedAt: new Date(), log: a.log.slice(-MAX_LOG_LINES) }
+      const log = a.log.slice(-MAX_LOG_LINES)
+      const done: TaskRun = { ...run, status, summary: a.sensitive ? withoutKeyValues(summary) : summary, endedAt: new Date(), log: a.sensitive ? log.map(withoutKeyValues) : log }
       this.active.delete(t.id)
       await this.record(done)
       this.notifyDone(t, done)
@@ -590,6 +595,7 @@ export class TaskService {
         conns.set(configId, r.connId)
         if (a.cancelled) throw new Cancelled()
       }
+      a.sensitive = [...conns.values()].some((id) => this.o.connections.config(id).sensitive)
       return await this.dispatch(toLiveJob(jobOf(t), (id) => conns.get(id)!), a)
     } finally {
       for (const id of opened) await this.o.connections.disconnect(id).catch(() => {})
@@ -624,9 +630,11 @@ export class TaskService {
     a.cancelJob = () => playground.cancel(a.run.id)
     try {
       const p = await playground.run({ runId: a.run.id, ...r })
-      a.log.push(...p.logs.map((l) => (l.level === 'warn' || l.level === 'error' ? `${l.level}: ${l.text}` : l.text)))
+      // Whatever a script prints or fails with may hold values.
+      if (a.sensitive) a.log.push(`${fmt(p.logs.length)} ${p.logs.length === 1 ? 'line' : 'lines'} of output not kept: the connection keeps its data private`)
+      else a.log.push(...p.logs.map((l) => (l.level === 'warn' || l.level === 'error' ? `${l.level}: ${l.text}` : l.text)))
       if (a.cancelled) throw new Cancelled()
-      if (!p.ok) throw new Error(p.error || 'The script failed')
+      if (!p.ok) throw new Error(a.sensitive ? 'The script failed. Its message is not kept, because the connection keeps its data private; run it in a playground to see it' : p.error || 'The script failed')
       const n = p.valueKind === 'documents' ? (p.value as unknown[]).length : null
       return n === null ? 'Script finished' : `Script finished: ${fmt(n)} ${n === 1 ? 'document' : 'documents'} returned`
     } finally {
@@ -666,6 +674,9 @@ export class TaskService {
   private async dispatch(j: TaskJobInput, a: Active): Promise<string> {
     const { transfers, comparisons, migrations, masking, copies } = this.o.runners
     if (j.kind === 'import' || j.kind === 'sqlImport' || j.kind === 'mask' || j.kind === 'copy' || j.kind === 'reschema') assertJobWritable(j, (connId) => this.o.connections.config(connId))
+    if (j.kind === 'export' || j.kind === 'sqlExport' || j.kind === 'mask' || j.kind === 'copy') assertDataStays(j, (connId) => this.o.connections.config(connId))
+    // Comparing alone moves nothing; syncing does.
+    if (j.kind === 'compareSync' && !j.request.dryRun && (j.request.sync.insertMissing || j.request.sync.overwrite !== 'none')) assertDataStays(j, (connId) => this.o.connections.config(connId))
     const tCancel = (id: string): void => transfers.cancel(id)
     switch (j.kind) {
       case 'export':

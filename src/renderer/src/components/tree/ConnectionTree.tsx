@@ -113,6 +113,7 @@ const Row = memo(function Row({ row: r, selected, current, onClick, onMenu }: Ro
 function ConnLabel({ connId }: { connId: string }): ReactNode {
   const l = useStore((s) => s.live[connId]) as LiveConn | undefined
   const comment = useStore((s) => s.connections.find((c) => c.id === l?.configId)?.comment?.trim())
+  const sensitive = useStore((s) => !!s.connections.find((c) => c.id === l?.configId)?.sensitive)
   if (!l) return null
   return (
     <>
@@ -125,6 +126,11 @@ function ConnLabel({ connId }: { connId: string }): ReactNode {
       {l.readOnly && (
         <span className="ro-badge" title="Read-only connection: changes are blocked">
           <Icon name="lock" size={11} /> read-only
+        </span>
+      )}
+      {sensitive && (
+        <span className="ro-badge" title="Sensitive data: values are hidden until you show them, and cannot be copied, exported or sent to AI services">
+          <Icon name="shield" size={11} /> sensitive
         </span>
       )}
       {l.loading && <span className="count">…</span>}

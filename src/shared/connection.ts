@@ -26,6 +26,8 @@ export interface ConnectionConfig {
   exposeToMcp?: boolean
   /** Every write through Shardwise (UI, jobs, MCP, AI) is refused on this connection. */
   readOnly?: boolean
+  /** Sensitive-data mode: values are hidden until asked for and do not leave the app (see sensitive.ts). */
+  sensitive?: boolean
   /** Which databases the tree shows (users without the listDatabases privilege). */
   databases?: VisibleDatabases
   /** Per-connection values of app preferences; a missing field means "use the global preference". */

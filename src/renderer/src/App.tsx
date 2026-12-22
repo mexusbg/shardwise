@@ -48,6 +48,7 @@ import { focusSidebar, Sidebar } from './components/Sidebar'
 import { Welcome } from './components/start/Welcome'
 import { renameTabDialog, SplitDropZones, TabStrip } from './components/tabs/TabStrip'
 import { watchTaskWrites } from './components/tasks/treeRefresh'
+import { watchSensitive } from './components/sensitive/Sensitive'
 import { Toasts } from './components/Toasts'
 import { openToolsMenu, toolCommands, TOOLS_BUTTON_ID } from './components/tools/collectionTools'
 import { ToolView } from './components/tools/ToolView'
@@ -356,6 +357,7 @@ export function App(): ReactElement {
       .catch((e) => toast(String(e), 'error'))
     const offJob = onEvent('job:progress', updateJob)
     const offTasks = watchTaskWrites()
+    const offSensitive = watchSensitive()
     const offLost = onEvent('connection:lost', ({ connId, error }) => {
       const tabs = useStore.getState().tabs.filter((t) => t.connId === connId).length
       toast(`Connection ${connName(connId)} lost: ${error}`, 'error', tabs ? { label: 'Reopen its tabs', onClick: () => void reopenClosedTabs() } : undefined)
@@ -373,6 +375,7 @@ export function App(): ReactElement {
     return () => {
       offJob()
       offTasks()
+      offSensitive()
       offLost()
       offMenu()
       window.removeEventListener('beforeunload', beforeUnload)

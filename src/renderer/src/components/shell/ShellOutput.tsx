@@ -11,6 +11,8 @@ import { emptyVqb, toast } from '../../state/store'
 import type { QueryTab } from '../../state/store'
 import { api } from '../../lib/api'
 import { Icon } from '../Icon'
+import { canOpenSource, openSource } from './openSource'
+import { HIDDEN_VALUE, hideValues, withoutKeyValues } from '@shared/sensitive'
 import { openExportResult } from '../transfer/TransferDialogs'
 import { TableView } from '../views/TableView'
 
@@ -51,8 +53,13 @@ export interface OutputPrefs {
 
 export const OutputPrefsContext = createContext<OutputPrefs>({ print: DEFAULT_PRINT, maxLines: 500, maxChars: 100_000 })
 
-/** Connection of the shell, for exporting a result. */
-export const ShellConnContext = createContext('')
+/** Connection of the shell, for exporting a result and opening it in a tab. `hidden`: values are covered (sensitive-data mode). */
+export interface ShellConn {
+  connId: string
+  sensitive: boolean
+  hidden: boolean
+}
+export const ShellConnContext = createContext<ShellConn>({ connId: '', sensitive: false, hidden: false })
 
 export function fmtMs(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`
@@ -208,9 +215,10 @@ function copy(text: string): void {
 
 function ResultBlock({ id, r }: { id: number; r: ShellResult }): ReactElement | null {
   const [table, setTable] = useState(false)
-  const connId = useContext(ShellConnContext)
+  const { connId, sensitive, hidden } = useContext(ShellConnContext)
   const source = r.source
-  const docs = r.ok && r.valueKind === 'documents' ? (r.value as Doc[]) : null
+  const value = useMemo(() => (hidden && r.ok ? hideValues(r.value) : r.value), [r, hidden])
+  const docs = r.ok && r.valueKind === 'documents' ? (value as Doc[]) : null
   const fake = useMemo(() => (docs && table ? tableTab(id, docs) : null), [docs, table, id])
 
   if (!r.ok) {
@@ -218,9 +226,9 @@ function ResultBlock({ id, r }: { id: number; r: ShellResult }): ReactElement | 
       <div className={`sh-error ${r.cancelled ? 'stopped' : ''}`}>
         <div className="sh-error-head">
           <Icon name="warn" size={14} />
-          <span>{r.error ?? 'Failed'}</span>
+          <span>{hidden && r.error ? withoutKeyValues(r.error) : (r.error ?? 'Failed')}</span>
         </div>
-        {r.stack && <pre className="sh-error-stack">{r.stack}</pre>}
+        {r.stack && !hidden && <pre className="sh-error-stack">{r.stack}</pre>}
       </div>
     )
   }
@@ -241,7 +249,12 @@ function ResultBlock({ id, r }: { id: number; r: ShellResult }): ReactElement | 
             </button>
           </div>
         )}
-        {source && connId && (
+        {connId && canOpenSource(source) && (
+          <button className="btn ghost icon small" title="Open everything this query returns in a tab, page by page" aria-label="Open everything this query returns in a tab" onClick={() => openSource(connId, source)}>
+            <Icon name="plus" size={12} />
+          </button>
+        )}
+        {source && connId && !sensitive && (
           <button
             className="btn ghost icon small"
             title="Export everything this query returns"
@@ -251,9 +264,11 @@ function ResultBlock({ id, r }: { id: number; r: ShellResult }): ReactElement | 
             <Icon name="export" size={12} />
           </button>
         )}
-        <button className="btn ghost icon small" title="Copy as shell JSON" onClick={() => copy(asText())}>
-          <Icon name="copy" size={12} />
-        </button>
+        {!sensitive && (
+          <button className="btn ghost icon small" title="Copy as shell JSON" aria-label="Copy as shell JSON" onClick={() => copy(asText())}>
+            <Icon name="copy" size={12} />
+          </button>
+        )}
       </div>
       {fake ? (
         <div className="sh-table" style={{ height: Math.min(420, 30 + 26 * docs!.length + 14) }}>
@@ -271,7 +286,7 @@ function ResultBlock({ id, r }: { id: number; r: ShellResult }): ReactElement | 
         )
       ) : (
         <div className="sh-json">
-          <JsonNode v={r.value} depth={0} comma={false} />
+          <JsonNode v={value} depth={0} comma={false} />
         </div>
       )}
     </div>
@@ -291,6 +306,7 @@ function docCount(r: ShellResult): string | null {
 /** Console lines and a text result, cut at the output limits with "Show more" / "Show all". */
 function ClippedOutput({ logs, text }: { logs: PlaygroundLog[]; text?: string }): ReactElement | null {
   const prefs = useContext(OutputPrefsContext)
+  const { hidden: covered } = useContext(ShellConnContext)
   const [factor, setFactor] = useState(1)
   const [all, setAll] = useState(false)
   const texts = useMemo(() => [...logs.map((l) => l.text), ...(text !== undefined ? [text] : [])], [logs, text])
@@ -299,6 +315,7 @@ function ClippedOutput({ logs, text }: { logs: PlaygroundLog[]; text?: string })
     [texts, all, factor, prefs.maxLines, prefs.maxChars]
   )
   if (!texts.length) return null
+  if (covered) return <div className="sh-dim">{HIDDEN_VALUE} output hidden</div>
   const nLogs = Math.min(logs.length, clip.shown.length)
   const hidden = clip.hiddenLines > 0 || clip.hiddenChars > 0
   return (

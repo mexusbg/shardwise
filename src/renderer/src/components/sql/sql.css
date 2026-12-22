@@ -311,3 +311,14 @@
 .sql-paging b {
   font-family: var(--mono);
 }
+
+.sql-plan {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.sql-plan > .notice {
+  margin: 8px;
+}

@@ -107,3 +107,42 @@ describe('tasks', () => {
     expect(staleInTree([{ configId: 'C', db: 'x' }], { live, collections })).toEqual([])
   })
 })
+
+describe('sensitive data', () => {
+  it('hides values until they are shown, and offers no copy or export', async () => {
+    const { useStore } = await renderer<{ useStore: { getInitialState(): object } }>('state/store')
+    const { SensitiveBar, SensitiveCover, tabOrigin } = await renderer<{ SensitiveBar: unknown; SensitiveCover: unknown; tabOrigin: (t: object) => unknown }>('components/sensitive/Sensitive')
+    const { EntryView, ShellConnContext } = await renderer<{ EntryView: unknown; ShellConnContext: { Provider: unknown } }>('components/shell/ShellOutput')
+    // Rendering to a string reads the initial state.
+    Object.assign(useStore.getInitialState(), {
+      live: { a: { connId: 'a', configId: 'c1', name: 'Private', serverVersion: '8', topology: '' }, b: { connId: 'b', configId: 'c2', name: 'Open', serverVersion: '8', topology: '' } },
+      connections: [{ ...newConnectionConfig(), id: 'c1', sensitive: true }, { ...newConnectionConfig(), id: 'c2' }]
+    })
+    expect(html(h(SensitiveBar, { connId: 'a', scope: 't' }))).toContain('Values are hidden')
+    expect(html(h(SensitiveBar, { connId: 'b', scope: 't' }))).toBe('')
+    expect(html(h(SensitiveCover, { connId: 'a', scope: 't', children: 'hunter2' }))).not.toContain('hunter2')
+    expect(html(h(SensitiveCover, { connId: 'b', scope: 't', children: 'hunter2' }))).toContain('hunter2')
+
+    const entry = { kind: 'cmd', id: 1, code: 'db.people.find()', db: 'x', running: false, logs: [{ level: 'log', text: 'hunter2' }], result: { ok: true, ms: 1, valueKind: 'documents', value: [{ name: 'hunter2' }], logs: [], source: { db: 'x', coll: 'people', query: { filter: {} } } } }
+    const shell = (sensitive: boolean): string => html(h(ShellConnContext.Provider, { value: { connId: 'a', sensitive, hidden: sensitive }, children: h(EntryView, { entry, elapsed: 0, onReconnect: () => {}, onRerun: () => {} }) }))
+    expect(shell(true)).not.toContain('hunter2')
+    expect(shell(true)).toContain('name')
+    expect(shell(true)).not.toContain('Copy as shell JSON')
+    expect(shell(true)).toContain('Open everything this query returns in a tab')
+    expect(shell(false)).toMatch(/hunter2.*Copy as shell JSON/s)
+
+    expect(tabOrigin({ kind: 'query', connId: 'a' })).toEqual({ connIds: ['a'] })
+    // A comparison has two connections: unknown, so the main process refuses while a sensitive one is open.
+    expect(tabOrigin({ kind: 'compare', connId: 'b' })).toBeUndefined()
+  })
+
+  it('the query behind a shell result keeps its options', async () => {
+    const { canOpenSource, sourceTexts } = await renderer<{ canOpenSource: (s: object) => boolean; sourceTexts: (q: object) => Record<string, string> }>('components/shell/openSource')
+    const t = sourceTexts({ filter: { a: 1 }, projection: null, sort: { a: -1 }, skip: 5, limit: 0, collation: { locale: 'bg' } })
+    expect(t).toMatchObject({ projectionText: '', skipText: '5', limitText: '' })
+    expect(t.queryText).toMatch(/a: 1/)
+    expect(t.collationText).toContain("'bg'")
+    expect(canOpenSource({ db: 'x', coll: '', pipeline: { stages: [] } })).toBe(false)
+    expect(canOpenSource({ db: 'x', coll: 'c', query: { filter: {} } })).toBe(true)
+  })
+})

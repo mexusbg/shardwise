@@ -499,6 +499,23 @@ describe('script and restructure tasks (MongoDB)', () => {
     expect(await client.db('shop').collection('items').countDocuments({ fresh: { $exists: true } })).toBe(2)
   })
 
+  it('a connection with sensitive data: no output in the log, no export', async () => {
+    cfg.sensitive = true
+    try {
+      const ok = await run(script("console.log('hunter2'); await db.items.find().toArray()"))
+      expect(ok).toMatchObject({ status: 'success', summary: 'Script finished: 2 documents returned' })
+      expect(ok.log.join('\n')).toContain('1 line of output not kept')
+      const failed = await run(script("throw new Error('hunter2')"))
+      expect(failed.status).toBe('error')
+      const out = await run(input('x', { job: { kind: 'export', request: { connId: '', db: 'shop', collections: ['items'], format: 'json', target: join(dir, 'out.json') } } as TaskCreate['job'] }))
+      expect(out).toMatchObject({ status: 'error', summary: expect.stringMatching(/keeps its data private/) })
+      expect(JSON.stringify([ok, failed, out])).not.toContain('hunter2')
+      await expect(fs.stat(join(dir, 'out.json'))).rejects.toThrow()
+    } finally {
+      delete cfg.sensitive
+    }
+  })
+
   it('read-only connections refuse both', async () => {
     cfg.readOnly = true
     expect(await run(script("await db.items.deleteMany({})"))).toMatchObject({ status: 'error', summary: expect.stringMatching(/read-only/i) })

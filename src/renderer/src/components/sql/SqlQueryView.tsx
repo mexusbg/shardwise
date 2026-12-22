@@ -17,14 +17,18 @@ import { useKeepInit } from '../../state/keepInit'
 import { connName, dbKey, emptyVqb, errorText, openAggregationTab, openCollectionTab, patchTab, patchToolTab, toast, useStore } from '../../state/store'
 import type { QueryTab, ToolTab, ViewMode } from '../../state/store'
 import { CodeView } from '../codegen/CodeView'
+import { AggExplain } from '../aggregation/AggResults'
 import { CodeEditor } from '../CodeEditor'
 import { openExportResult } from '../transfer/TransferDialogs'
 import { Icon } from '../Icon'
+import { SensitiveBar, SensitiveCover, useSensitive } from '../sensitive/Sensitive'
+import { hideValues } from '@shared/sensitive'
 import { JsonView } from '../views/JsonView'
 import { TableView } from '../views/TableView'
 import { ListView } from '../views/ListView'
 import { SqlEditor } from './SqlEditor'
 import type { SqlCompletionData } from './SqlEditor'
+import '../aggregation/aggregation.css'
 import './sql.css'
 
 /** Rows fetched when the SQL has no (smaller) LIMIT. */
@@ -162,7 +166,15 @@ const VIEWS: [ViewMode, string, string][] = [
   ['json', 'JSON', 'json']
 ]
 
-type Panel = 'query' | 'code'
+type Panel = 'query' | 'code' | 'plan'
+
+interface Plan {
+  /** The statement the plan belongs to. */
+  text: string
+  loading: boolean
+  doc?: Doc
+  error?: string
+}
 
 export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
   const live = useStore((s) => s.live[tab.connId])
@@ -178,7 +190,7 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
   const [view, setView] = useState<ViewMode>('table')
   const [panel, setPanel] = useState<Panel | null>(() => {
     const v = lsGet(LS_PANEL)
-    return v === 'none' ? null : v === 'code' ? 'code' : 'query'
+    return v === 'none' ? null : v === 'code' || v === 'plan' ? v : 'query'
   })
   const [split, setSplit] = useState(() => Math.min(0.8, Math.max(0.15, Number(lsGet(LS_SPLIT)) || 0.36)))
   const [dragging, setDragging] = useState(false)
@@ -257,6 +269,23 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
 
   const t = current.ok ? current.t : null
 
+  const [plan, setPlan] = useState<Plan | null>(null)
+  /** The plan of the pipeline made from the statement; the server runs it to measure. */
+  const explain = async (): Promise<void> => {
+    if (!current.ok) return
+    const { t, text } = current
+    choosePanel('plan')
+    setPlan({ text, loading: true })
+    let done: Plan
+    try {
+      done = { text, loading: false, doc: await api.explainAggregate(tab.connId, tab.db, t.coll, asPipeline(t), { allowDiskUse: true }, 'executionStats') }
+    } catch (e) {
+      done = { text, loading: false, error: errorText(e) }
+    }
+    // A later Explain may have started meanwhile.
+    setPlan((p) => (p?.text === text ? done : p))
+  }
+
   const openAsQuery = async (): Promise<void> => {
     if (t?.kind !== 'find') return
     const isView = (collections ?? []).find((c) => c.name === t.coll)?.type === 'view'
@@ -318,7 +347,9 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
     window.addEventListener('mouseup', up)
   }
 
-  const fake = useMemo(() => (result ? resultTab(tab.id, tab.connId, result.db, result.t.coll, result.docs, view) : null), [result, view, tab.id, tab.connId])
+  const resultDocs = useMemo(() => (result ? resultTab(tab.id, tab.connId, result.db, result.t.coll, result.docs, view) : null), [result, view, tab.id, tab.connId])
+  const { hidden } = useSensitive(tab.connId, tab.id)
+  const fake = useMemo(() => (resultDocs && hidden ? { ...resultDocs, docs: hideValues(resultDocs.docs) } : resultDocs), [resultDocs, hidden])
   const editorError = useMemo(() => (error?.from !== undefined ? { from: error.from, to: error.to ?? error.from } : null), [error])
 
   return (
@@ -352,6 +383,9 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
         <span className="sql-sep" />
         <button className={`btn small ${panel ? 'active' : ''}`} onClick={() => choosePanel(panel ? null : 'query')} title="Show the translated MongoDB query next to the results">
           <Icon name="code" size={13} /> Show MongoDB query
+        </button>
+        <button className="btn small" disabled={!t || !live || plan?.loading} onClick={() => void explain()} title="Show how MongoDB executes the statement (runs it to measure)">
+          <Icon name="gauge" size={13} /> Explain
         </button>
         <span className="sql-sep" />
         <button className="btn ghost small" disabled={t?.kind !== 'find'} onClick={() => void openAsQuery()} title={t?.kind === 'aggregate' ? 'This SQL needs an aggregation pipeline' : 'Open the find query in a new collection tab'}>
@@ -436,6 +470,7 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
                 </button>
               )}
             </div>
+            {result && <SensitiveBar connId={tab.connId} scope={tab.id} />}
             <div className="result-area">
               {running && <div className="loading-bar" />}
               {!fake ? (
@@ -467,13 +502,27 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
                   <button className={panel === 'code' ? 'on' : ''} onClick={() => choosePanel('code')}>
                     Code
                   </button>
+                  <button className={panel === 'plan' ? 'on' : ''} onClick={() => choosePanel('plan')}>
+                    Plan
+                  </button>
                 </div>
                 <span className="spacer" />
                 <button className="btn icon small ghost" onClick={() => choosePanel(null)} title="Hide">
                   <Icon name="close" size={12} />
                 </button>
               </div>
-              {!current.ok ? (
+              {panel === 'plan' && plan ? (
+                <div className="sql-plan">
+                  {plan.loading && <div className="loading-bar" />}
+                  {current.ok && current.text !== plan.text && <div className="notice">This plan belongs to another statement. Press Explain for the one at the cursor.</div>}
+                  {plan.error && <div className="notice error selectable">{plan.error}</div>}
+                  {plan.doc && (
+                    <SensitiveCover connId={tab.connId} scope={tab.id}>
+                      <AggExplain doc={plan.doc} />
+                    </SensitiveCover>
+                  )}
+                </div>
+              ) : !current.ok ? (
                 <div className="sql-panel-empty">
                   {current.text.trim() ? (
                     <>
@@ -483,6 +532,10 @@ export function SqlQueryView({ tab }: { tab: ToolTab }): ReactElement {
                   ) : (
                     <span className="faint">The MongoDB translation of the statement at the cursor appears here.</span>
                   )}
+                </div>
+              ) : panel === 'plan' ? (
+                <div className="sql-panel-empty">
+                  <span className="faint">Press Explain to see how MongoDB executes the statement at the cursor.</span>
                 </div>
               ) : panel === 'code' ? (
                 <CodeView build={() => codeQuery(current.t, tab.db)} deps={[current.t, tab.db]} />
