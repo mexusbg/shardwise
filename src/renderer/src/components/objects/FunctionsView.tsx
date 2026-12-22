@@ -7,15 +7,18 @@ import type { ToolTab } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
 import { confirmDialog, Modal, openModal } from '../Modal'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 import { Empty, FormRow, Message, TargetFacts, ToolHead } from './parts'
 
 const NEW_CODE = 'function (x) {\n  return x\n}'
 
-function FunctionBody({ connId, db, edit, close }: { connId: string; db: string; edit?: StoredFunction; close: (saved: boolean) => void }): ReactElement {
+/** `scope`: the tab the dialog belongs to. */
+export function FunctionBody({ connId, db, edit, scope, close }: { connId: string; db: string; edit?: StoredFunction; scope: string; close: (saved: boolean) => void }): ReactElement {
   const [name, setName] = useState(edit?.name ?? '')
   const [code, setCode] = useState(edit?.code ?? NEW_CODE)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const shownError = useShownError(connId, scope)
   const save = async (): Promise<void> => {
     if (busy || !name.trim()) return
     setBusy(true)
@@ -56,9 +59,11 @@ function FunctionBody({ connId, db, edit, close }: { connId: string; db: string;
           </FormRow>
         )}
         <FormRow label="Code" top>
-          <CodeEditor full label="Code" value={code} minHeight={220} maxHeight={420} onChange={setCode} onSubmit={() => void save()} />
+          <SensitiveCover connId={edit ? connId : []} scope={scope}>
+            <CodeEditor full label="Code" value={code} minHeight={220} maxHeight={420} onChange={setCode} onSubmit={() => void save()} />
+          </SensitiveCover>
         </FormRow>
-        {error && <Message kind="error">Not saved: {error}</Message>}
+        {error && <Message kind="error">Not saved: {shownError(error)}</Message>}
       </div>
     </Modal>
   )
@@ -72,6 +77,7 @@ export function FunctionsView({ tab }: { tab: ToolTab }): ReactElement {
   const [list, setList] = useState<StoredFunction[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
+  const shownError = useShownError(connId, tab.id)
   const seq = useRef(0)
 
   const load = useCallback(async () => {
@@ -90,7 +96,7 @@ export function FunctionsView({ tab }: { tab: ToolTab }): ReactElement {
   }, [connected, load])
 
   const edit = async (f?: StoredFunction): Promise<void> => {
-    if (guardWrite(connId) && (await openModal<boolean>((close) => <FunctionBody connId={connId} db={db} edit={f} close={close} />))) await load()
+    if (guardWrite(connId) && (await openModal<boolean>((close) => <FunctionBody connId={connId} db={db} edit={f} scope={tab.id} close={close} />))) await load()
   }
   const remove = async (f: StoredFunction): Promise<void> => {
     if (!guardWrite(connId, 'Deletes')) return
@@ -132,7 +138,7 @@ export function FunctionsView({ tab }: { tab: ToolTab }): ReactElement {
         </button>
       </ToolHead>
       <Message kind="warn">MongoDB advises against stored functions, and version 8.0 deprecates JavaScript on the server. Keep them for old code; use a pipeline for new work.</Message>
-      {error && <Message kind="error">Could not load the functions: {error}</Message>}
+      {error && <Message kind="error">Could not load the functions: {shownError(error)}</Message>}
       {list && !list.length && (
         <Empty icon="code" title="No stored functions">
           They are kept in the collection <span className="mono">system.js</span> and can be called in <span className="mono">$where</span>, <span className="mono">$function</span> and map-reduce.
@@ -155,7 +161,11 @@ export function FunctionsView({ tab }: { tab: ToolTab }): ReactElement {
                     <button className="obj-link mono" aria-expanded={open === f.name} onClick={() => setOpen(open === f.name ? null : f.name)}>
                       <Icon name={open === f.name ? 'chevronDown' : 'chevronRight'} size={11} /> {f.name}
                     </button>
-                    {open === f.name && <pre className="mono selectable obj-def">{f.code}</pre>}
+                    {open === f.name && (
+                      <SensitiveCover connId={connId} scope={tab.id}>
+                        <pre className="mono selectable obj-def">{f.code}</pre>
+                      </SensitiveCover>
+                    )}
                   </td>
                   <td>{f.isFunction ? 'Function' : 'Value'}</td>
                   <td className="obj-actions">

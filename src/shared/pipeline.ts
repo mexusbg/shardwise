@@ -8,6 +8,8 @@ export interface Stage {
   op: string
   body: string
   enabled: boolean
+  /** From a definition on the server (a view), not typed here: covered while the values of the connection are hidden. */
+  stored?: boolean
 }
 
 export interface StageTemplate {

@@ -16,7 +16,7 @@ import { describe } from './describeTask'
 import { exportTasks, importTasks } from './TaskImportDialog'
 import { formatWhen, openEditTaskDialog, TASK_KIND_ICONS } from './SaveTaskDialog'
 import { onTasksChanged, tasksApi } from './tasksClient'
-import { SensitiveBar, useSensitive } from '../sensitive/Sensitive'
+import { isConnSensitive, SensitiveBar, useRevealed, useSensitive } from '../sensitive/Sensitive'
 import './tasks.css'
 import { fmtDateTime } from '../../lib/datetime'
 
@@ -218,6 +218,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
 
   const selected = shown.find((t) => t.id === selectedId) ?? null
   const { hidden } = useSensitive(selected?.configIds ?? [], tab.id)
+  const revealed = useRevealed((s) => !!s[tab.id])
   const shownText = (text: string): string => (hidden ? withoutQuotedValues(text) : text)
 
   const act = async (fn: () => Promise<unknown>, ok?: string): Promise<void> => {
@@ -474,7 +475,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
                 </span>
                 <div className="tk-row-main">
                   <div className="tk-row-name ellipsis">{t.name}</div>
-                  <div className="tk-row-sub ellipsis faint">{describe(t)}</div>
+                  <div className="tk-row-sub ellipsis faint">{describe(t, !revealed && t.configIds.some(isConnSensitive))}</div>
                   <div className="tk-row-conns ellipsis">{connLabel(t.configIds)}</div>
                   {t.agreement && t.agreement !== 'given' && (
                     <div className="tk-warn-text tk-small ellipsis" title={`Every run ${deletesText(t) ?? 'deletes data'}. Edit the task to confirm that.`}>
@@ -575,7 +576,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
             <SensitiveBar connId={selected.configIds} scope={tab.id} />
             <dl className="tk-facts">
               <dt>Job</dt>
-              <dd className="selectable">{describe(selected)}</dd>
+              <dd className="selectable">{describe(selected, hidden)}</dd>
               {selected.kind === 'export' && selected.request.incremental && <ExportPosition key={selected.id} taskId={selected.id} hidden={hidden} runs={runs.length} busy={!!selected.running} />}
               <dt>Connections</dt>
               <dd>{connLabel(selected.configIds)}</dd>

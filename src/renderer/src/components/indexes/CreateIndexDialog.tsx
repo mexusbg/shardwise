@@ -14,6 +14,7 @@ import {
 } from '@shared/indexForm'
 import type { IndexForm, KeyKind, KeyRow } from '@shared/indexForm'
 import { getPath } from '@shared/docPaths'
+import { hideValues } from '@shared/sensitive'
 import { api } from '../../lib/api'
 import { errorText, toast, useStore } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
@@ -22,7 +23,7 @@ import { confirmDialog, Modal, openModal } from '../Modal'
 import { FormRow, Message, TargetFacts } from '../objects/parts'
 import { DuplicateList } from './DuplicateList'
 import { FieldInput } from './FieldInput'
-import { SensitiveCover, useDialogScope, useShownError } from '../sensitive/Sensitive'
+import { SensitiveCover, useDialogScope, useSensitive, useShownError } from '../sensitive/Sensitive'
 import './indexes.css'
 
 export interface CreateIndexOptions {
@@ -101,6 +102,9 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
   const [duplicates, setDuplicates] = useState<DuplicateReport | null>(null)
   const scope = useDialogScope()
   const shownError = useShownError(o.connId, scope)
+  /** The condition of the index on the server can hold values of documents; one typed here stays readable. */
+  const storedFilter = !!start?.form.partialFilter
+  const { hidden } = useSensitive(storedFilter ? connId : [], scope)
   const [ttlSample, setTtlSample] = useState<string | null>(null)
   const background = useRef(false)
 
@@ -153,6 +157,11 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
     [o.edit, wanted, live]
   )
   const command = useMemo(() => createIndexShell(coll, Object.fromEntries(wanted.keys), { ...(form.name.trim() || start ? { name: wanted.name } : {}), ...wanted.options }), [coll, wanted, form.name, start])
+  const shownCommand = useMemo(() => {
+    const { partialFilterExpression: filter, ...rest } = wanted.options
+    if (!hidden || !filter) return command
+    return createIndexShell(coll, Object.fromEntries(wanted.keys), { name: wanted.name, ...rest, partialFilterExpression: hideValues(filter) })
+  }, [command, hidden, coll, wanted])
   const hasText = form.keys.some((k) => k.kind === 'text')
   const wildcardAll = form.keys.some((k) => k.kind === 'wildcard' && (!k.field.trim() || k.field.trim() === '$**'))
   const ttlPossible = form.keys.length === 1 && (form.keys[0].kind === '1' || form.keys[0].kind === '-1')
@@ -448,16 +457,18 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
             </div>
           </FormRow>
           <FormRow label="Partial filter" top>
-            <CodeEditor
-              label="Partial filter"
-              value={form.partialFilter}
-              onChange={(v) => patch({ partialFilter: v })}
-              fields={fields}
-              placeholder="{ status: 'active' }  — only index matching documents"
-              minHeight={30}
-              maxHeight={120}
-              invalid={built.errors.some((e) => e.startsWith('Partial filter:'))}
-            />
+            <SensitiveCover connId={storedFilter ? connId : []} scope={scope}>
+              <CodeEditor
+                label="Partial filter"
+                value={form.partialFilter}
+                onChange={(v) => patch({ partialFilter: v })}
+                fields={fields}
+                placeholder="{ status: 'active' }  — only index matching documents"
+                minHeight={30}
+                maxHeight={120}
+                invalid={built.errors.some((e) => e.startsWith('Partial filter:'))}
+              />
+            </SensitiveCover>
           </FormRow>
           <FormRow label="Collation">
             <div className="ixf-collation">
@@ -533,7 +544,7 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
 
         <Section title="Command">
           <div className="ixf-preview">
-            <code className="mono selectable">{command}</code>
+            <code className="mono selectable">{shownCommand}</code>
             <button
               className="btn ghost icon small"
               title="Copy command" aria-label="Copy command"
@@ -549,7 +560,7 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
             <ul className="ixf-changes">
               {plan.changes.map((c) => (
                 <li key={c} className="mono selectable">
-                  {c}
+                  {hidden && c.startsWith('Partial filter:') ? 'Partial filter: changed' : c}
                 </li>
               ))}
             </ul>
@@ -579,7 +590,7 @@ function CreateIndexBody({ o, close }: { o: CreateIndexOptions; close: (name: st
             )}
             {built.errors.map((e) => (
               <Message key={e} kind="error">
-                {e}
+                {hidden ? shownError(e) : e}
               </Message>
             ))}
             {[...built.warnings, ...(ttlSample ? [ttlSample] : [])].map((w) => (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactElement } from 'react'
 import type { Doc, IndexDetail } from '@shared/api'
+import { hideValues } from '@shared/sensitive'
 import type { DataOrigin } from '@shared/sensitive'
 import { usageSource, usageVerdict, YOUNG_DAYS } from '@shared/indexAdvice'
 import type { IndexUsageReport, UsageVerdict } from '@shared/indexAdvice'
@@ -15,6 +16,7 @@ import { Icon } from '../Icon'
 import { confirmDialog } from '../Modal'
 import { Message, TargetFacts } from '../objects/parts'
 import { openCopyIndexesDialog } from '../copy/CopyIndexesDialog'
+import { SensitiveBar, useSensitive, useShownError } from '../sensitive/Sensitive'
 import { openCreateIndexDialog } from './CreateIndexDialog'
 import './indexes.css'
 import { fmtDate, fmtDateTime } from '../../lib/datetime'
@@ -66,7 +68,7 @@ function KeyChips({ ix }: { ix: IndexDetail }): ReactElement {
 /** Keys and options are the app's to give away; the condition of a partial index can hold values of documents. */
 const indexOrigin = (spec: Doc): DataOrigin | undefined => (spec.partialFilterExpression ? undefined : 'app')
 
-function PropChips({ ix }: { ix: IndexDetail }): ReactElement {
+function PropChips({ ix, hidden }: { ix: IndexDetail; hidden: boolean }): ReactElement {
   const d = asDoc(ix)
   const col = d.collation as { locale?: string; strength?: number } | undefined
   const chips: ReactElement[] = []
@@ -74,7 +76,7 @@ function PropChips({ ix }: { ix: IndexDetail }): ReactElement {
   if (ix.sparse) chips.push(<span key="s" className="ixm-prop" title="Only documents containing the field are indexed">sparse</span>)
   if (ix.partialFilterExpression)
     chips.push(
-      <span key="p" className="ixm-prop" title={`partialFilterExpression: ${shellLiteral(ix.partialFilterExpression)}`}>
+      <span key="p" className="ixm-prop" title={`partialFilterExpression: ${shellLiteral(hidden ? hideValues(ix.partialFilterExpression) : ix.partialFilterExpression)}`}>
         <Icon name="filter" size={11} /> partial
       </span>
     )
@@ -146,8 +148,9 @@ function Usage({ ix, verdict }: { ix: IndexDetail; verdict: UsageVerdict }): Rea
 }
 
 /** Indexes that were dropped to be changed and are not back yet. */
-function Dropped({ connId, db, coll, list, onChange }: { connId: string; db: string; coll: string; list: SavedIndex[]; onChange: () => void }): ReactElement {
+function Dropped({ connId, scope, db, coll, list, onChange }: { connId: string; scope: string; db: string; coll: string; list: SavedIndex[]; onChange: () => void }): ReactElement {
   const [busy, setBusy] = useState(false)
+  const shownError = useShownError(connId, scope)
   const restore = async (s: SavedIndex): Promise<void> => {
     if (!guardWrite(connId)) return
     setBusy(true)
@@ -172,7 +175,7 @@ function Dropped({ connId, db, coll, list, onChange }: { connId: string; db: str
       {list.map((s) => (
         <Message key={s.id} kind="error">
           <div>
-            <b className="mono">{s.name}</b> was dropped on {fmtDateTime(new Date(s.at))} and is missing. {s.why}.
+            <b className="mono">{s.name}</b> was dropped on {fmtDateTime(new Date(s.at))} and is missing. {shownError(s.why)}.
           </div>
           <div className="ixm-dropped-actions">
             <button className="btn small primary" disabled={busy} onClick={() => void restore(s)}>
@@ -211,6 +214,7 @@ export function IndexManagerView({ tab }: { tab: ToolTab }): ReactElement {
   const [usageError, setUsageError] = useState<string | null>(null)
   const [dropped, setDropped] = useState<SavedIndex[]>([])
   const readOnly = !!live?.readOnly
+  const { hidden } = useSensitive(connId, tab.id)
   const seq = useRef(0)
 
   const load = useCallback(
@@ -413,7 +417,9 @@ export function IndexManagerView({ tab }: { tab: ToolTab }): ReactElement {
         </div>
       )}
 
-      {dropped.length > 0 && <Dropped connId={connId} db={db} coll={coll} list={dropped} onChange={() => void load()} />}
+      {dropped.length > 0 && <Dropped connId={connId} scope={tab.id} db={db} coll={coll} list={dropped} onChange={() => void load()} />}
+
+      {list?.some((i) => i.partialFilterExpression) && <SensitiveBar connId={connId} scope={tab.id} />}
 
       <div className="ixm-body">
         {list && list.length > 0 && (
@@ -453,7 +459,7 @@ export function IndexManagerView({ tab }: { tab: ToolTab }): ReactElement {
                       <span className={`ixm-type ty-${ix.type}`}>{TYPE_LABEL[ix.type] ?? ix.type}</span>
                     </td>
                     <td>
-                      <PropChips ix={ix} />
+                      <PropChips ix={ix} hidden={hidden} />
                     </td>
                     <td className="num">
                       <div className="ixm-size" title={ix.size != null ? `${ix.size.toLocaleString()} bytes` : undefined}>

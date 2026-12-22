@@ -43,7 +43,7 @@ import { openExportResult } from '../transfer/TransferDialogs'
 import { Icon } from '../Icon'
 import { StageList } from './StageList'
 import type { StageCount, StageListActions } from './StageList'
-import { SensitiveBar, SensitiveCover, useShownError } from '../sensitive/Sensitive'
+import { SensitiveBar, SensitiveCover, useSensitive, useShownError } from '../sensitive/Sensitive'
 import { AggExplain, DocsView, ViewSwitch, docsTab } from './AggResults'
 import { openCopyResultDialog } from '../copy/CopyResultDialog'
 import { RunStopButton } from '../query/RunButton'
@@ -209,6 +209,7 @@ function PreviewPane({ title, p, view, tabId, scope, connId, db, hint, resultOf 
 export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
   const shownError = useShownError(connId, tab.id)
+  const { hidden } = useSensitive(connId, tab.id)
   const [viewName] = useState(() => viewNameOf(tab.init))
   /** Loaded view definition; `key` is the saved pipeline, for the dirty check. */
   const [viewDef, setViewDef] = useState<{ viewOn: string; key: string | null } | null>(null)
@@ -284,7 +285,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
           return
         }
         const saved = pipelineKey(st)
-        st = viewEdits.current ?? st
+        st = (viewEdits.current ?? st).map((s) => ({ ...s, stored: true }))
         viewEdits.current = null
         cache.current.clear()
         setCounts({})
@@ -304,6 +305,13 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
 
   const selIndex = stages.findIndex((s) => s.id === selectedId)
   const sel = selIndex >= 0 ? stages[selIndex] : undefined
+  /** The editor holds text of the stored view and values are hidden. */
+  const covered = hidden && (textMode ? stages.some((s) => s.stored) : !!sel?.stored)
+  const cover = (
+    <SensitiveCover connId={connId} scope={tab.id}>
+      {null}
+    </SensitiveCover>
+  )
   const errors = useMemo(() => {
     const out: Record<string, string> = {}
     for (const s of stages) {
@@ -405,7 +413,8 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
   const onText = (text: string): void => {
     setTextSrc(text)
     try {
-      const parsed = keepIds(stages, stagesFromText(text))
+      const stored = stages.some((s) => s.stored)
+      const parsed = keepIds(stages, stagesFromText(text)).map((s) => (stored ? { ...s, stored } : s))
       setTextError(null)
       update(parsed, true)
     } catch (e) {
@@ -856,7 +865,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
           <Icon name={viewError ? 'warn' : 'view'} size={14} />
           {viewError ? (
             <span className="selectable ellipsis">
-              Could not load view {viewName}: {viewError}
+              Could not load view {viewName}: {shownError(viewError)}
             </span>
           ) : viewDef ? (
             <span className="ellipsis">
@@ -996,7 +1005,7 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                 {enabledCount === stages.length ? `${stages.length} stage${stages.length === 1 ? '' : 's'}` : `${enabledCount} of ${stages.length} enabled`}
               </span>
             </div>
-            <StageList stages={stages} selectedId={selectedId} errors={errors} counts={counts} sampleSize={opts.sampleSize} actions={actions} />
+            <StageList stages={stages} selectedId={selectedId} errors={errors} counts={counts} sampleSize={opts.sampleSize} hidden={hidden} actions={actions} />
           </div>
           <div className="agg-center">
             {textMode ? (
@@ -1007,8 +1016,8 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                     Shell syntax; stages marked <code>/* disabled */</code> are skipped. Edits update the stage list.
                   </span>
                 </div>
-                <CodeEditor value={textSrc} onChange={onText} onSubmit={() => void runPipeline()} submitCommand="pipeline.run" fields={fields} full area="pipeline" invalid={!!textError} className="agg-code" />
-                {textError && <div className="agg-error selectable">{textError} — the stage list keeps the last valid pipeline.</div>}
+                {covered ? cover : <CodeEditor value={textSrc} onChange={onText} onSubmit={() => void runPipeline()} submitCommand="pipeline.run" fields={fields} full area="pipeline" invalid={!!textError} className="agg-code" />}
+                {textError && !covered && <div className="agg-error selectable">{textError} — the stage list keeps the last valid pipeline.</div>}
               </div>
             ) : sel ? (
               <div className="agg-editor">
@@ -1028,24 +1037,28 @@ export function AggregationView({ tab }: { tab: ToolTab }): ReactElement {
                   >
                     <Icon name="sparkle" size={12} /> Explain stage
                   </button>
-                  <button className="btn ghost small" title="Replace the body with the operator template" onClick={() => patchStage(sel.id, { body: templateFor(sel.op) })}>
+                  <button className="btn ghost small" title="Replace the body with the operator template" onClick={() => patchStage(sel.id, { body: templateFor(sel.op), stored: false })}>
                     <Icon name="refresh" size={12} /> Template
                   </button>
                 </div>
-                <CodeEditor
-                  key={sel.id}
-                  value={sel.body}
-                  onChange={(body) => patchStage(sel.id, { body })}
-                  onSubmit={() => void runPipeline()}
-                  submitCommand="pipeline.run"
-                  fields={fields}
-                  full
-                  area="pipeline"
-                  invalid={!!errors[sel.id]}
-                  className="agg-code"
-                  placeholder={`${sel.op} body, e.g. ${templateFor(sel.op).replace(/\s+/g, ' ')}`}
-                />
-                {errors[sel.id] && <div className="agg-error selectable">{errors[sel.id]}</div>}
+                {covered ? (
+                  cover
+                ) : (
+                  <CodeEditor
+                    key={sel.id}
+                    value={sel.body}
+                    onChange={(body) => patchStage(sel.id, { body })}
+                    onSubmit={() => void runPipeline()}
+                    submitCommand="pipeline.run"
+                    fields={fields}
+                    full
+                    area="pipeline"
+                    invalid={!!errors[sel.id]}
+                    className="agg-code"
+                    placeholder={`${sel.op} body, e.g. ${templateFor(sel.op).replace(/\s+/g, ' ')}`}
+                  />
+                )}
+                {errors[sel.id] && !covered && <div className="agg-error selectable">{errors[sel.id]}</div>}
               </div>
             ) : (
               <div className="agg-editor">

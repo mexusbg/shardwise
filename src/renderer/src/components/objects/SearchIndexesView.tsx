@@ -12,6 +12,7 @@ import type { ToolTab } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
 import { confirmDialog, Modal, openModal } from '../Modal'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 import { Empty, FormRow, Message, TargetFacts, ToolHead } from './parts'
 
 interface EditorProps {
@@ -20,10 +21,12 @@ interface EditorProps {
   coll: string
   existing: string[]
   edit?: SearchIndexInfo
+  /** Tab the dialog belongs to. */
+  scope: string
   close: (saved: boolean) => void
 }
 
-function DefinitionEditor({ connId, db, coll, existing, edit, close }: EditorProps): ReactElement {
+export function DefinitionEditor({ connId, db, coll, existing, edit, scope, close }: EditorProps): ReactElement {
   const [template, setTemplate] = useState(SEARCH_TEMPLATES[0].id)
   const [type, setType] = useState<SearchIndexType>(edit?.type ?? 'search')
   const [name, setName] = useState(edit?.name ?? 'default')
@@ -33,6 +36,7 @@ function DefinitionEditor({ connId, db, coll, existing, edit, close }: EditorPro
   const [base, setBase] = useState(initial)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const shownError = useShownError(connId, scope)
 
   const problems = useMemo(() => {
     const out: string[] = []
@@ -117,11 +121,13 @@ function DefinitionEditor({ connId, db, coll, existing, edit, close }: EditorPro
           </>
         )}
         <FormRow label="Definition" top hint={`Field names are examples: replace them with fields of ${coll}.`}>
-          <CodeEditor full label="Definition" value={text} minHeight={200} maxHeight={320} onChange={setText} onSubmit={() => void save()} />
+          <SensitiveCover connId={edit ? connId : []} scope={scope}>
+            <CodeEditor full label="Definition" value={text} minHeight={200} maxHeight={320} onChange={setText} onSubmit={() => void save()} />
+          </SensitiveCover>
         </FormRow>
         {(problems.length > 0 || error) && (
           <div className="obj-messages">
-            {error && <Message kind="error">The server refused it: {error}</Message>}
+            {error && <Message kind="error">The server refused it: {shownError(error)}</Message>}
             {problems.map((p) => (
               <Message key={p} kind="error">
                 {p}
@@ -141,6 +147,7 @@ export function SearchIndexesView({ tab }: { tab: ToolTab }): ReactElement {
   const connected = useStore((s) => !!s.live[connId])
   const readOnly = useStore((s) => !!s.live[connId]?.readOnly)
   const visible = useTabVisible(tab.id)
+  const shownError = useShownError(connId, tab.id)
   const [list, setList] = useState<SearchIndexList | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -176,7 +183,7 @@ export function SearchIndexesView({ tab }: { tab: ToolTab }): ReactElement {
 
   const edit = async (ix?: SearchIndexInfo): Promise<void> => {
     if (!guardWrite(connId)) return
-    if (await openModal<boolean>((close) => <DefinitionEditor connId={connId} db={db} coll={coll} existing={indexes.map((i) => i.name)} edit={ix} close={close} />)) await load()
+    if (await openModal<boolean>((close) => <DefinitionEditor connId={connId} db={db} coll={coll} existing={indexes.map((i) => i.name)} edit={ix} scope={tab.id} close={close} />)) await load()
   }
 
   const drop = async (ix: SearchIndexInfo): Promise<void> => {
@@ -221,7 +228,7 @@ export function SearchIndexesView({ tab }: { tab: ToolTab }): ReactElement {
           <Icon name="plus" size={13} /> Create search index…
         </button>
       </ToolHead>
-      {error && <Message kind="error">Could not load the search indexes: {error}</Message>}
+      {error && <Message kind="error">Could not load the search indexes: {shownError(error)}</Message>}
       {list && !list.supported && (
         <Empty icon="search" title="Not available on this server">
           {list.reason} Normal and text indexes are in the Indexes tab.
@@ -251,12 +258,16 @@ export function SearchIndexesView({ tab }: { tab: ToolTab }): ReactElement {
                     <button className="obj-link mono" aria-expanded={open === ix.name} onClick={() => setOpen(open === ix.name ? null : ix.name)}>
                       <Icon name={open === ix.name ? 'chevronDown' : 'chevronRight'} size={11} /> {ix.name}
                     </button>
-                    {open === ix.name && <pre className="mono selectable obj-def">{shellText(ix.definition, 2)}</pre>}
+                    {open === ix.name && (
+                      <SensitiveCover connId={connId} scope={tab.id}>
+                        <pre className="mono selectable obj-def">{shellText(ix.definition, 2)}</pre>
+                      </SensitiveCover>
+                    )}
                   </td>
                   <td>{ix.type === 'vectorSearch' ? 'Vector search' : 'Search'}</td>
                   <td>
                     {statusText(ix)}
-                    {ix.message && <div className="muted selectable">{ix.message}</div>}
+                    {ix.message && <div className="muted selectable">{shownError(ix.message)}</div>}
                   </td>
                   <td>{ix.createdAt ? fmtDateTime(ix.createdAt) : '—'}</td>
                   <td className="obj-actions">

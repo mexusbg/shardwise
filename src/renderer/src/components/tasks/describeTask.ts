@@ -6,8 +6,8 @@ const fileName = (p: string): string => p.split(/[\\/]/).pop() || p
 
 const FORMAT: Record<TransferFormat, string> = { json: 'JSON', csv: 'CSV', xlsx: 'Excel', bson: '.bson', 'bson-folder': 'BSON', 'bson-archive': 'BSON archive' }
 
-/** One line describing what the task does. */
-export function describe(t: TaskJob): string {
+/** One line describing what the task does. `hidden`: without the code of a script, which can hold values. */
+export function describe(t: TaskJob, hidden = false): string {
   switch (t.kind) {
     case 'export': {
       const r = t.request
@@ -45,6 +45,7 @@ export function describe(t: TaskJob): string {
     }
     case 'script': {
       const r = t.request
+      if (hidden) return `${r.db} · script`
       const line = r.code.split('\n').find((l) => l.trim() && !l.trim().startsWith('//')) ?? ''
       return `${r.db} · ${line.trim().slice(0, 120)}`
     }
