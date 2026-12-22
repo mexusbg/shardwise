@@ -1,13 +1,13 @@
 import type { Collection, Document, MongoClient } from 'mongodb'
 import type { CompareCategory, CompareEntry, CompareListFilter, CompareRequest, CompareSide, CompareSummary, CompareValue, SyncCategory, SyncResult } from '@shared/compareApi'
 import type { Present } from './present'
-import { fieldsOf, hasOdd, isContainer, oddText, own, toValue, valText } from './raw'
+import { docVal, fieldsOf, hasOdd, isContainer, NULL, oddText, own, toValue, valText, valueAt } from './raw'
 import type { Val } from './raw'
 import { Names } from './rename'
 import { idOf, hash } from './server'
 import { EntryList, Marks } from './store'
 import type { Rec, SpillPool } from './store'
-import { diffRaw, rulesOf, splitPath } from './walk'
+import { diffRaw, hasPath, pathForms, rulesOf, splitPath } from './walk'
 import type { RawDiff, Rules } from './walk'
 
 /** Listed identical documents: they are never synced, so the rest is only counted. */
@@ -54,6 +54,11 @@ export class CompareState {
   busy = false
   /** The two collections as found when the comparison started. */
   present?: Record<Side, Present>
+  /** Fields to compare that no document had so far. */
+  unseen: { path: string; forms: { segs: string[]; first: Buffer[] }[] }[]
+  readonly chosenFields: number
+  /** Documents that syncs of this comparison added to (or took from) groups paired by `_id`, by side and match values. */
+  readonly moved = new Map<string, number>()
   private uses = 0
   private gone = false
   /** Set this pair belongs to. */
@@ -73,6 +78,8 @@ export class CompareState {
     const r = summary.request
     this.names = new Names(r.rename)
     this.rules = rulesOf(r.fields, r.ignore, r.options)
+    this.unseen = r.fields.mode === 'include' ? [...new Set(r.fields.paths)].map((path) => ({ path, forms: pathForms(path).map((segs) => ({ segs, first: [Buffer.from(segs[0])] })) })).filter((f) => f.forms.length) : []
+    this.chosenFields = this.unseen.length
     const source = keyFields(r)
     this.fields = { source, target: source.map((f) => this.names.targetPath(f)) }
     this.file = pool.file()
@@ -97,10 +104,36 @@ export class CompareState {
     return this.mgr.get(this.side(which).connId)
   }
 
-  /** `primary`: for the side a sync writes to, where a member that lags behind would show the documents of before. */
+  /**
+   * `primary`: for the side a sync writes to, where a member that lags behind would show the documents of before.
+   * Its writes are always acknowledged: with w=0 nobody would learn which of them were refused.
+   */
   collection(which: Side, primary = false): Collection<Document> {
     const s = this.side(which)
-    return this.client(which).db(s.db).collection(s.coll, primary ? { readPreference: 'primary' } : undefined)
+    const client = this.client(which)
+    return client.db(s.db).collection(s.coll, primary ? { readPreference: 'primary', ...(client.writeConcern?.w === 0 && { writeConcern: { w: 1 } }) } : undefined)
+  }
+
+  /** The collection has a collation of its own, which its queries use when they name none. */
+  collated(which: Side): boolean {
+    const p = this.present?.[which]
+    return !!p && p !== 'unknown' && !!p.collated
+  }
+
+  /** Looks for the chosen fields in a document, as long as some were not found. */
+  look(which: Side, stored: Buffer): void {
+    try {
+      const doc = which === 'target' ? this.names.toSource(stored) : stored
+      const v = docVal(doc)
+      this.unseen = this.unseen.filter((f) => !f.forms.some(({ segs, first }) => valueAt(doc, first) !== NULL && hasPath(v, segs)))
+    } catch {
+      // A damaged document says nothing about the fields of the others.
+    }
+  }
+
+  /** The entries of a category; none are identical when nothing was compared. */
+  list(cat: CompareCategory): EntryList {
+    return cat === 'identical' && this.summary.notCompared ? new EntryList(this.pool, this.file) : this.lists[cat]
   }
 
   segs(which: Side): Buffer[][] {

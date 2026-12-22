@@ -220,6 +220,16 @@ export function Results({ summary, scope, onChanged, onAgain, onSync }: Props): 
         {summary.state === 'error' && <div className="notice error">Comparison failed: {shownError(summary.error ?? '')}</div>}
         {summary.state === 'cancelled' && <div className="notice">Cancelled. The lists hold what was compared until then.</div>}
         {summary.sameCollection && <div className="notice">Source and target are the same collection, reached through two connections. Syncing is off.</div>}
+        {!!summary.notFound?.length &&
+          (summary.notCompared !== undefined ? (
+            <div className="notice error">
+              <b>Nothing was compared.</b> No document has the {summary.notFound.length > 1 ? 'fields' : 'field'} {summary.notFound.join(', ')}.{summary.notCompared > 0 ? ` ${count(summary.notCompared, 'pair')} of documents may differ.` : ''} Check the names under “Compare fields”.
+            </div>
+          ) : (
+            <div className="notice">
+              Not found in any document, so not compared: <b>{summary.notFound.join(', ')}</b>. Check the names under “Compare fields”.
+            </div>
+          ))}
         {summary.sampled && <div className="notice">Sample: the first {count(summary.request.sample, 'source document')} and the target documents in the same range.</div>}
         {summary.different > 0 && summary.orderOnly === summary.different && <div className="notice">All {fmt(summary.different)} different documents have the same fields in another order. To count them as equal, tick “Fields in another order” under More options.</div>}
         {syncJob && (

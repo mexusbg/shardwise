@@ -153,6 +153,7 @@ export class SetRunner {
     let done = 0
     let failed = 0
     let differ = 0
+    let lost = 0
     for (const row of todo) {
       job.check()
       job.update({ total: todo.length, done })
@@ -165,6 +166,7 @@ export class SetRunner {
         await part(job, name, (child) => this.hooks.compare(child, st, relation as Relation))
         const s = st.summary
         if (s.different || s.onlySource || s.onlyTarget || s.unpaired) differ++
+        if (s.notFound) lost++
         const structure = await compareStructure(st)
         row.indexes = structure.indexes.length
         row.options = structure.options.length
@@ -186,6 +188,7 @@ export class SetRunner {
     const text = [
       `${plural(todo.length - failed, 'pair')} compared, ${differ} with differences`,
       ...(alone ? [`${plural(alone, 'collection')} on one side only`] : []),
+      ...(lost ? [`${lost} where a field to compare was not found`] : []),
       ...(skipped ? [`${skipped} skipped`] : []),
       ...(job.problems ? [`${job.problems} failed`] : [])
     ].join(', ')

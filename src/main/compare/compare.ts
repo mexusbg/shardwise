@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { setImmediate as macrotask } from 'timers/promises'
-import type { Document, FindCursor } from 'mongodb'
+import type { Document } from 'mongodb'
 import type { JobProgress } from '@shared/api'
 import type {
   ApplyRequest,
@@ -29,11 +29,12 @@ import type { Relation } from '../copy/sameDeployment'
 import { AbortError, fmt, Job, plural } from '../sql/job'
 import { applyFields, details, refresh } from './details'
 import { exportDifferences } from './export'
+import { hasText, OwnOrder } from './ownOrder'
 import { findBoth, stillThere } from './present'
 import { compareKeys, compareVal, keysText, NULL } from './raw'
 import type { Val } from './raw'
-import { SortedSide, WAIT } from './reader'
-import type { Group } from './reader'
+import { fromCursor, SortedSide, WAIT } from './reader'
+import type { Group, Source } from './reader'
 import { existingKeys, hash, idOf, rawFind, valKey } from './server'
 import { SetRunner } from './sets'
 import { assertDataStays } from '../sensitive'
@@ -219,39 +220,59 @@ export class Comparisons {
     sum.sameCollection = same
     sum.total = sample ? Math.min(sample, sc) * 2 : sc + tc
     job.update({ total: sum.total, done: 0, message: 'Comparing…' })
-    try {
-      await this.join(job, st, false)
-    } catch (e) {
-      // One document with lists in two match fields makes the server refuse to sort the collection.
-      if (!/parallel arrays/i.test(String((e as Error)?.message))) throw e
-      await this.join(job, st, true)
+    const how: Attempt = { noLists: false, disk: true }
+    for (;;) {
+      try {
+        await this.join(job, st, how)
+        break
+      } catch (e) {
+        const why = String((e as Error)?.message)
+        // One document with lists in two match fields makes the server refuse to sort the collection.
+        if (!how.noLists && /parallel arrays/i.test(why)) how.noLists = true
+        // Servers before 4.4 do not know the option.
+        else if (how.disk && /allowDiskUse/.test(why)) how.disk = false
+        else throw e
+      }
     }
     // Dropped before the first document was read, a collection looks empty.
     await stillThere(st)
     const scanned = sum.sourceCount + sum.targetCount
     sum.total = scanned
     job.update({ done: scanned, total: scanned })
-    const text = `${progressText(sum)}${sum.sampled ? ` (sample of the first ${plural(sample, 'source document')})` : ''}`
+    const missing = scanned ? st.unseen.map((f) => f.path) : []
+    const none = missing.length > 0 && missing.length === st.chosenFields
+    if (missing.length) sum.notFound = missing
+    if (none) {
+      sum.notCompared = sum.identical
+      sum.identical = 0
+    }
+    const names = missing.join(', ')
+    const lost = none ? `. Nothing was compared: no document has the ${missing.length > 1 ? 'fields' : 'field'} ${names}` : missing.length ? `. Not found in any document: ${names}` : ''
+    const text = `${progressText(sum)}${sum.sampled ? ` (sample of the first ${plural(sample, 'source document')})` : ''}${lost}`
     job.addLog(text)
     if (same) job.addLog('Source and target are the same collection')
     if (sum.unpaired) job.addLog(`${plural(sum.unpaired, 'group')} not paired: the match fields do not tell their documents apart, or hold a list`)
     return text
   }
 
-  private sorted(st: CompareState, which: Side, noLists: boolean, limit: number, onOdd: ConstructorParameters<typeof SortedSide>[5]): { side: SortedSide; cursor: FindCursor<Buffer> } {
+  private sorted(st: CompareState, which: Side, { noLists, disk }: Attempt, limit: number, onOdd: ConstructorParameters<typeof SortedSide>[5]): SortedSide {
     const fields = st.fields[which]
+    const of = (source: Source): SortedSide => new SortedSide(source, which, fields, st.segs(which), Math.max(0, limit - 1), onOdd)
     let filter: Document = st.side(which).filter
+    // (A view accepts no other collation than its own.)
+    const own = st.collated(which) && (hasText(filter) || (st.present![which] as { type: string }).type === 'view')
     if (noLists) filter = { $and: [filter, { $nor: listPaths(fields).map((p) => ({ [p]: { $type: 'array' } })) }] }
+    if (own) return of(new OwnOrder(st.collection(which), filter, fields, st.segs(which), limit))
     const cursor = rawFind(st.collection(which), filter, {
       sort: Object.fromEntries(fields.map((f) => [f, 1])),
       collation: { locale: 'simple' },
-      allowDiskUse: st.byId ? undefined : true,
+      allowDiskUse: disk || undefined,
       limit: limit || undefined
     })
-    return { side: new SortedSide(cursor, which, fields, st.segs(which), Math.max(0, limit - 1), onOdd), cursor }
+    return of(fromCursor(cursor))
   }
 
-  private async join(job: Job, st: CompareState, noLists: boolean): Promise<void> {
+  private async join(job: Job, st: CompareState, how: Attempt): Promise<void> {
     const sum = st.summary
     const { sample } = st.request
     const counted = { source: 0, target: 0 }
@@ -272,14 +293,14 @@ export class Comparisons {
         }
         unpaired([id ?? NULL], which === 'source' ? 1 : 0, which === 'target' ? 1 : 0, reason, id ? { which, doc } : undefined)
       }
-    const src = this.sorted(st, 'source', noLists, sample ? sample + 1 : 0, odd('source'))
-    const tgt = this.sorted(st, 'target', noLists, 0, odd('target'))
+    const src = this.sorted(st, 'source', how, sample ? sample + 1 : 0, odd('source'))
+    const tgt = this.sorted(st, 'target', how, 0, odd('target'))
     let stop = (): void => {}
     // A sort without an index can take long before the first document: cancelling does not wait for it.
     const stopped = new Promise<never>((_, reject) => {
       stop = () => {
-        void src.side.close()
-        void tgt.side.close()
+        void src.close()
+        void tgt.close()
         reject(new AbortError())
       }
     })
@@ -294,15 +315,18 @@ export class Comparisons {
         const other: Side = cat === 'onlySource' ? 'target' : 'source'
         const known = await existingKeys(st.collection(other), st.fields[other], list.map((w) => st.key(w.rec)))
         for (const w of list) {
-          w.rec.outsideFilter = known.has(keysText(st.key(w.rec)))
+          const there = known.get(keysText(st.key(w.rec)))
+          // The rest of a group: the others of the group are there of course.
+          w.rec.outsideFilter = w.rec.group ? (there ?? 0) > w.rec.group[other === 'source' ? 0 : 1] : there !== undefined
           st.add(cat, w.rec)
         }
       }
       waiting.length = 0
     }
-    const alone = (cat: 'onlySource' | 'onlyTarget', doc: Buffer, key: Val[], grouped: boolean): void => {
+    const alone = (cat: 'onlySource' | 'onlyTarget', doc: Buffer, key: Val[], group?: [number, number]): void => {
       const which: Side = cat === 'onlySource' ? 'source' : 'target'
-      const rec = st.oneSided(which, doc, key, grouped)
+      const rec = st.oneSided(which, doc, key, !!group)
+      if (group) rec.group = group
       if (isEmpty(st.side(which === 'source' ? 'target' : 'source').filter)) st.add(cat, rec)
       else waiting.push({ cat, rec })
     }
@@ -327,8 +351,8 @@ export class Comparisons {
       let b = t?.docs ?? []
       // Several documents on one side only: all of them are missing on the other.
       if (!a.length || !b.length) {
-        for (const d of a) alone('onlySource', d, key, false)
-        for (const d of b) alone('onlyTarget', d, key, false)
+        for (const d of a) alone('onlySource', d, key)
+        for (const d of b) alone('onlyTarget', d, key)
         return
       }
       // Equal ones first, then those with the same _id; what is left cannot be told apart.
@@ -370,8 +394,8 @@ export class Comparisons {
       b.sort(byId)
       const n = Math.min(a.length, b.length)
       for (let i = 0; i < n; i++) pair(a[i], b[i], key, true)
-      for (const d of a.slice(n)) alone('onlySource', d, key, true)
-      for (const d of b.slice(n)) alone('onlyTarget', d, key, true)
+      for (const d of a.slice(n)) alone('onlySource', d, key, [s!.count, t!.count])
+      for (const d of b.slice(n)) alone('onlyTarget', d, key, [s!.count, t!.count])
     }
 
     let slice = performance.now()
@@ -396,31 +420,35 @@ export class Comparisons {
 
     try {
       // Both sides must have answered before anything is recorded (see the second attempt in runCompare).
-      await Promise.race([Promise.all([src.side.fill(), tgt.side.fill()]), stopped])
-      let s = await next(src.side)
-      let t = await next(tgt.side)
+      await Promise.race([Promise.all([src.fill(), tgt.fill()]), stopped])
+      let s = await next(src)
+      let t = await next(tgt)
       for (let n = 0; s || t; n++) {
-        if (!s && src.side.limited) break
+        if (!s && src.limited) break
         const c = s && t ? compareKeys(s.key, t.key) : s ? -1 : 1
         const left = c <= 0 ? s : null
         const right = c >= 0 ? t : null
         if (left) counted.source += left.count
         if (right) counted.target += right.count
+        if (st.unseen.length) {
+          for (const d of left?.docs ?? []) st.look('source', d)
+          for (const d of right?.docs ?? []) st.look('target', d)
+        }
         if (left?.count === 1 && right?.count === 1 && !left.cut) pair(left.docs[0], right.docs[0], left.key)
         else alignGroups(left, right)
         if (left) {
-          const g = src.side.take()
-          s = g === WAIT ? await next(src.side) : g
+          const g = src.take()
+          s = g === WAIT ? await next(src) : g
         }
         if (right) {
-          const g = tgt.side.take()
-          t = g === WAIT ? await next(tgt.side) : g
+          const g = tgt.take()
+          t = g === WAIT ? await next(tgt) : g
         }
         if (((n & 31) === 0 && performance.now() - slice > SLICE_MS) || waiting.length >= LOOKUPS) await breathe()
       }
       job.check()
-      if (src.side.limited) sum.sampled = true
-      if (noLists)
+      if (src.limited) sum.sampled = true
+      if (how.noLists)
         for (const which of ['source', 'target'] as const) {
           const lists = { $or: listPaths(st.fields[which]).map((p) => ({ [p]: { $type: 'array' } })) }
           for await (const d of rawFind(st.collection(which), { $and: [st.side(which).filter, lists] })) {
@@ -435,7 +463,7 @@ export class Comparisons {
       throw e
     } finally {
       job.signal.removeEventListener('abort', stop)
-      await Promise.all([src.side.close(), tgt.side.close()])
+      await Promise.all([src.close(), tgt.close()])
       for (const l of Object.values(st.lists)) l.seal()
       if (this.pool.crowded) await this.pool.relieve()
       sum.sourceCount = counted.source
@@ -456,10 +484,11 @@ export class Comparisons {
   }
 
   private async page(st: CompareState, category: CompareCategory, offset: number, limit: number, filter?: CompareListFilter): Promise<CompareResultPage> {
-    const list = st.lists[category]
+    const list = st.list(category)
     const from = Math.max(0, Math.floor(offset))
     const n = Math.max(1, Math.min(1000, Math.floor(limit)))
     const entries: CompareEntry[] = []
+    if (!list.count) return { category, entries, matched: 0, offset: from }
     const add = (portion: { index: number; rec: Rec }[]): void => {
       for (const { index, rec } of portion) if (entries.length < n) entries.push(st.entry(category, index, st.current(category, index, rec)))
     }
@@ -559,6 +588,9 @@ export class Comparisons {
     const into = st.side(req.direction === 'sourceToTarget' ? 'target' : 'source')
     try {
       await runSync(job, st, req, result, this.recorders)
+    } catch (e) {
+      if (result.inserted + result.deleted + result.overwritten) job.addLog(`Written before that: ${resultText(req, result)}`)
+      throw e
     } finally {
       job.problems = result.refused + result.changed
     }
@@ -623,6 +655,13 @@ export class Comparisons {
     this.keepResult(id, result)
     return id
   }
+}
+
+interface Attempt {
+  /** Documents with a list in a match field are read on their own. */
+  noLists: boolean
+  /** The server may sort on disk. */
+  disk: boolean
 }
 
 const EMPTY_DOC = Buffer.from([5, 0, 0, 0, 0])

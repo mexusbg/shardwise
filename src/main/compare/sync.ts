@@ -1,4 +1,4 @@
-import { BSON, MongoBulkWriteError } from 'mongodb'
+import { BSON } from 'mongodb'
 import type { Collection, Document } from 'mongodb'
 import type { Doc } from '@shared/api'
 import type { SyncCategory, SyncOperation, SyncOptions, SyncPlace, SyncPlan, SyncProblem, SyncRequest, SyncResult } from '@shared/compareApi'
@@ -8,10 +8,10 @@ import { isAccessError, isDuplicateId } from '../copy/copy'
 import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
 import { nameOf, stillThere } from './present'
-import { docVal, document, element, elements, hasOdd, keysText, T } from './raw'
+import { compareVal, docVal, document, element, elements, hasOdd, keysText, LIST, T, valueAt } from './raw'
 import type { Val } from './raw'
-import { bulkRaw, byIds, existingKeys, hash, idOf, keyFilter, onlyId, portions, rawFind, unchanged, updateDoc, valKey, withId } from './server'
-import type { RawOp } from './server'
+import { asRaw, bulkRaw, byIds, exactId, existingKeys, hash, idOf, keyFilter, onlyId, portions, rawFind, unchanged, updateDoc, valKey, withId } from './server'
+import type { RawOp, RawResult } from './server'
 import { keyLabel, show } from './state'
 import type { CompareState, Side } from './state'
 import type { Rec } from './store'
@@ -39,6 +39,46 @@ export function resultText(o: SyncOptions, r: SyncResult): string {
   if (r.changed) parts.push(`${fmt(r.changed)} skipped (changed since the comparison)`)
   if (r.refused) parts.push(`${fmt(r.refused)} refused by the server`)
   return parts.join(', ')
+}
+
+/** From this size on, a search without an index is worth a word. */
+const LARGE = 10_000
+/** Match values looked for in one query when the server has to read the whole collection for each. */
+const WIDE_LOOKUPS = 10_000
+
+/** Has the collection an index that finds documents by one of the match fields? */
+async function searchable(coll: Collection<Document>, fields: string[]): Promise<boolean> {
+  if (fields.includes('_id')) return true
+  try {
+    const list = await coll.listIndexes().toArray()
+    return list.some((i) => {
+      const first = Object.keys(i.key as Document)[0]
+      return !i.partialFilterExpression && !i.hidden && (fields.includes(first) || first.endsWith('$**'))
+    })
+  } catch {
+    // This user may not list them: nothing to say then.
+    return true
+  }
+}
+
+/** The side a sync searches for each match value: where a document is missing, so that it still is. */
+async function slowSides(st: CompareState, req: SyncOptions, c: Pick<Counts, 'inserts' | 'deletes'>): Promise<Side[]> {
+  const [f, i] = sidesOf(req)
+  const sides = [...(c.inserts ? [i] : []), ...(c.deletes ? [f] : [])]
+  const slow = await Promise.all(sides.map(async (s) => !(await searchable(st.collection(s), st.fields[s])) && (await st.collection(s).estimatedDocumentCount().catch(() => 0)) >= LARGE))
+  return sides.filter((_, n) => slow[n])
+}
+
+/** Several portions as one, up to `max` entries. */
+async function* wider(source: AsyncIterable<Item[]>, max: number): AsyncGenerator<Item[]> {
+  let all: Item[] = []
+  for await (const items of source) {
+    all.push(...items)
+    if (all.length < max) continue
+    yield all
+    all = []
+  }
+  if (all.length) yield all
 }
 
 /** A server error without the command the driver appends. */
@@ -154,6 +194,8 @@ export async function planSync(st: CompareState, req: SyncRequest): Promise<Sync
     }
     plan.sample.push(...ops)
   }
+  const slow = await slowSides(st, req, plan)
+  if (slow.length) plan.noIndex = slow.map((s) => placeOf(st, s))
   return plan
 }
 
@@ -181,7 +223,7 @@ export function overwrite(st: CompareState, req: Pick<SyncOptions, 'direction' |
  * The server replaces an empty Timestamp(0, 0) in a top-level field with the current time when a document is
  * inserted or replaced. An update that sets the field keeps it.
  */
-function emptyTimestamps(doc: Buffer): Buffer | null {
+export function emptyTimestamps(doc: Buffer): Buffer | null {
   const list = elements(doc).filter((e) => e.type === T.timestamp && e.name !== '_id' && e.buf.readBigUInt64LE(e.at) === 0n && !e.name.includes('.') && !e.name.startsWith('$'))
   return list.length ? document([element('$set', docVal(document(list.map((e) => element(e.name, e)))))]) : null
 }
@@ -200,6 +242,8 @@ interface Write {
 class Writer {
   bypass: boolean
   private again: Write[] = []
+  /** Why the sync ends after what was written has been booked. */
+  private halt: Error | null = null
   private logged = 0
 
   constructor(
@@ -207,6 +251,7 @@ class Writer {
     private st: CompareState,
     private req: SyncRequest,
     private into: Collection<Document>,
+    private side: Side,
     private result: SyncResult,
     private history: ChangeBatch | null
   ) {
@@ -229,14 +274,20 @@ class Writer {
     return new Error(`Cannot write to ${this.where}: ${reason(e)}`)
   }
 
-  private async send(ops: RawOp[]): ReturnType<typeof bulkRaw> {
+  private async send(ops: RawOp[]): Promise<RawResult> {
+    const r = await this.sendAll(ops)
+    if (r.unconfirmed) this.halt ??= new Error(notConfirmed(this.where, r.unconfirmed))
+    if (r.stopped) this.halt ??= this.refusedAll(r.stopped)
+    return r
+  }
+
+  private async sendAll(ops: RawOp[]): Promise<RawResult> {
     try {
       return await bulkRaw(this.into, ops, this.bypass)
     } catch (e) {
-      const partly = e instanceof MongoBulkWriteError && e.insertedCount + e.matchedCount + e.deletedCount > 0
-      if (!this.bypass || !isAccessError(e as Error) || partly) throw this.refusedAll(e)
+      if (!this.bypass || !isAccessError(e as Error)) throw this.refusedAll(e)
       this.bypass = false
-      let r: Awaited<ReturnType<typeof bulkRaw>>
+      let r: RawResult
       try {
         r = await bulkRaw(this.into, ops, false)
       } catch (e2) {
@@ -252,10 +303,10 @@ class Writer {
     const res = await this.send(list.map((w) => w.op))
     const failed = new Set<number>()
     for (const e of res.errors) {
-      if (isAccessError({ code: e.code, message: e.message })) throw this.refusedAll(e)
       const w = list[e.index]
       failed.add(e.index)
-      if (e.code !== 11000) this.problem(w.item, w.action, 'refused', `${e.message} (code ${e.code})`)
+      if (isAccessError({ code: e.code, message: e.message })) this.halt ??= this.refusedAll(e)
+      else if (e.code !== 11000) this.problem(w.item, w.action, 'refused', `${e.message} (code ${e.code})`)
       else if (w.action === 'insert' && this.st.byId && isDuplicateId(e.message)) this.problem(w.item, 'insert', 'changed', `it now exists in ${this.where}`)
       // Another document that still has this unique value may give it up later in this sync.
       else if (!last && this.again.length < MAX_RETRIES) this.again.push(w)
@@ -263,15 +314,40 @@ class Writer {
     }
     let ok = list.filter((_, i) => !failed.has(i))
     const written = ok[0]?.action === 'insert' ? res.inserted : ok[0]?.action === 'delete' ? res.deleted : res.matched
-    if (written < ok.length && ok[0].action !== 'insert') ok = await this.sortOut(ok)
+    if (written < ok.length && (res.stopped || res.unconfirmed)) ok = await this.done(ok)
+    else if (written < ok.length && ok[0].action !== 'insert') ok = await this.sortOut(ok)
     for (const w of ok) {
       if (w.action === 'insert') this.result.inserted++
       else if (w.action === 'delete') this.result.deleted++
       else this.result.overwritten++
       this.st.settle(w.cat, w.item.index, null)
+      if (w.item.rec.group) {
+        const at = groupAt(this.side, keysText(this.st.key(w.item.rec)))
+        this.st.moved.set(at, (this.st.moved.get(at) ?? 0) + (w.action === 'insert' ? 1 : -1))
+      }
     }
-    await this.fixTimestamps(ok)
     this.record(ok)
+    if (!res.stopped) await this.fixTimestamps(ok)
+    if (this.halt) throw this.halt
+  }
+
+  /** The server or the connection gave up in the middle of a portion: what of it was written? */
+  private async done(list: Write[]): Promise<Write[]> {
+    let now: Map<string, Buffer>
+    try {
+      now = await byIds(this.into, list.map((w) => idOf(w.after ?? w.before!)!))
+    } catch {
+      this.job.addLog(`Up to ${plural(list.length, 'document')} more may have been written: ${this.where} could not be read again`)
+      return []
+    }
+    return list.filter((w) => {
+      const doc = now.get(valKey(idOf(w.after ?? w.before!)!))
+      return w.action === 'delete' ? !doc : !!doc && (this.isAfter(doc, w) || (w.op.op !== 'update' && !!emptyTimestamps(w.after!)))
+    })
+  }
+
+  private isAfter(doc: Buffer, w: Write): boolean {
+    return doc.equals(w.after!) || diffRaw(doc, w.after!, { ...this.st.rules, anyFieldOrder: true }, 1).total === 0
   }
 
   /** Fewer documents matched than sent: find out which, by reading them again. */
@@ -285,9 +361,10 @@ class Writer {
         // Unchanged, yet not equal to itself for the server (damaged or very odd content): it was just read, so go by _id.
         const op = w.op.op === 'insert' ? w.op : { ...w.op, q: onlyId(id) }
         const r = await this.send([op])
+        if (r.stopped) break
         if (r.errors.length) this.problem(w.item, w.action, 'refused', r.errors[0].message)
         else done.push(w)
-      } else if (w.action === 'delete' ? !doc : doc && (doc.equals(w.after!) || diffRaw(doc, w.after!, { ...this.st.rules, anyFieldOrder: true }, 1).total === 0)) done.push(w)
+      } else if (w.action === 'delete' ? !doc : doc && this.isAfter(doc, w)) done.push(w)
       else this.problem(w.item, w.action, 'changed', doc ? 'it was changed while syncing' : `it is no longer in ${this.where}`)
     }
     return done
@@ -300,7 +377,9 @@ class Writer {
       const u = emptyTimestamps(w.after)
       if (u) ops.push({ op: 'update', q: onlyId(idOf(w.after)!), u })
     }
-    if (ops.length) await this.send(ops)
+    if (!ops.length) return
+    const r = await this.send(ops)
+    if (r.errors.length) this.job.addLog(`${plural(r.errors.length, 'document')}: an empty timestamp was filled in by the server and could not be emptied again (${r.errors[0].message})`)
   }
 
   private record(list: Write[]): void {
@@ -335,6 +414,10 @@ class Writer {
   }
 }
 
+/** Written, although this is an error: the run fails, what it did counts. */
+export const notConfirmed = (where: string, why: string): string => `${where}: written, but not confirmed by the other members (${why})`
+const groupAt = (side: Side, key: string): string => `${side} ${key}`
+
 const size = (w: Write): number => (w.op.op === 'insert' ? w.op.doc.length : w.op.q.length + (w.op.op === 'update' ? w.op.u.length : 0))
 
 export async function runSync(job: Job, st: CompareState, req: SyncRequest, result: SyncResult, recorders?: ChangeRecorders): Promise<void> {
@@ -353,10 +436,12 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
   let done = 0
   job.update({ total, done })
   const history = recorders?.forConn(st.side(i).connId)?.begin(st.side(i).db, st.side(i).coll, 'sync', `Sync from ${st.side(f).db}.${st.side(f).coll}`) ?? null
-  const w = new Writer(job, st, req, into, result, history)
+  const w = new Writer(job, st, req, into, i, result, history)
   const myId = (r: Rec, s: Side): Val | null => (s === 'source' ? r.sourceId : r.targetId)
   const myHash = (r: Rec, s: Side): Buffer | null => (s === 'source' ? r.sourceHash : r.targetHash)
   const mySize = (r: Rec, s: Side): number => (s === 'source' ? r.sourceSize : r.targetSize)
+  const slow = await slowSides(st, req, counts)
+  for (const s of slow) job.addLog(`${nameOf(st, s)} has no index on ${st.fields[s].join(', ')}: searching it for every match value takes long. An index makes this sync fast`)
   const LABEL: Record<Action, string> = { delete: 'Deleting', overwrite: 'Overwriting', insert: 'Inserting' }
 
   /** The document as compared, or why it is skipped. */
@@ -375,13 +460,41 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
     const before = result.inserted + result.deleted + result.overwritten
     /** Match values of the last document inserted: the next one can belong to the same group. */
     let mine = ''
-    for await (const items of chosen(st, req, cat, () => {}))
+    const other: Side = cat === 'onlySource' ? 'target' : 'source'
+    // A document that exists on one side only must still be missing on the other one.
+    const search = async (s: Side, list: Item[], within?: Document): Promise<Map<string, number>> => {
+      const found = await existingKeys(st.collection(s, s === i), st.fields[s], cat === 'different' ? [] : list.map((x) => st.key(x.rec)), within)
+      // Counted as if this comparison had written nothing to its groups.
+      if (st.moved.size) for (const [k, n] of found) found.set(k, n - (st.moved.get(groupAt(s, k)) ?? 0))
+      return found
+    }
+    const keySize = (x: Item): number => 2 * st.key(x.rec).reduce((n, v) => n + v.end - v.at, 0)
+    // Without an index one query reads the whole collection, so it asks for as much as possible at once.
+    // (Several match fields need a condition per document, which costs the server the same either way.)
+    const wide = cat !== 'different' && slow.includes(other) && st.fields[other].length === 1
+    const source = chosen(st, req, cat, () => {})
+    for await (const items of wide ? wider(source, WIDE_LOOKUPS) : source) {
+      const ahead = new Map<string, number>()
+      if (wide)
+        for (const part of portions(items, keySize, WIDE_LOOKUPS)) {
+          job.check()
+          job.update({ message: `Searching ${nameOf(st, other)}…` })
+          for (const [k, n] of await search(other, part)) ahead.set(k, n)
+        }
       for (const part of portions(items, weight)) {
         job.check()
-        const other = cat === 'onlySource' ? 'target' : 'source'
-        const single = cat !== 'different' ? part.filter((x) => !x.rec.grouped) : []
-        const [docs, present] = await Promise.all([readPart(st, part, cat, i), existingKeys(st.collection(other, other === i), st.fields[other], single.map((x) => st.key(x.rec)))])
+        const [docs, present, own] = await Promise.all([
+          readPart(st, part, cat, i),
+          wide ? ahead : search(other, part),
+          search(side, part.filter((x) => x.rec.group), st.side(side).filter)
+        ])
         job.check()
+        /** The other documents of the group are there of course, but no more and no fewer than when they were paired. */
+        const regrouped = ({ group }: Rec, key: string): boolean => {
+          if (!group) return false
+          const [source, target] = side === 'source' ? [own, present] : [present, own]
+          return (source.get(key) ?? 0) !== group[0] || (target.get(key) ?? 0) !== group[1]
+        }
         const ops: Write[] = []
         for (const item of part) {
           const doc = check(item, side, docs[side])
@@ -390,11 +503,16 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
             continue
           }
           const key = action === 'overwrite' ? '' : keysText(st.key(item.rec))
+          if (action !== 'overwrite' && regrouped(item.rec, key)) {
+            w.problem(item, action, 'changed', 'documents with these match values were added or removed')
+            continue
+          }
           if (action !== 'overwrite' && !item.rec.grouped && key !== mine && present.has(key)) {
             w.problem(item, action, 'changed', `it now exists in ${action === 'insert' ? here : there}`)
             continue
           }
-          if (action === 'delete') ops.push({ item, cat, action, op: { op: 'delete', q: unchanged(doc) }, before: doc })
+          const exact = st.collated(i) && exactId(idOf(doc)!)
+          if (action === 'delete') ops.push({ item, cat, action, op: { op: 'delete', q: unchanged(doc), exact }, before: doc })
           else if (action === 'insert') {
             mine = key
             const after = f === 'source' ? st.names.toTarget(doc) : st.names.toSource(doc)
@@ -413,14 +531,18 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
               w.problem(item, action, 'refused', e.message)
               continue
             }
-            if (!o) continue
-            ops.push({ item, cat, action, op: { op: 'update', q: unchanged(doc), u: o.update ?? o.doc }, before: doc, after: o.doc })
+            if (!o) {
+              w.problem(item, action, 'refused', 'the documents differ only in the way they are stored, which writing the differing fields cannot change; overwrite the whole document instead')
+              continue
+            }
+            ops.push({ item, cat, action, op: { op: 'update', q: unchanged(doc), u: o.update ?? o.doc, exact }, before: doc, after: o.doc })
           }
         }
         await w.write(ops)
         done += part.length
         job.update({ done, message: `${LABEL[action]}… ${fmt(done)} / ${fmt(total)}` })
       }
+    }
     const n = result.inserted + result.deleted + result.overwritten - before
     job.addLog(action === 'insert' ? `Inserted ${plural(n, 'document')} into ${here}` : action === 'delete' ? `Deleted ${plural(n, 'document')} from ${here}` : `Overwrote ${plural(n, 'document')} in ${here}`)
   }
@@ -441,6 +563,17 @@ export async function readPart(st: CompareState, part: Item[], cat: SyncCategory
 /** One document of a side by its match values (for entries without a usable `_id`). */
 export async function byKey(st: CompareState, which: Side, key: Val[], limit = 1): Promise<Buffer[]> {
   const out: Buffer[] = []
-  for await (const d of rawFind(st.collection(which), { $and: [st.side(which).filter, keyFilter(st.fields[which], key)] }, { limit })) out.push(Buffer.from(d))
+  // A collation of its own finds other values as well ("rome" for "Rome").
+  const own = st.collated(which)
+  const same = (doc: Buffer): boolean =>
+    st.segs(which).every((s, n) => {
+      const v = valueAt(doc, s)
+      return v === LIST || compareVal(v, key[n]) === 0
+    })
+  for await (const d of rawFind(st.collection(which), { $and: [st.side(which).filter, keyFilter(st.fields[which], key)] }, { limit: own ? 0 : limit })) {
+    if (own && !same(asRaw(d))) continue
+    out.push(Buffer.from(d))
+    if (out.length >= limit) break
+  }
   return out
 }

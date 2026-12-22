@@ -8,13 +8,14 @@ import type { CompareState, Side } from './state'
  */
 
 /** `unknown`: this user may not even list the names of the collections it can read. */
-export type Present = { type: string; uuid?: string } | 'unknown' | null
+export type Present = { type: string; uuid?: string; /** Has a collation of its own. */ collated?: boolean } | 'unknown' | null
 
 async function lookUp(db: Db, name: string): Promise<Present> {
   try {
-    const c = (await db.listCollections({ name }).toArray())[0] as { type?: string; info?: { uuid?: unknown } } | undefined
+    const c = (await db.listCollections({ name }).toArray())[0] as { type?: string; options?: { collation?: { locale?: string } }; info?: { uuid?: unknown } } | undefined
     if (!c) return null
-    return { type: c.type ?? 'collection', ...(c.info?.uuid ? { uuid: String(c.info.uuid) } : {}) }
+    const locale = c.options?.collation?.locale
+    return { type: c.type ?? 'collection', ...(c.info?.uuid ? { uuid: String(c.info.uuid) } : {}), ...(locale && locale !== 'simple' ? { collated: true } : {}) }
   } catch (e) {
     if (!isAccessError(e as Error)) throw e
   }

@@ -1,6 +1,6 @@
 import type { FindCursor } from 'mongodb'
 import type { UnpairedReason } from '@shared/compareApi'
-import { compareKeys, LIST, valText, valueAt } from './raw'
+import { compareKeys, compareVal, docVal, LIST, valText, valueAt, valuesAt } from './raw'
 import type { Val } from './raw'
 import { asRaw } from './server'
 
@@ -26,7 +26,18 @@ interface Head {
   key: Val[]
 }
 
-/** One side of the merge-join: a cursor sorted by the match fields, read ahead by one batch. */
+/** Documents sorted by the match fields, in batches; null at the end. */
+export interface Source {
+  next(): Promise<Buffer[] | null>
+  close(): Promise<void>
+}
+
+export const fromCursor = (cursor: FindCursor<Buffer>): Source => ({
+  next: async () => ((await cursor.hasNext()) ? (cursor.readBufferedDocuments() as Buffer[]) : null),
+  close: () => cursor.close()
+})
+
+/** One side of the merge-join, read ahead by one batch. */
 export class SortedSide {
   private batch: Buffer[] = []
   private pos = 0
@@ -36,24 +47,21 @@ export class SortedSide {
   private group: (Group & { bytes: number }) | null = null
   private read = 0
   private cut = false
-  /** The sample limit was reached: more documents exist. */
+  /** The sample ended before the documents did. */
   limited = false
 
   constructor(
-    private cursor: FindCursor<Buffer>,
+    private source: Source,
     private name: string,
     private fields: string[],
     private segs: Buffer[][],
+    /** Documents in the sample, 0 = all; the source gives one more, which tells whether there are others. */
     private limit: number,
     private onOdd: (doc: Buffer, key: Val[], reason: UnpairedReason) => void
   ) {
-    this.ahead = this.nextBatch()
+    this.ahead = this.source.next()
     // An error is reported by fill(); until then it must not count as unhandled.
     this.ahead.catch(() => {})
-  }
-
-  private async nextBatch(): Promise<Buffer[] | null> {
-    return (await this.cursor.hasNext()) ? (this.cursor.readBufferedDocuments() as Buffer[]) : null
   }
 
   async fill(): Promise<void> {
@@ -66,8 +74,20 @@ export class SortedSide {
     }
     this.batch = next
     this.pos = 0
-    this.ahead = this.nextBatch()
+    this.ahead = this.source.next()
     this.ahead.catch(() => {})
+  }
+
+  /** Can the document behind the sample be followed by more of the last group? A list is sorted by one of its items. */
+  private continues(doc: Buffer, odd: UnpairedReason | null): boolean {
+    if (!this.head) return false
+    if (odd === 'unreadable') return true
+    return this.head.key.every((k, i) => {
+      const v = valueAt(doc, this.segs[i])
+      if (v !== LIST) return compareVal(k, v) === 0
+      const items = valuesAt(docVal(doc), this.fields[i].split('.'))
+      return items.length < 2 || items.some((x) => compareVal(k, x) === 0)
+    })
   }
 
   /** The next document that has a usable key; undefined = await fill(), null = no more. */
@@ -86,18 +106,19 @@ export class SortedSide {
       } catch {
         odd = 'unreadable'
       }
-      if (odd) {
-        this.onOdd(doc, key, odd)
-        continue
-      }
+      // Every document counts, also one that is set aside: the sample is the first documents of the collection.
       if (this.limit && this.read >= this.limit) {
         this.limited = true
-        this.cut = !!this.head && compareKeys(this.head.key, key) === 0
+        this.cut = this.continues(doc, odd)
         this.ended = true
         this.batch = []
         return null
       }
       this.read++
+      if (odd) {
+        this.onOdd(doc, key, odd)
+        continue
+      }
       return { doc, key }
     }
   }
@@ -137,6 +158,6 @@ export class SortedSide {
   }
 
   close(): Promise<void> {
-    return this.cursor.close().catch(() => {})
+    return this.source.close().catch(() => {})
   }
 }

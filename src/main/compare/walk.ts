@@ -31,7 +31,47 @@ export function treeOf(paths: string[][]): Tree {
 }
 
 export const splitPath = (p: string): string[] => p.trim().split('.')
-const segsOf = (paths: string[]): string[][] => paths.map((p) => splitPath(p).filter(Boolean)).filter((s) => s.length)
+/** A path as typed; list items may be written as in the results, `items[].price` or `items[0].price`. */
+export const pathForms = (p: string): string[][] =>
+  [...new Set([p, p.replace(/\[(\d*)\]/g, (_, n: string) => n && `.${n}`)])].map((f) => splitPath(f).filter(Boolean)).filter((s) => s.length)
+const segsOf = (paths: string[]): string[][] => paths.flatMap(pathForms)
+
+/*
+ * A path goes through lists without naming positions: `items.price` is the price of every item. A position that is
+ * named all the same (`items.0.price`) stands for every item as well, but only in a list; in an object it is a name.
+ */
+const POSITION = /^\d+$/
+/** What a node of a tree means inside a list, where that is something else. */
+const inLists = new WeakMap<Tree, Tree | true>()
+
+function joined(a: Tree | true, b: Tree | true): Tree | true {
+  if (a === true || b === true) return true
+  const out: Tree = new Map(a)
+  for (const [name, node] of b) {
+    const has = out.get(name)
+    const both = has === undefined ? node : joined(has, node)
+    out.set(name, both === true ? both : withPositions(both))
+  }
+  return out
+}
+function lifted(t: Tree): Tree | true {
+  let out: Tree | true = t
+  for (const [name, node] of t) if (POSITION.test(name)) out = joined(out, node === true ? node : lifted(node))
+  return out
+}
+function withPositions(t: Tree): Tree {
+  for (const node of t.values()) if (node !== true && !inLists.has(node)) withPositions(node)
+  if ([...t.keys()].some((k) => POSITION.test(k))) inLists.set(t, lifted(t))
+  return t
+}
+
+/** Does a document have a field at this path? */
+export function hasPath(v: Val, segs: string[], at = 0): boolean {
+  if (at === segs.length) return true
+  if (!isContainer(v)) return false
+  if (v.type === T.doc) return fieldsOf(v).some((e) => e.name === segs[at] && hasPath(e, segs, at + 1))
+  return fieldsOf(v).some((e) => hasPath(e, segs, at)) || (POSITION.test(segs[at]) && fieldsOf(v).some((e) => hasPath(e, segs, at + 1)))
+}
 
 export interface Rules {
   /** Only these fields; null = all. */
@@ -49,8 +89,8 @@ export function rulesOf(fields: CompareRequest['fields'], ignore: string[], o: C
   const include = fields.mode === 'include' ? segsOf(fields.paths) : []
   const exclude = segsOf([...ignore, ...(fields.mode === 'exclude' ? fields.paths : [])])
   return {
-    include: include.length ? treeOf(include) : null,
-    exclude: exclude.length ? treeOf(exclude) : null,
+    include: include.length ? withPositions(treeOf(include)) : null,
+    exclude: exclude.length ? withPositions(treeOf(exclude)) : null,
     numbers: !!o.numbers,
     tolerance: Number.isFinite(o.tolerance) ? Math.max(0, o.tolerance ?? 0) : 0,
     missingIsNull: !!o.missingIsNull,
@@ -70,17 +110,20 @@ interface Scope {
   exc: Sub
 }
 
-const down = (t: Sub, name: string): Tree | true | undefined => t?.get(name)
+const down = (t: Sub, e: El): Tree | true | undefined => {
+  const node = t?.get(e.name)
+  return node && node !== true && e.type === T.array ? (inLists.get(node) ?? node) : node
+}
 /** Is this field compared at all? A chosen `a.b` skips an `a` that holds no fields. */
 function compared(e: El, s: Scope): boolean {
-  if (down(s.exc, e.name) === true) return false
+  if (down(s.exc, e) === true) return false
   if (!s.inc) return true
-  const i = s.inc.get(e.name)
+  const i = down(s.inc, e)
   return i === true || (i !== undefined && isContainer(e))
 }
-const enter = (s: Scope, name: string): Scope => {
-  const i = down(s.inc, name)
-  const x = down(s.exc, name)
+const enter = (s: Scope, e: El): Scope => {
+  const i = down(s.inc, e)
+  const x = down(s.exc, e)
   return { inc: i === undefined || i === true ? null : i, exc: x === undefined || x === true ? null : x }
 }
 const plain = (s: Scope): boolean => !s.inc && !s.exc
@@ -96,14 +139,14 @@ const listItems = (v: Val, s: Scope): El[] => (s.inc ? fieldsOf(v).filter((e) =>
 function partial(v: Val, s: Scope): boolean {
   if (!isContainer(v) || plain(s)) return false
   if (v.type === T.array) return fieldsOf(v).some((e) => (isContainer(e) ? partial(e, s) : !!s.inc))
-  return fieldsOf(v).some((e) => !compared(e, s) || partial(e, enter(s, e.name)))
+  return fieldsOf(v).some((e) => !compared(e, s) || partial(e, enter(s, e)))
 }
 
 /** Holds nothing that is compared: the same as not being there. */
 function silent(v: Val, s: Scope, r: Rules): boolean {
   if (!isContainer(v) || plain(s) || (!s.inc && !partial(v, s))) return false
   if (v.type === T.array) return listItems(v, s).every((e) => silent(e, s, r))
-  return fieldsOf(v).every((e) => !compared(e, s) || (r.missingIsNull && e.type === T.null) || silent(e, enter(s, e.name), r))
+  return fieldsOf(v).every((e) => !compared(e, s) || (r.missingIsNull && e.type === T.null) || silent(e, enter(s, e), r))
 }
 
 export interface RawDiff {
@@ -177,7 +220,7 @@ function walkDocs(a: Val, b: Val, s: Scope, r: Rules, segs: string[], pattern: s
     y = y.filter((e) => compared(e, s))
   }
   const child = (p: El, q: El): void => {
-    if (!sameBytes(p, q)) walk(p, q, enter(s, p.name), r, [...segs, p.name], dotted(pattern, p.name), push)
+    if (!sameBytes(p, q)) walk(p, q, enter(s, p), r, [...segs, p.name], dotted(pattern, p.name), push)
   }
   // The usual case: the same fields in the same order.
   if (x.length === y.length && x.every((e, i) => e.name === y[i].name)) {
@@ -222,7 +265,7 @@ function walkDocs(a: Val, b: Val, s: Scope, r: Rules, segs: string[], pattern: s
 
 /** A field on one side only: its compared parts, when it holds others as well. */
 function lone(e: El, s: Scope, r: Rules, parents: string[], pattern: string, kind: 'added' | 'removed', take: string[] | undefined, push: Push): void {
-  const sub = enter(s, e.name)
+  const sub = enter(s, e)
   if (silent(e, sub, r)) return
   const segs = [...parents, e.name]
   const p = dotted(pattern, e.name)
@@ -272,7 +315,7 @@ function unmatched(x: El[], y: El[], s: Scope, r: Rules): { a: number[]; b: numb
   x.forEach((e, i) => {
     if (spare.get(valueKey(e, s, r))?.shift() === undefined) a.push(i)
   })
-  let b = [...spare.values()].flat().sort((p, q) => p - q)
+  const b = [...spare.values()].flat().sort((p, q) => p - q)
   if (!r.tolerance || !a.length || !b.length) return { a, b }
   if (a.length * b.length > MAX_PAIRS) {
     // Too many combinations: numbers pair up in sorted order, anything else stays reported as different.
@@ -289,13 +332,24 @@ function unmatched(x: El[], y: El[], s: Scope, r: Rules): { a: number[]; b: numb
     }
     return { a: a.filter((i) => !ga.has(i)), b: b.filter((i) => !gb.has(i)) }
   }
-  a = a.filter((i) => {
-    const j = b.findIndex((k) => same(x[i], y[k], s, r))
-    if (j < 0) return true
-    b = b.filter((_, k) => k !== j)
-    return false
-  })
-  return { a, b }
+  // As many pairs as possible: an item gives up its partner when it can have another one.
+  const near = new Map<number, boolean>()
+  const close = (i: number, k: number): boolean => {
+    const id = i * y.length + k
+    let is = near.get(id)
+    if (is === undefined) near.set(id, (is = same(x[i], y[k], s, r)))
+    return is
+  }
+  const partner = new Map<number, number>()
+  const find = (i: number, seen: Set<number>): boolean => {
+    let k = b.find((n) => !partner.has(n) && close(i, n))
+    k ??= b.find((n) => partner.has(n) && !seen.has(n) && close(i, n) && find(partner.get(n)!, seen.add(n)))
+    if (k === undefined) return false
+    partner.set(k, i)
+    return true
+  }
+  a = a.filter((i) => !find(i, new Set()))
+  return { a, b: b.filter((k) => !partner.has(k)) }
 }
 
 /** Values that are equal under the rules (tolerance aside) give the same text. */
@@ -308,9 +362,9 @@ function valueKey(v: Val, s: Scope, r: Rules): string {
     return `[${items.map((k) => `${k.length}:${k}`).join('')}]`
   }
   if (v.type === T.doc) {
-    let list = fieldsOf(v).filter((e) => compared(e, s) && !silent(e, enter(s, e.name), r))
+    let list = fieldsOf(v).filter((e) => compared(e, s) && !silent(e, enter(s, e), r))
     if (r.missingIsNull) list = list.filter((e) => e.type !== T.null)
-    const parts = list.map((e) => `${JSON.stringify(e.name)}=${valueKey(e, enter(s, e.name), r)}`)
+    const parts = list.map((e) => `${JSON.stringify(e.name)}=${valueKey(e, enter(s, e), r)}`)
     if (r.anyFieldOrder) parts.sort()
     return `{${parts.map((k) => `${k.length}:${k}`).join('')}}`
   }
@@ -375,7 +429,7 @@ function mergeDocs(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true, path: 
   if (ma.size < ca.length || mb.size < cb.length) {
     // A name used twice cannot be merged field by field: all compared fields come from `a`.
     if (!all) throw new Error('A field name occurs more than once in this document; take the whole document instead')
-    const mixed = [...ca, ...cb].find((e) => partial(e, enter(s, e.name)))
+    const mixed = [...ca, ...cb].find((e) => partial(e, enter(s, e)))
     if (mixed) throw holdsMore(path, mixed.name)
     if (ops) ops.replace = true
     const kept = inB.filter((e) => isId(e) || !compared(e, s))
@@ -397,7 +451,7 @@ function mergeDocs(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true, path: 
     }
     const w = wanted(e.name)
     const f = ma.get(e.name)
-    const sub = enter(s, e.name)
+    const sub = enter(s, e)
     const isNull = r.missingIsNull && e.type === T.null
     if (w === undefined || (!f && (isNull || silent(e, sub, r))) || (f && w === true && same(f, e, sub, r))) {
       out.set(e.name, elementBytes(e))
@@ -430,7 +484,7 @@ function mergeDocs(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true, path: 
   for (const f of ca) {
     if (!mb.has(f.name)) {
       const w = wanted(f.name)
-      const sub = enter(s, f.name)
+      const sub = enter(s, f)
       if (w === undefined || (r.missingIsNull && f.type === T.null) || silent(f, sub, r)) continue
       // The place is taken by a value that is not compared.
       if (s.inc && inB.some((e) => e.name === f.name)) throw holdsMore(path, f.name)

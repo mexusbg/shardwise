@@ -5,7 +5,7 @@ import { csvCell, rowWriter } from '@shared/delimited'
 import { TextFile } from '../transfer/io'
 import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
-import { docVal, hasOdd, T, toValue, valText } from './raw'
+import { docVal, hasOdd, hexOf, T, toValue, valText } from './raw'
 import type { Val } from './raw'
 import { hash, portions, valKey } from './server'
 import { orderText } from './state'
@@ -20,6 +20,13 @@ import type { RawDiff } from './walk'
 const CHANGE = { added: 'only in target', removed: 'only in source', changed: 'changed', order: 'field order', bytes: 'stored differently' }
 
 const cell = (v: Val | undefined): string => (!v ? '' : v.type === T.null ? 'null' : hasOdd(v) ? valText(v) : csvCell(toValue(v)))
+/** Two values side by side; where they read the same, with their types, or with their bytes as a last resort. */
+function cells(a: Val | undefined, b: Val | undefined): [string, string] {
+  const [x, y] = [cell(a), cell(b)]
+  if (!a || !b || x !== y) return [x, y]
+  const [p, q] = [valText(a), valText(b)]
+  return p !== q ? [p, q] : [`${p} /* bytes ${hexOf(a)} */`, `${q} /* bytes ${hexOf(b)} */`]
+}
 const csvRow = rowWriter({})
 const csvLine = (cells: string[]): string => csvRow.row(cells.map((value) => ({ found: true, value })))
 const json = (o: unknown): string => BSON.EJSON.stringify(o, { relaxed: false })
@@ -44,7 +51,7 @@ export async function exportDifferences(job: Job, st: CompareState, req: Compare
   let documents = 0
   let settled = 0
   let total = 0
-  for (const c of req.categories) total += st.lists[c].count
+  for (const c of req.categories) total += st.list(c).count
   job.update({ total, done: 0 })
 
   const format = (l: Line): string => {
@@ -57,7 +64,7 @@ export async function exportDifferences(job: Job, st: CompareState, req: Compare
       if (!l.diffs.length) return row('', '', '', '')
       return l.diffs
         .map((d) => {
-          const [a, b] = d.kind === 'order' ? [orderText(d.source!), orderText(d.target!)] : [cell(d.source), cell(d.target)]
+          const [a, b] = d.kind === 'order' ? [orderText(d.source!), orderText(d.target!)] : cells(d.source, d.target)
           return row(d.segs.join('.'), CHANGE[d.kind], a, b)
         })
         .join('')
@@ -75,7 +82,7 @@ export async function exportDifferences(job: Job, st: CompareState, req: Compare
     let done = 0
     for (const category of req.categories) {
       const match = req.filter ? st.matcher(req.filter) : null
-      for await (const portion of st.lists[category].read()) {
+      for await (const portion of st.list(category).read()) {
         const items = portion
           .filter((p) => (st.isSettled(category, p.index) ? (settled++, false) : true))
           .map((p) => ({ index: p.index, rec: st.current(category, p.index, p.rec) }))
