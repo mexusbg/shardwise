@@ -659,8 +659,8 @@ const AUTO_DISMISS_MS = 8000
 export function updateJob(p: JobProgress): void {
   const prev = get().jobs[p.jobId]
   set((s) => ({ jobs: { ...s.jobs, [p.jobId]: p } }))
-  // Successful jobs clear themselves; errors and cancellations stay until dismissed.
-  if (p.state === 'done' && prev?.state !== 'done') {
+  // Successful jobs clear themselves; errors, problems and cancellations stay until dismissed.
+  if (p.state === 'done' && !p.problems && prev?.state !== 'done') {
     setTimeout(() => {
       if (get().jobs[p.jobId]?.state === 'done') dismissJob(p.jobId)
     }, AUTO_DISMISS_MS)
