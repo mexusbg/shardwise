@@ -271,8 +271,8 @@ export async function deleteDocuments(client: MongoClient, db: string, coll: str
   }
 }
 
-export async function createCollection(client: MongoClient, db: string, coll: string): Promise<void> {
-  await client.db(db).createCollection(coll)
+export async function createCollection(client: MongoClient, db: string, coll: string, options: Doc = {}): Promise<void> {
+  await client.db(db).createCollection(coll, options)
 }
 
 export async function dropCollection(client: MongoClient, db: string, coll: string): Promise<void> {

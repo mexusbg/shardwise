@@ -69,3 +69,96 @@
   max-width: 480px;
   line-height: 1.5;
 }
+
+/* Several parts set their own display; the attribute has to win. */
+.obj-form [hidden],
+.ixf-keys[hidden],
+.ixf-add[hidden],
+.ixf-load[hidden] {
+  display: none !important;
+}
+.obj-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.obj-form .field {
+  margin-bottom: 0;
+  grid-template-columns: 130px minmax(0, 1fr);
+}
+.obj-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.obj-section > h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+.obj-section > h3 .faint {
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.obj-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 6px 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+}
+.obj-preview code {
+  flex: 1;
+  min-width: 0;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  color: var(--text);
+}
+.obj-num.input {
+  flex: none;
+  width: 130px;
+}
+.obj-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.obj-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.obj-kinds {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.obj-kinds legend {
+  padding: 0 0 6px;
+  color: var(--text-2);
+}
+.obj-kinds label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  line-height: 1.45;
+}
+.obj-kinds label.off {
+  color: var(--text-3);
+}
+.obj-more {
+  align-self: flex-start;
+}

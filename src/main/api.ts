@@ -161,7 +161,7 @@ export function createApi(
     listDatabases: (connId) => ops.listDatabases(mgr.get(connId), mgr.config(connId)),
     listCollections: (connId, db) => ops.listCollections(mgr.get(connId), db),
     estimatedCount: (connId, db, coll) => ops.estimatedCount(mgr.get(connId), db, coll),
-    createCollection: (connId, db, coll) => ops.createCollection(mgr.get(connId), db, coll),
+    createCollection: (connId, db, coll, options) => ops.createCollection(mgr.get(connId), db, coll, options),
     dropCollection: (connId, db, coll) => ops.dropCollection(mgr.get(connId), db, coll),
     renameCollection: (connId, db, coll, n) => ops.renameCollection(mgr.get(connId), db, coll, n),
     dropDatabase: (connId, db) => ops.dropDatabase(mgr.get(connId), db),
@@ -188,7 +188,7 @@ export function createApi(
       return analyzeSchema(res.docs, opts)
     },
     explainAggregate: (connId, db, coll, pipeline, opts, verbosity) => aggregation.explainAggregate(mgr.get(connId), db, coll, pipeline, opts, verbosity),
-    createView: (connId, db, name, viewOn, pipeline) => aggregation.createView(mgr.get(connId), db, name, viewOn, pipeline),
+    createView: (connId, db, name, viewOn, pipeline, collation) => aggregation.createView(mgr.get(connId), db, name, viewOn, pipeline, collation),
 
     indexDetails: (connId, db, coll) => indexes.indexDetails(mgr.get(connId), db, coll),
     dropIndex: (connId, db, coll, name) => indexes.dropIndex(mgr.get(connId), db, coll, name),

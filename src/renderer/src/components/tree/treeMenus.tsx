@@ -21,6 +21,7 @@ import type { LiveConn, TreeClipboard } from '../../state/store'
 import { requestDisconnect } from '../../state/tabs'
 import type { MenuItem } from '../ContextMenu'
 import { promptDialog } from '../Modal'
+import { openCreateCollectionDialog, openCreateViewDialog } from '../objects/CreateCollectionDialog'
 import { editConnection } from '../connections/ConnectionEditor'
 import { openPasteDialog } from '../copy/PasteDialog'
 import { openInMongosh } from '../shell/openInMongosh'
@@ -44,30 +45,25 @@ const dbNameRule = (v: string): string | null => {
 const SEPARATOR: MenuItem = { separator: true }
 
 async function addCollection(connId: string, db: string): Promise<void> {
-  const name = await promptDialog({ title: 'Add collection', label: `New collection in ${db}`, validate: nameRule, confirmLabel: 'Create' })
+  if (!(await openCreateCollectionDialog({ connId, db }))) return
+  await refreshCollections(connId, db)
+  toggleExpanded(dbKey(connId, db), true)
+}
+
+async function addView(connId: string, db: string, source: string): Promise<void> {
+  const name = await openCreateViewDialog({ connId, db, source })
   if (!name) return
-  try {
-    await api.createCollection(connId, db, name)
-    await refreshCollections(connId, db)
-    toggleExpanded(dbKey(connId, db), true)
-  } catch (e) {
-    toast(errorText(e), 'error')
-  }
+  await refreshCollections(connId, db)
+  toast(`View ${name} created`, 'success')
 }
 
 async function addDatabase(connId: string): Promise<void> {
   const db = await promptDialog({ title: 'Add database', label: 'Database name', validate: dbNameRule, confirmLabel: 'Next' })
   if (!db) return
-  const coll = await promptDialog({ title: 'Add database', label: `MongoDB creates a database with its first collection. Collection name in ${db}:`, validate: nameRule, confirmLabel: 'Create' })
-  if (!coll) return
-  try {
-    await api.createCollection(connId, db, coll)
-    await refreshDatabases(connId)
-    await refreshCollections(connId, db)
-    toggleExpanded(dbKey(connId, db), true)
-  } catch (e) {
-    toast(errorText(e), 'error')
-  }
+  if (!(await openCreateCollectionDialog({ connId, db, newDatabase: true }))) return
+  await refreshDatabases(connId)
+  await refreshCollections(connId, db)
+  toggleExpanded(dbKey(connId, db), true)
 }
 
 async function renameCollection(connId: string, db: string, name: string): Promise<void> {
@@ -211,6 +207,7 @@ export function collMenu(connId: string, db: string, c: CollectionInfo): MenuIte
       submenu: [tool('validation'), tool('compare'), tool('masking'), tool('reschema'), SEPARATOR, tool('history'), tool('sql'), tool('queries')]
     },
     SEPARATOR,
+    { label: 'Create view…', icon: 'view', disabled: ro, hint: readOnlyHint(ro), onClick: () => void addView(connId, db, c.name) },
     { label: 'Copy collection', icon: 'copy', onClick: () => copyToClipboard({ kind: 'collection', connId, db, colls: [c.name] }) },
     pasteItem(connId, db),
     { label: 'Export…', icon: 'export', onClick: () => openExportDialog({ connId, db, collections: [c.name] }) },

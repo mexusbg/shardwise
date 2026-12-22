@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from 'react'
 import { useFieldLabel } from '../../lib/fieldLabel'
-import { connName, useStore } from '../../state/store'
+import { api } from '../../lib/api'
+import { connName, toast, useStore } from '../../state/store'
 import { Icon } from '../Icon'
 import './objects.css'
 
@@ -49,6 +50,31 @@ export function Message({ kind, children }: { kind: 'error' | 'warn' | 'info'; c
       <Icon name={kind === 'info' ? 'check' : 'warn'} size={14} />
       <div className="selectable">{children}</div>
     </div>
+  )
+}
+
+/** The command a form runs, ready to copy. */
+export function CommandPreview({ text }: { text: string }): ReactElement {
+  return (
+    <div className="obj-preview">
+      <code className="mono selectable">{text}</code>
+      <button className="btn ghost icon small" title="Copy" aria-label="Copy command" onClick={() => void api.copyText(text).then(() => toast('Copied', 'success'))}>
+        <Icon name="copy" size={13} />
+      </button>
+    </div>
+  )
+}
+
+/** Titled part of a form. */
+export function FormSection({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }): ReactElement {
+  return (
+    <section className="obj-section">
+      <h3>
+        {title}
+        {hint && <span className="faint">{hint}</span>}
+      </h3>
+      {children}
+    </section>
   )
 }
 

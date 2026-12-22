@@ -797,7 +797,8 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   listDatabases(connId: string): DatabaseInfo[]
   listCollections(connId: string, db: string): CollectionInfo[]
   estimatedCount(connId: string, db: string, coll: string): number
-  createCollection(connId: string, db: string, coll: string): void
+  /** `options` as the `create` command takes them (see collectionForm.ts). */
+  createCollection(connId: string, db: string, coll: string, options?: Doc): void
   dropCollection(connId: string, db: string, coll: string): void
   renameCollection(connId: string, db: string, coll: string, newName: string): void
   dropDatabase(connId: string, db: string): void
@@ -835,7 +836,7 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   /** Newest GitHub release compared with this version (nothing is downloaded). */
   checkForUpdates(): UpdateInfo
   explainAggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions, verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution'): Doc
-  createView(connId: string, db: string, name: string, viewOn: string, pipeline: Doc[]): void
+  createView(connId: string, db: string, name: string, viewOn: string, pipeline: Doc[], collation?: Doc): void
 
   // index manager (phase 2)
   indexDetails(connId: string, db: string, coll: string): IndexDetail[]
