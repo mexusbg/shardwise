@@ -19,7 +19,7 @@ databases.
 **How it was made.** Shardwise was created mainly with Claude, Anthropic's AI model, under the direction of its
 author.
 
-**How it was tested.** The project has a large automated test suite: about 910 unit and integration tests, many of
+**How it was tested.** The project has a large automated test suite: about 1,800 unit and integration tests, many of
 them against a real MongoDB server, and an end-to-end test that clicks through the packaged app on Windows and
 Linux. Some features have only been verified by these automated tests and have not yet been tested in everyday use
 with real-world data. Expect rough edges, especially with unusual data, very large collections and less common
@@ -42,13 +42,17 @@ arising from the use of the software or the inability to use it. You use it at y
 ### Connect to any deployment
 
 - `mongodb+srv://`, standalone servers and replica sets, or paste a connection string.
-- Authentication with SCRAM, X.509, LDAP, Kerberos and AWS IAM; TLS with your own CA and client certificates.
+- Authentication with SCRAM, X.509, LDAP, Kerberos, AWS IAM and single sign-on (OIDC); TLS with your own CA and client
+  certificates. LDAP, Kerberos, AWS IAM and OIDC have not been tried against real services yet.
 - SSH tunnels (password or key) that also work with SRV and replica sets; HTTP and SOCKS proxies.
 - Passwords encrypted with the operating system's keychain, or asked for each time you connect.
 - A progress dialog while a connection opens shows each step (SSH tunnel, server, version, databases), with Cancel,
   and Retry or Edit when it fails.
 - Folders, colours and comments for connections (the comment shows in the Connection Manager and when you point
   at a connection), starred connections listed first, and read-only connections that refuse every write.
+- **Sensitive data** mode for a connection: values stay hidden until you show them, and exports, the clipboard, the AI
+  helper and copies to connections without this mode are refused.
+- Connect to a single member of a replica set. Give databases and collections a colour and a note of your own.
 - Import connections from Studio 3T®, MongoDB Compass and Robo 3T exports; export them as URIs or as
   passphrase-encrypted JSON.
 
@@ -64,9 +68,12 @@ arising from the use of the software or the inability to use it. You use it at y
 - **Table**, **List** and **JSON** views. In the table, step into nested fields, hide and resize columns, and sort
   by clicking a column header. The list shows each document as a card, one field per line with its type, and edits
   values in place. The list and JSON views show nested objects and arrays folded or expanded.
-- Collation picker, paging, document counts, and default queries per connection, database or collection.
+- **Stop** ends a running query on the server too. Choose an index to use, a collation, paging, document counts, and
+  default queries per connection, database or collection.
+- Follow a reference to the document it names, or find the documents that refer to this one.
+- Hide, pin and reorder columns; find text in the results; copy cells and columns; view two tabs side by side.
 - **Ctrl+P** jumps to any collection by name. Typing in the connection tree jumps to the next matching name.
-- **Find in Database** searches for a value across all collections of a database.
+- **Find in Database** searches for a value or a field name across the collections of one or several databases.
 - Every query is kept in the query history. Save the ones you need in the Query Library, organised in folders.
 
 | List view | Edit a document as JSON |
@@ -81,6 +88,8 @@ arising from the use of the software or the inability to use it. You use it at y
 - Insert, paste and duplicate documents; set, rename, add and remove fields in one document, the matching
   documents or the whole collection.
 - **Update** and **Delete** dialogs with an editable query and a live count of the documents that will change.
+- If somebody else changed the document in the meantime, a warning comes before anything is overwritten, and most edits
+  offer **Undo**.
 - **Change History** keeps the previous version of every document changed through Shardwise, in a local file,
   and restores it with one click.
 - Lock a tab as read-only to prevent accidental edits. Edit validation rules and view definitions.
@@ -109,7 +118,8 @@ in one click.
 ### Schema analysis
 
 Field types, how often each field is present, statistics and top values from a sample. Mixed types are flagged.
-Click a value to query it, and export the result as JSON Schema or as a validator.
+Click a value to query it, analyse only the documents of a query, save an analysis and compare it with a later one, and
+export the result as JSON Schema or as a validator.
 
 ![Schema analysis](screenshots/schema.png)
 
@@ -120,6 +130,7 @@ Click a value to query it, and export the result as JSON Schema or as a validato
 - **Shell:** a mongosh-style console with persistent variables, `use`, `show …`, `it` and history. It asks before
   running commands that drop or delete data.
 - **Query Code:** the current query as mongosh, Node.js, Mongoose, Python, Java, C#, Go, PHP, Ruby or SQL.
+- **Map-reduce** jobs, with conversion to a pipeline, and the functions stored on the server.
 - **SQL Query:** write SQL (WHERE, GROUP BY / HAVING, JOIN, functions) and run it as a find or an aggregation.
 
 | Playground | Shell |
@@ -133,15 +144,20 @@ Click a value to query it, and export the result as JSON Schema or as a validato
 - **Import / export:** JSON (mongo shell, canonical and relaxed Extended JSON, plain JSON), CSV, Excel, and BSON
   through the bundled `mongodump` / `mongorestore` (folder or archive, gzip). Right-click a document and choose
   **Export…** to export the query result, the current page, the selected documents or the whole collection.
-- **Copy and paste** collections and whole databases, also between connections, with their indexes and views.
-- **Compare & sync:** compare two collections by a key field, field by field, and sync them with a dry run first.
+- **Copy and paste** collections and whole databases, also between connections, with their indexes and views. Documents
+  arrive byte for byte the same, a broken connection is picked up where it stopped, and a detailed log says what was
+  copied and what was not.
+- **Compare & sync:** compare two collections or many at once by a key, field by field, including indexes and options, and
+  sync them after a confirmation or a dry run.
 - **MongoDB → SQL** and **SQL → MongoDB** for PostgreSQL, MySQL / MariaDB, SQL Server and SQLite. The relational
   mapping is inferred from a sample (flattened objects, child tables for arrays) and you can edit it, then migrate
   live or generate a `.sql` script.
 - **Data masking** for safe copies and exports, and **Restructure Fields** to rename, move or retype fields
   across a collection, with a preview and a dry run.
-- **GridFS** file browser, and **Tasks** that run saved imports, exports, syncs, migrations and masking jobs on
-  demand or on a schedule.
+- **GridFS** file browser, and **Tasks** that run saved copies, imports, exports, syncs, migrations, scripts and masking
+  jobs on demand or on a schedule (daily, weekly, monthly), one after another if you like. Shardwise can keep running in
+  the tray for them.
+- **Shared folder:** put connections (without passwords), queries and scripts into a folder your team can reach.
 
 | Compare & sync | MongoDB → SQL |
 |---|---|
