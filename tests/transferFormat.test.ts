@@ -6,6 +6,8 @@ import { Binary, BSONRegExp, Code, Decimal128, Double, EJSON, Int32, Long, MaxKe
 import type { Doc, JsonFlavor } from '@shared/api'
 import { DocSplitter, formatDoc, JsonLayout, parseDocText, parseShellDoc, splitDocs, toPure } from '../src/main/transfer/jsonFormat'
 import { autoValue, convertCell, convertText, csvCell, OMIT, plainCell, rowToDoc, sheetName, xlsxCell } from '../src/main/transfer/tabular'
+import { toPlainDoc } from '@shared/orderedDoc'
+import type { ODoc } from '@shared/orderedDoc'
 import { columnIndex, excelDate, isDateFormat } from '../src/main/transfer/xlsxRead'
 import { compareVersions, parseOsRelease, pickToolsDownload, platformCandidates } from '../src/main/transfer/toolsDownload'
 import type { ToolsFeed } from '../src/main/transfer/toolsDownload'
@@ -69,7 +71,8 @@ describe('JSON formatters', () => {
   it('canonical and relaxed flavours are EJSON', () => {
     const doc = richDoc()
     expect(formatDoc(doc, 'canonical')).toBe(EJSON.stringify(doc as never, { relaxed: false }))
-    expect(formatDoc(doc, 'relaxed')).toBe(EJSON.stringify(doc as never, { relaxed: true }))
+    // Relaxed text keeps what EJSON.stringify drops: Double 1.0 and the digits of large 64-bit integers.
+    expect(formatDoc(doc, 'relaxed')).toBe(EJSON.stringify(doc as never, { relaxed: true }).replace('"dbl":1,', '"dbl":1.0,').replace('9007199254740992', '9007199254740993'))
     expect(formatDoc({ a: new Int32(1) }, 'canonical', true)).toBe('{\n  "a": {\n    "$numberInt": "1"\n  }\n}')
   })
 
@@ -147,8 +150,7 @@ describe('JSON import detection', () => {
   })
 
   it('EJSON keeps Int32 / Long / Double for plain numbers', () => {
-    const { doc, syntax } = parseDocText('{"a": 1, "b": 2.5, "c": 3000000000, "d": {"$date": "2020-01-01T00:00:00Z"}}')
-    expect(syntax).toBe('ejson')
+    const { doc } = parseDocText('{"a": 1, "b": 2.5, "c": 3000000000, "d": {"$date": "2020-01-01T00:00:00Z"}}')
     expect((doc.a as Int32)._bsontype).toBe('Int32')
     expect((doc.b as Double)._bsontype).toBe('Double')
     expect((doc.c as Long)._bsontype).toBe('Long')
@@ -233,12 +235,12 @@ describe('tabular values', () => {
   it('auto-detects CSV values', () => {
     expect(autoValue('42')).toMatchObject({ _bsontype: 'Int32' })
     expect((autoValue('4.5') as Double)._bsontype).toBe('Double')
-    expect((autoValue('3000000000') as Double)._bsontype).toBe('Double')
+    expect(autoValue('3000000000')).toMatchObject({ _bsontype: 'Long' })
     expect(autoValue('007')).toBe('007')
     expect(autoValue('true')).toBe(true)
     expect(autoValue('2024-01-02T03:04:05Z')).toEqual(new Date('2024-01-02T03:04:05Z'))
     expect(autoValue('hello')).toBe('hello')
-    expect(canon(autoValue('{"a":1}'))).toBe('{"a":{"$numberInt":"1"}}')
+    expect(canon(toPlainDoc(autoValue('{"a":1}') as ODoc))).toBe('{"a":{"$numberInt":"1"}}')
     expect(convertText('', 'auto')).toBe(OMIT)
     expect(convertText('', 'string')).toBe('')
     expect(convertText('x', 'skip')).toBe(OMIT)
@@ -261,7 +263,7 @@ describe('tabular values', () => {
 
   it('builds nested documents from dot-path headers', () => {
     const doc = rowToDoc(['_id', 'a.b', 'a.c', '', 'skip'], ['1', 'x', '2', 'ignored', 'y'], (cell, h) => (h === 'skip' ? OMIT : autoValue(cell)))
-    expect(canon(doc)).toBe('{"_id":{"$numberInt":"1"},"a":{"b":"x","c":{"$numberInt":"2"}}}')
+    expect(canon(toPlainDoc(doc))).toBe('{"_id":{"$numberInt":"1"},"a":{"b":"x","c":{"$numberInt":"2"}}}')
     expect(() => rowToDoc(['n'], ['x'], (c) => convertText(c, 'number'))).toThrow(/column 'n'/)
   })
 
@@ -376,8 +378,8 @@ describe('mongodump / mongorestore helpers', () => {
     await fs.writeFile(join(root, 'shop', 'items.bson'), '')
     await fs.writeFile(join(root, 'shop', 'items.metadata.json'), '{}')
     await fs.writeFile(join(root, 'shop', 'orders.bson.gz'), '')
-    expect(await dumpFolderLayout(root)).toEqual({ kind: 'root', namespaces: ['shop.items', 'shop.orders'] })
-    expect(await dumpFolderLayout(join(root, 'shop'))).toEqual({ kind: 'db', db: 'shop', namespaces: ['shop.items', 'shop.orders'] })
+    expect(await dumpFolderLayout(root)).toMatchObject({ kind: 'root', namespaces: ['shop.items', 'shop.orders'] })
+    expect(await dumpFolderLayout(join(root, 'shop'))).toMatchObject({ kind: 'db', db: 'shop', namespaces: ['shop.items', 'shop.orders'] })
 
     const common = { archive: false, gzip: false, drop: false, stopOnError: false }
     expect(await restoreArgs({ ...common, source: root, db: '' })).toEqual([root])

@@ -13,7 +13,7 @@ export class AbortError extends Error {
   }
 }
 
-/** Progress of one migration job, emitted at most every 100 ms plus the final update (as in transfer/jobs.ts). */
+/** Progress of one migration job, emitted at most every 100 ms plus the final update (exports and imports use it too). */
 export class Job {
   readonly ctrl = new AbortController()
   done = 0
@@ -23,6 +23,8 @@ export class Job {
   timestamps = false
   /** Things that went wrong without stopping the job (set before it ends). */
   problems = 0
+  /** Files the job wrote, under their final names. */
+  files: string[] = []
   private log: string[] = []
   private dropped = 0
   private lastEmit = 0
@@ -66,6 +68,7 @@ export class Job {
     if (this.message !== undefined) p.message = this.message
     if (error !== undefined) p.error = error
     if (this.problems) p.problems = this.problems
+    if (this.files.length) p.files = [...this.files]
     return p
   }
 

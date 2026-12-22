@@ -90,6 +90,8 @@ interface DriverBatch {
 interface DriverBulkState {
   currentInsertBatch?: DriverBatch
   currentUpdateBatch?: DriverBatch
+  /** Ordered bulk writes have a single batch. */
+  currentBatch?: DriverBatch
 }
 
 export interface RawWriteResult {
@@ -99,7 +101,7 @@ export interface RawWriteResult {
 }
 
 /**
- * Unordered bulk write of raw documents. `upsert` replaces the document with the same `_id` or inserts it.
+ * Bulk write of raw documents, unordered unless `ordered` (stops at the first error). `upsert` replaces the document with the same `_id` or inserts it.
  * Rejects with MongoBulkWriteError like the driver's own bulk writes, with the same retryable-write behaviour.
  * Keep the documents of one call within MAX_RAW_BATCH_BYTES (one larger document is fine).
  *
@@ -107,8 +109,9 @@ export interface RawWriteResult {
  * bytes in, so a placeholder is added and its encoded form is swapped for the original. tests/rawBson.test.ts
  * fails if a driver update changes that.
  */
-export async function writeRaw(target: Collection, docs: Buffer[], o: { mode: 'insert' | 'upsert'; bypassDocumentValidation: boolean }): Promise<RawWriteResult> {
-  const bulk = target.initializeUnorderedBulkOp({ bypassDocumentValidation: o.bypassDocumentValidation })
+export async function writeRaw(target: Collection, docs: Buffer[], o: { mode: 'insert' | 'upsert'; bypassDocumentValidation: boolean; ordered?: boolean }): Promise<RawWriteResult> {
+  const options = { bypassDocumentValidation: o.bypassDocumentValidation }
+  const bulk = o.ordered ? target.initializeOrderedBulkOp(options) : target.initializeUnorderedBulkOp(options)
   const state = (bulk as unknown as { s: DriverBulkState }).s
   const swap = (batch: DriverBatch | undefined, bytes: Buffer): void => {
     const list = batch?.serializedOperations
@@ -119,10 +122,10 @@ export async function writeRaw(target: Collection, docs: Buffer[], o: { mode: 'i
     const id = o.mode === 'upsert' ? idElement(doc) : undefined
     if (id) {
       bulk.raw({ replaceOne: { filter: { _id: 0 } as Document, replacement: {}, upsert: true } })
-      swap(state.currentUpdateBatch, wrap(embedded('q', wrap(id)), embedded('u', doc), flag('multi', false), flag('upsert', true)))
+      swap(o.ordered ? state.currentBatch : state.currentUpdateBatch, wrap(embedded('q', wrap(id)), embedded('u', doc), flag('multi', false), flag('upsert', true)))
     } else {
       bulk.insert({ _id: 0 } as Document)
-      swap(state.currentInsertBatch, doc)
+      swap(o.ordered ? state.currentBatch : state.currentInsertBatch, doc)
     }
   }
   return bulk.execute()

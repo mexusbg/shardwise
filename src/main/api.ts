@@ -265,6 +265,11 @@ export function createApi(
       assertJobWritable({ kind: 'import', request: req }, configOf)
       return transfers.startImport(req)
     },
+    previewExportTarget: (req) => transfers.previewExportTarget(req),
+    importTargetInfo: (connId, db, coll) => transfers.importTargetInfo(connId, db, coll),
+    importClipboardFile: async () => transfers.clipboardFile(await clipboard.readText()),
+    exportMarks: (taskId) => transfers.exportMarks(taskId),
+    resetExportMarks: (taskId) => transfers.resetExportMarks(taskId),
     cancelJob: (jobId) => {
       transfers.cancel(jobId)
       comparisons.cancel(jobId)

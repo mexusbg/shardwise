@@ -2,20 +2,23 @@ import { randomUUID } from 'crypto'
 import { promises as fs, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { basename, dirname, join } from 'path'
-import type { Document, Filter, FindCursor, MongoClient } from 'mongodb'
-import { collectPaths } from '@shared/docPaths'
+import type { Document, Filter, MongoClient } from 'mongodb'
 import type { ConnectionConfig } from '@shared/connection'
-import type { AppSettings, Doc, ExportRequest, FilePreview, ImportRequest, JobProgress, TextEncoding, ToolsStatus, TransferFormat } from '@shared/api'
-import type { EncodingChoice } from './encoding'
-import { collationOption, RAW_TYPES } from '../mongo/ops'
+import type { AppSettings, ClipboardFile, ExportMark, ExportRequest, FilePreview, ImportRequest, ImportTargetInfo, JobProgress, PreviewOptions, ToolsStatus, TransferFormat } from '@shared/api'
+import { normDelimiter, sniffDelimiter } from '@shared/delimited'
+import { collationOption } from '../mongo/ops'
 import type { PortForward, Tunnel } from '../mongo/sshTunnel'
-import { createJsonSink, previewJson, readJsonDocs } from './json'
-import { createCsvSink, previewCsv, readCsvDocs } from './csv'
-import { createXlsxSink, previewXlsx, readXlsxDocs } from './xlsx'
-import { DocWriter, ImportAbort } from './importer'
 import type { ChangeRecorders } from '../changes/recorder'
-import { peek } from './io'
-import type { DocSink, DocSource } from './io'
+import { fmt, Job, plural } from '../sql/job'
+import { previewBson } from './bsonFile'
+import { previewCsv } from './csv'
+import { checkExport, ExportNames, exportSources, ifExistsOf, runExport, writesFolder } from './exportRun'
+import { checkImport, importFiles, importTargetInfo, runImport } from './importRun'
+import { DocSplitter, parseOrdered } from './jsonFormat'
+import { previewJson } from './json'
+import { ExportMarks } from './marks'
+import { moveTree, OutputFiles, pathExists } from './target'
+import { previewXlsx } from './xlsx'
 import {
   archiveNamespaces,
   assertToolsVersion,
@@ -26,6 +29,7 @@ import {
   parseToolLine,
   queryFileText,
   restoreArgs,
+  restoredNamespaces,
   runTool,
   toolConnection,
   toolPath,
@@ -49,110 +53,32 @@ export interface TransferSettings {
 /** Job id used for the progress events of `downloadTools()`. */
 export const DOWNLOAD_JOB_ID = 'download-tools'
 
-const EMIT_INTERVAL_MS = 100
-const MAX_LOG_LINES = 500
-/** Documents sampled to discover CSV / Excel columns when no fields are given. */
-const FIELD_SAMPLE = 1000
+/** Clipboard text longer than this is refused; the clipboard is not made for it. */
+const MAX_CLIPBOARD = 256 * 1024 * 1024
 
 const FORMAT_LABELS: Record<TransferFormat, string> = {
   json: 'JSON',
   csv: 'CSV',
   xlsx: 'Excel',
+  bson: '.bson',
   'bson-folder': 'BSON (mongodump folder)',
   'bson-archive': 'BSON (mongodump archive)'
 }
 
-const EXTENSIONS: Partial<Record<TransferFormat, string>> = { json: 'json', csv: 'csv', xlsx: 'xlsx' }
-
-const fmt = (n: number): string => n.toLocaleString('en-US')
-
-/** File-system safe version of a collection name. */
-export function safeFileName(name: string): string {
-  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '_') || '_'
-}
+export { safeFileName } from '@shared/fileNames'
 
 const isAbort = (e: unknown, signal: AbortSignal): boolean => signal.aborted || (e as Error)?.name === 'AbortError'
-
-/** Progress state of one job, emitted at most every 100 ms (plus the final update). */
-class Job {
-  readonly ctrl = new AbortController()
-  done = 0
-  total?: number
-  message?: string
-  private log: string[] = []
-  private dropped = 0
-  private lastEmit = 0
-  private timer: NodeJS.Timeout | null = null
-  private finished = false
-
-  constructor(
-    readonly id: string,
-    readonly title: string,
-    private emit: (p: JobProgress) => void
-  ) {}
-
-  get signal(): AbortSignal {
-    return this.ctrl.signal
-  }
-
-  addLog(line: string): void {
-    this.log.push(line)
-    if (this.log.length > MAX_LOG_LINES) {
-      this.log.shift()
-      this.dropped++
-    }
-    this.touch()
-  }
-
-  update(p: { done?: number; total?: number; message?: string }): void {
-    if (p.done !== undefined) this.done = p.done
-    if (p.total !== undefined) this.total = p.total
-    if (p.message !== undefined) this.message = p.message
-    this.touch()
-  }
-
-  private snapshot(state: JobProgress['state'], error?: string): JobProgress {
-    const log = this.dropped ? [`… ${fmt(this.dropped)} earlier lines omitted`, ...this.log] : [...this.log]
-    const p: JobProgress = { jobId: this.id, title: this.title, done: this.done, state, log }
-    if (this.total !== undefined) p.total = this.total
-    if (this.message !== undefined) p.message = this.message
-    if (error !== undefined) p.error = error
-    return p
-  }
-
-  touch(): void {
-    if (this.finished) return
-    const now = Date.now()
-    const wait = this.lastEmit + EMIT_INTERVAL_MS - now
-    if (wait <= 0) {
-      this.flush()
-    } else if (!this.timer) {
-      this.timer = setTimeout(() => this.flush(), wait)
-    }
-  }
-
-  private flush(): void {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
-    if (this.finished) return
-    this.lastEmit = Date.now()
-    this.emit(this.snapshot('running'))
-  }
-
-  finish(state: 'done' | 'error' | 'cancelled', error?: string): void {
-    if (this.finished) return
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
-    this.finished = true
-    this.emit(this.snapshot(state, error))
-  }
-}
 
 export class Transfers {
   private jobs = new Map<string, Job>()
   private downloading: Promise<string> | null = null
   /** Temporary folders that may hold secrets (tools config); removed synchronously on quit. */
   private tempDirs = new Set<string>()
+  /** Folders of clipboard contents, removed after their import. */
+  private clipboardDirs = new Set<string>()
+  /** Exports with unfinished files. */
+  private outputs = new Set<OutputFiles>()
+  private marks: ExportMarks
   private closed = false
 
   constructor(
@@ -163,7 +89,9 @@ export class Transfers {
     /** mongodump / mongorestore shipped with the app (extraResources). */
     private bundledToolsDir = '',
     private recorders?: ChangeRecorders
-  ) {}
+  ) {
+    this.marks = new ExportMarks(userData)
+  }
 
   private get toolsRoot(): string {
     return join(this.userData, 'tools')
@@ -227,19 +155,65 @@ export class Transfers {
   // Preview
   // -------------------------------------------------------------------------
 
-  async preview(format: TransferFormat, source: string, opts: { delimiter?: string; sheet?: string; encoding?: TextEncoding } = {}): Promise<FilePreview> {
+  async preview(format: TransferFormat, source: string, opts: PreviewOptions = {}): Promise<FilePreview> {
     switch (format) {
       case 'json':
         return previewJson(source, 20, opts.encoding)
       case 'csv':
-        return previewCsv(source, opts.delimiter ?? ',', 20, opts.encoding)
+        return previewCsv(source, opts.csv ?? { delimiter: opts.delimiter ?? ',', columnTypes: {} }, 20, opts.encoding)
       case 'xlsx':
-        return previewXlsx(source, opts.sheet)
-      case 'bson-folder':
-        return { columns: [], sample: [], namespaces: (await dumpFolderLayout(source)).namespaces }
+        return previewXlsx(source, opts.xlsx ?? { sheet: opts.sheet, columnTypes: {} })
+      case 'bson':
+        return previewBson(source)
+      case 'bson-folder': {
+        const l = await dumpFolderLayout(source)
+        return { columns: [], sample: [], namespaces: l.namespaces, hasUsers: l.hasUsers, hasOplog: l.hasOplog }
+      }
       case 'bson-archive':
         return { columns: [], sample: [], namespaces: await archiveNamespaces(source).catch(() => []) }
     }
+  }
+
+  /** Clipboard text as a temporary file, with a guess what it is: JSON, or a table (a copied Excel range is one). */
+  async clipboardFile(text: string): Promise<ClipboardFile | null> {
+    if (!text.trim()) return null
+    if (text.length > MAX_CLIPBOARD) throw new Error('The clipboard holds more than 256 MB of text: save it as a file and import that')
+    let format: 'json' | 'csv' = 'csv'
+    if (/^\s*[[{]/.test(text)) {
+      if (this.firstDocument(text)) format = 'json'
+    }
+    const dir = await fs.mkdtemp(join(tmpdir(), 'shardwise-clipboard-'))
+    this.clipboardDirs.add(dir)
+    const path = join(dir, `clipboard.${format}`)
+    await fs.writeFile(path, text, { encoding: 'utf8', mode: 0o600 })
+    const delimiter = sniffDelimiter(text.slice(0, 100_000))
+    return { path, format, delimiter: normDelimiter(delimiter), bytes: Buffer.byteLength(text) }
+  }
+
+  /** True when the text begins with a document or a list of documents. */
+  private firstDocument(text: string): boolean {
+    const splitter = new DocSplitter()
+    try {
+      for (const part of splitter.push(text)) {
+        parseOrdered(part.text)
+        return true
+      }
+    } catch {
+      // Not JSON.
+    }
+    return false
+  }
+
+  importTargetInfo(connId: string, db: string, coll: string): Promise<ImportTargetInfo> {
+    return importTargetInfo(this.mgr.get(connId), db, coll)
+  }
+
+  exportMarks(taskId: string): ExportMark[] {
+    return this.marks.list(taskId)
+  }
+
+  resetExportMarks(taskId: string): Promise<void> {
+    return this.marks.reset(taskId)
   }
 
   // -------------------------------------------------------------------------
@@ -283,10 +257,12 @@ export class Transfers {
   cleanupSync(): void {
     this.closed = true
     this.cancelAll()
-    for (const dir of this.tempDirs) {
+    for (const o of this.outputs) o.discardAllSync()
+    for (const dir of [...this.tempDirs, ...this.clipboardDirs]) {
       try {
         rmSync(dir, { recursive: true, force: true })
         this.tempDirs.delete(dir)
+        this.clipboardDirs.delete(dir)
       } catch {
         // best effort
       }
@@ -315,109 +291,59 @@ export class Transfers {
   // Export
   // -------------------------------------------------------------------------
 
-  startExport(req: ExportRequest): string {
-    if (!req.collections.length) throw new Error('No collection selected')
-    if (!req.target) throw new Error('No target file or folder')
+  /** `taskId`: the saved task that runs the export; it keeps the position of incremental ones. */
+  startExport(req: ExportRequest, taskId?: string): string {
+    checkExport(req, taskId)
     this.mgr.get(req.connId) // fail fast when not connected
-    const what = req.collections.length === 1 ? `${req.db}.${req.collections[0]}` : `${req.db} (${req.collections.length} collections)`
+    const more = req.moreDatabases?.length ?? 0
+    const main = req.bson?.wholeServer
+      ? 'the whole server'
+      : req.pipeline
+        ? `aggregation on ${req.db}${req.collections[0] ? `.${req.collections[0]}` : ''}`
+        : req.collections.length === 1
+          ? `${req.db}.${req.collections[0]}`
+          : req.collections.length
+            ? `${req.db} (${req.collections.length} collections)`
+            : ''
+    const what = more && !req.bson?.wholeServer ? [main, `${more} ${main ? 'more ' : ''}database${more === 1 ? '' : 's'}`].filter(Boolean).join(' and ') : main
     const title = `Export ${what} → ${FORMAT_LABELS[req.format]}`
-    if (req.format === 'bson-folder' || req.format === 'bson-archive') return this.start(title, (job) => this.runDump(job, req))
-    return this.start(title, (job) => this.runExport(job, req))
+    if (req.format === 'bson-folder' || req.format === 'bson-archive') return this.start(title, (job) => this.withOutputs((track) => this.runDump(job, req, track)))
+    return this.start(title, (job) =>
+      this.withOutputs((track) =>
+        runExport(job, req, { client: this.mgr.get(req.connId), connection: this.mgr.config(req.connId).name, configId: this.mgr.config(req.connId).id, marks: this.marks, track, taskId })
+      )
+    )
   }
 
-  private queryFor(req: ExportRequest): ExportRequest['query'] | undefined {
-    return req.collections.length === 1 ? req.query : undefined
+  private async withOutputs<T>(fn: (track: (o: OutputFiles) => void) => Promise<T>): Promise<T> {
+    let mine: OutputFiles | undefined
+    try {
+      return await fn((o) => {
+        mine = o
+        this.outputs.add(o)
+      })
+    } finally {
+      if (mine) this.outputs.delete(mine)
+    }
   }
 
-  private async countFor(client: MongoClient, db: string, coll: string, q: ExportRequest['query'] | undefined): Promise<number> {
-    const c = client.db(db).collection(coll)
-    const filter = (q?.filter ?? {}) as Filter<Document>
-    if (!q || (!Object.keys(filter).length && !q.skip && !q.limit)) return c.estimatedDocumentCount()
-    return c.countDocuments(filter, { skip: q.skip || undefined, limit: q.limit || undefined, collation: collationOption(q.collation) })
-  }
-
-  private async runExport(job: Job, req: ExportRequest): Promise<string> {
-    const client = this.mgr.get(req.connId)
-    const multi = req.collections.length > 1
-    const ext = EXTENSIONS[req.format]!
-    if (multi) await fs.mkdir(req.target, { recursive: true })
-    else await fs.mkdir(dirname(req.target), { recursive: true })
-    const q = this.queryFor(req)
-    // Checked before any file is written; matching and sort order follow the query tab's collation.
-    const collation = collationOption(q?.collation)
-
-    const totals = await Promise.all(req.collections.map((c) => this.countFor(client, req.db, c, q).catch(() => 0)))
-    job.update({ total: totals.reduce((a, b) => a + b, 0), done: 0 })
-
-    let exported = 0
-    for (const coll of req.collections) {
-      job.signal.throwIfAborted()
-      const path = multi ? join(req.target, `${safeFileName(coll)}.${ext}`) : req.target
-      job.update({ message: `Exporting ${req.db}.${coll}…` })
-      const cursor = client
-        .db(req.db)
-        .collection(coll)
-        .find((q?.filter ?? {}) as Filter<Document>, {
-          ...RAW_TYPES,
-          bsonRegExp: true,
-          projection: q?.projection ?? undefined,
-          sort: (q?.sort ?? undefined) as Document | undefined,
-          skip: q?.skip || undefined,
-          limit: q?.limit || undefined,
-          collation
-        }) as FindCursor<Doc>
-      let n = 0
-      let sink: DocSink | null = null
-      try {
-        const it = cursor[Symbol.asyncIterator]()
-        let head: Doc[] = []
-        let fields: string[] = []
-        if (req.format === 'csv' || req.format === 'xlsx') {
-          fields = (req.format === 'csv' ? req.csv?.fields : req.xlsx?.fields) ?? []
-          if (!fields.length) {
-            head = (await peek(it, FIELD_SAMPLE)).head
-            fields = collectPaths(head, true)
-            if (!fields.length) fields = ['_id']
-          }
-        }
-        sink = this.createSink(req, path, coll, fields)
-        const write = async (doc: Doc): Promise<void> => {
-          job.signal.throwIfAborted()
-          await sink!.write(doc)
-          n++
-          job.update({ done: exported + n })
-        }
-        for (const doc of head) await write(doc)
-        for (;;) {
-          const r = await it.next()
-          if (r.done) break
-          await write(r.value)
-        }
-        await sink.close()
-      } catch (e) {
-        await sink?.destroy()
-        throw e
-      } finally {
-        await cursor.close().catch(() => {})
+  /** The files an export would write now. */
+  async previewExportTarget(req: ExportRequest): Promise<{ path: string; exists: boolean }[]> {
+    if (!req.target) return []
+    const files = new OutputFiles(ifExistsOf(req) === 'fail' ? 'overwrite' : ifExistsOf(req))
+    const names = new ExportNames(req, this.mgr.config(req.connId).name, files, new Date())
+    let paths: string[]
+    if (req.format === 'bson-folder' || req.format === 'bson-archive') {
+      paths = []
+      for (const db of this.dumpDatabases(req)) {
+        const path = await names.dump(db)
+        if (!paths.includes(path)) paths.push(path)
       }
-      exported += n
-      job.addLog(`Exported ${fmt(n)} document${n === 1 ? '' : 's'} from ${req.db}.${coll} to ${path}`)
+    } else {
+      paths = []
+      for (const s of await exportSources(this.mgr.get(req.connId), req)) paths.push(await names.file(s))
     }
-    job.update({ done: exported, total: exported })
-    return `Exported ${fmt(exported)} document${exported === 1 ? '' : 's'}`
-  }
-
-  private createSink(req: ExportRequest, path: string, coll: string, fields: string[]): DocSink {
-    switch (req.format) {
-      case 'json':
-        return createJsonSink(path, req.json ?? { flavor: 'relaxed', layout: 'lines', pretty: false })
-      case 'csv':
-        return createCsvSink(path, { fields, delimiter: req.csv?.delimiter ?? ',', header: req.csv?.header ?? true, bom: !!req.csv?.bom })
-      case 'xlsx':
-        return createXlsxSink(path, fields, coll)
-      default:
-        throw new Error(`Unsupported export format ${req.format}`)
-    }
+    return Promise.all(paths.map(async (path) => ({ path, exists: await pathExists(path) })))
   }
 
   // -------------------------------------------------------------------------
@@ -425,79 +351,34 @@ export class Transfers {
   // -------------------------------------------------------------------------
 
   startImport(req: ImportRequest): string {
-    if (!req.source) throw new Error('No source file or folder')
+    checkImport(req)
     this.mgr.get(req.connId)
     const bson = req.format === 'bson-folder' || req.format === 'bson-archive'
-    if (!bson && (!req.db || !req.collection)) throw new Error('A target database and collection are required')
-    const target = bson ? req.db || 'original databases' : `${req.db}.${req.collection}`
-    const title = `Import ${basename(req.source)} → ${target}`
+    const files = importFiles(req)
+    const source = files.length === 1 ? (this.isClipboard(files[0].source) ? 'clipboard' : basename(files[0].source)) : `${files.length} files`
+    const target = bson ? req.db || 'original databases' : files.length === 1 ? `${req.db}.${files[0].collection}` : req.db
+    const title = `Import ${source} → ${target}`
     if (bson) return this.start(title, (job) => this.runRestore(job, req))
-    return this.start(title, (job) => this.runImport(job, req))
+    return this.start(title, async (job) => {
+      try {
+        return await runImport(job, req, this.mgr.get(req.connId), this.recorders)
+      } finally {
+        for (const f of files) await this.forgetClipboard(f.source)
+      }
+    })
   }
 
-  private openSource(req: ImportRequest, signal: AbortSignal): DocSource & { encoding?: () => EncodingChoice | undefined } {
-    switch (req.format) {
-      case 'json':
-        return readJsonDocs(req.source, signal, req.encoding)
-      case 'csv':
-        return readCsvDocs(req.source, req.csv?.delimiter ?? ',', req.csv?.columnTypes ?? {}, signal, req.encoding)
-      case 'xlsx':
-        return readXlsxDocs(req.source, req.xlsx?.sheet, req.xlsx?.columnTypes ?? {}, signal)
-      default:
-        throw new Error(`Unsupported import format ${req.format}`)
-    }
+  private isClipboard(path: string): boolean {
+    return this.clipboardDirs.has(dirname(path))
   }
 
-  private async runImport(job: Job, req: ImportRequest): Promise<string> {
-    const coll = this.mgr.get(req.connId).db(req.db).collection(req.collection)
-    const ns = `${req.db}.${req.collection}`
-    const history = req.dropFirst || req.mode === 'upsert' ? (this.recorders?.forConn(req.connId)?.begin(req.db, req.collection, 'import', `Import ${basename(req.source)}`) ?? null) : null
-    if (req.dropFirst) {
-      const n = history ? await coll.estimatedDocumentCount().catch(() => -1) : -1
-      await coll.drop().catch((e: { code?: number; codeName?: string }) => {
-        if (e?.code !== 26 && e?.codeName !== 'NamespaceNotFound') throw e
-      })
-      history?.marker(`Collection dropped before import${n >= 0 ? ` (${n.toLocaleString('en-US')} documents, not recoverable from history)` : ''}`)
-      job.addLog(`Dropped ${ns}`)
-    }
-    const writer = new DocWriter(coll, req.mode, req.stopOnError, (l) => job.addLog(l), req.mode === 'upsert' ? history : null)
-    const source = this.openSource(req, job.signal)
-    const progress = (): void => {
-      const pct = Math.floor(source.progress() * 100)
-      job.update({ done: writer.processed, message: `Importing into ${ns}… ${pct}% of the file read` })
-    }
-    let aborted: string | null = null
-    let encodingLogged = !source.encoding
-    try {
-      for await (const item of source) {
-        job.signal.throwIfAborted()
-        if (!encodingLogged) {
-          encodingLogged = true
-          const enc = source.encoding?.()
-          if (enc && (enc.note || enc.encoding !== 'utf-8')) job.addLog(enc.note ?? `Reading ${basename(req.source)} as ${enc.encoding}`)
-        }
-        if (item.error) await writer.recordError(item.error)
-        else if (item.doc) await writer.add(item.doc)
-        progress()
-      }
-      await writer.flush()
-    } catch (e) {
-      if (!(e instanceof ImportAbort)) {
-        if (!isAbort(e, job.signal)) throw e
-        // Cancelled: keep what was written, report counts.
-        job.addLog(`Cancelled after ${fmt(writer.processed)} documents`)
-        throw e
-      }
-      aborted = e.message
-    }
-    job.update({ done: writer.processed, total: writer.processed })
-    const parts = [`${fmt(writer.inserted)} inserted`]
-    if (req.mode === 'upsert') parts.push(`${fmt(writer.updated)} replaced`)
-    if (writer.failed) parts.push(`${fmt(writer.failed)} failed`)
-    const summary = `Imported into ${ns}: ${parts.join(', ')}`
-    job.addLog(summary)
-    if (aborted) throw new Error(`Stopped on error: ${aborted}`)
-    return summary
+  private async forgetClipboard(path: string): Promise<void> {
+    if (!this.isClipboard(path)) return
+    const dir = dirname(path)
+    await fs.rm(dir, { recursive: true, force: true }).then(
+      () => this.clipboardDirs.delete(dir),
+      () => {}
+    )
   }
 
   // -------------------------------------------------------------------------
@@ -531,72 +412,161 @@ export class Transfers {
     })
   }
 
-  private async runDump(job: Job, req: ExportRequest): Promise<string> {
+  /** One mongodump run per database ('' = the whole server). */
+  private dumpDatabases(req: ExportRequest): string[] {
+    if (req.bson?.wholeServer) return ['']
+    return [...new Set([...(req.collections.length ? [req.db] : []), ...(req.moreDatabases ?? [])])]
+  }
+
+  private async runDump(job: Job, req: ExportRequest, track: (o: OutputFiles) => void): Promise<string> {
     const tools = await this.requireTools()
     const client = this.mgr.get(req.connId)
     const archive = req.format === 'bson-archive'
-    const existing = (await client.db(req.db).listCollections({}, { nameOnly: true, authorizedCollections: true }).toArray())
-      .map((c) => c.name as string)
-      .filter((n) => !n.startsWith('system.'))
-    const wanted = new Set(req.collections)
-    const all = existing.length > 0 && existing.every((c) => wanted.has(c))
-    const q = this.queryFor(req)
-    const filter = q?.filter && Object.keys(q.filter).length ? q.filter : undefined
-    if (q && (q.sort || q.projection || q.skip || q.limit)) {
+    const query = writesFolder(req) ? undefined : req.query
+    const filter = query?.filter && Object.keys(query.filter).length ? query.filter : undefined
+    if (query && (query.sort || query.projection || query.skip || query.limit)) {
       job.addLog('Note: mongodump applies only the query filter; sort, projection, skip and limit are ignored.')
     }
-    if (filter && collationOption(q?.collation)) {
+    if (filter && collationOption(query?.collation)) {
       job.addLog('Note: mongodump has no collation option; the filter matches strings in binary order (case-sensitive).')
     }
+    const databases = this.dumpDatabases(req)
+    const existing = new Map<string, string[]>()
+    let total = 0
+    for (const db of databases) {
+      if (!db) continue
+      const names = (await client.db(db).listCollections({}, { nameOnly: true, authorizedCollections: true }).toArray()).map((c) => c.name as string).filter((n) => !n.startsWith('system.'))
+      existing.set(db, names)
+      const wanted = db === req.db && req.collections.length ? req.collections : names
+      const counts = await Promise.all(
+        wanted.map((c) => (filter ? client.db(db).collection(c).countDocuments(filter as Filter<Document>) : client.db(db).collection(c).estimatedDocumentCount()).catch(() => 0))
+      )
+      total += counts.reduce((a, b) => a + b, 0)
+    }
+    if (total) job.update({ total, done: 0 })
 
-    const totals = await Promise.all(
-      req.collections.map((c) => this.countFor(client, req.db, c, filter ? { filter } : undefined).catch(() => 0))
-    )
-    job.update({ total: totals.reduce((a, b) => a + b, 0), done: 0 })
-
-    if (archive) await fs.mkdir(dirname(req.target), { recursive: true })
-    else await fs.mkdir(req.target, { recursive: true })
-
-    return this.withToolConn(job, req.connId, tools.version, async (connArgs, tmp) => {
-      let queryFile: string | undefined
-      if (filter) {
-        queryFile = join(tmp, 'query.json')
-        await fs.writeFile(queryFile, queryFileText(filter), { mode: 0o600 })
-      }
-      const args = [
-        ...connArgs,
-        ...dumpArgs({ db: req.db, collections: req.collections, all, existing, archive, gzip: !!req.bson?.gzip, target: req.target }, queryFile)
-      ]
-      const finished = new Map<string, number>()
-      const current = new Map<string, number>()
-      const sum = (m: Map<string, number>): number => [...m.values()].reduce((a, b) => a + b, 0)
-      let lastError = ''
-      const r = await runTool(toolPath(tools.dir, 'mongodump'), args, {
-        signal: job.signal,
-        onLine: (line) => {
-          const ev = parseToolLine(line)
-          switch (ev.kind) {
-            case 'progress':
-              current.set(ev.ns, ev.done)
-              job.update({ done: sum(finished) + sum(current), message: ev.text })
-              break
-            case 'dumped':
-              current.delete(ev.ns)
-              finished.set(ev.ns, ev.count)
-              job.addLog(`Dumped ${ev.ns} (${fmt(ev.count)} document${ev.count === 1 ? '' : 's'})`)
-              job.update({ done: sum(finished) + sum(current), message: ev.text })
-              break
-            default:
-              if (/fail|error/i.test(ev.text)) lastError = ev.text
-              job.addLog(ev.text)
-          }
-        }
-      })
-      if (r.code !== 0) throw new Error(lastError || `mongodump exited with code ${r.code}`)
-      const n = sum(finished)
-      job.update({ done: n, total: n })
-      return `Dumped ${fmt(n)} document${n === 1 ? '' : 's'} from ${finished.size} collection${finished.size === 1 ? '' : 's'} to ${req.target}`
+    const files = new OutputFiles(ifExistsOf(req), (line, problem) => {
+      job.addLog(line)
+      if (problem) job.problems++
     })
+    track(files)
+    const names = new ExportNames(req, this.mgr.config(req.connId).name, files, new Date())
+    const finished = new Map<string, number>()
+
+    const run = (db: string, target: string): Promise<void> =>
+      this.withToolConn(job, req.connId, tools.version, async (connArgs, tmp) => {
+        let queryFile: string | undefined
+        if (filter) {
+          queryFile = join(tmp, 'query.json')
+          await fs.writeFile(queryFile, queryFileText(filter), { mode: 0o600 })
+        }
+        const have = existing.get(db) ?? []
+        const collections = db === req.db && req.collections.length ? req.collections : have
+        const wanted = new Set(collections)
+        const all = !db || (have.length > 0 && have.every((c) => wanted.has(c)))
+        const args = [
+          ...connArgs,
+          ...dumpArgs(
+            {
+              db,
+              collections,
+              all,
+              existing: have,
+              archive,
+              gzip: !!req.bson?.gzip,
+              target,
+              usersAndRoles: !!req.bson?.usersAndRoles,
+              oplog: !!req.bson?.oplog,
+              parallel: req.bson?.parallel
+            },
+            queryFile
+          )
+        ]
+        const current = new Map<string, number>()
+        const sum = (m: Map<string, number>): number => [...m.values()].reduce((a, b) => a + b, 0)
+        let lastError = ''
+        const r = await runTool(toolPath(tools.dir, 'mongodump'), args, {
+          signal: job.signal,
+          onLine: (line) => {
+            const ev = parseToolLine(line)
+            switch (ev.kind) {
+              case 'progress':
+                current.set(ev.ns, ev.done)
+                job.update({ done: sum(finished) + sum(current), message: ev.text })
+                break
+              case 'dumped':
+                current.delete(ev.ns)
+                finished.set(ev.ns, ev.count)
+                job.addLog(`Dumped ${ev.ns} (${plural(ev.count, 'document')})`)
+                job.update({ done: sum(finished) + sum(current), message: ev.text })
+                break
+              default:
+                if (/fail|error/i.test(ev.text)) lastError = ev.text
+                job.addLog(ev.text)
+            }
+          }
+        })
+        if (r.code !== 0) throw new Error(lastError || `mongodump exited with code ${r.code}`)
+      })
+
+    const written: string[] = []
+    try {
+      if (archive) {
+        for (const db of databases) {
+          const out = await files.open(await names.dump(db))
+          await run(db, out.temp)
+          written.push(await files.commit(out))
+        }
+      } else {
+        const folder = await this.dumpFolder(req, await names.dump(databases[0]), databases, files)
+        const isNew = !(await pathExists(folder))
+        const out = await files.open(join(folder, 'dump'))
+        try {
+          await fs.mkdir(out.temp, { recursive: true })
+          for (const db of databases) await run(db, out.temp)
+          await this.reportStale(job, out.temp, folder)
+          await moveTree(out.temp, folder)
+        } catch (e) {
+          await files.discard(out)
+          if (isNew) await fs.rmdir(folder).catch(() => {})
+          throw e
+        }
+        await files.discard(out)
+        written.push(folder)
+      }
+    } finally {
+      files.discardAllSync()
+    }
+    job.files.push(...written)
+    const n = [...finished.values()].reduce((a, b) => a + b, 0)
+    job.update({ done: n, total: n })
+    return `Dumped ${plural(n, 'document')} from ${plural(finished.size, 'collection')} to ${written.join(', ')}`
+  }
+
+  /** The folder of a dump. A folder that already holds a dump of one of the databases counts as existing. */
+  private async dumpFolder(req: ExportRequest, folder: string, databases: string[], files: OutputFiles): Promise<string> {
+    const taken = async (path: string): Promise<boolean> => {
+      if (!(await pathExists(path))) return false
+      if (databases[0] === '') return (await fs.readdir(path)).length > 0
+      for (const db of databases) if (await pathExists(join(path, db))) return true
+      return false
+    }
+    const choice = ifExistsOf(req)
+    if (choice === 'overwrite' || !(await taken(folder))) return folder
+    if (choice === 'fail') throw new Error(`${folder} already holds a dump of ${databases.filter(Boolean).join(', ') || 'this server'}`)
+    for (let n = 2; ; n++) if (!(await taken(`${folder} (${n})`))) return files.claim(`${folder} (${n})`)
+  }
+
+  /** Files of an earlier dump that the new one does not replace would come back with a restore. */
+  private async reportStale(job: Job, from: string, to: string): Promise<void> {
+    for (const e of await fs.readdir(from, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue
+      const now = new Set(await fs.readdir(join(from, e.name)))
+      const old = (await fs.readdir(join(to, e.name)).catch(() => [])).filter((n) => !now.has(n))
+      if (!old.length) continue
+      job.problems++
+      job.addLog(`${join(to, e.name)} still holds ${plural(old.length, 'file')} of an earlier dump, which a restore would bring back too: ${old.slice(0, 10).join(', ')}${old.length > 10 ? ' …' : ''}`)
+    }
   }
 
   private async runRestore(job: Job, req: ImportRequest): Promise<string> {
@@ -609,7 +579,21 @@ export class Transfers {
     } catch {
       namespaces = undefined
     }
-    if (req.mode === 'upsert') job.addLog('Note: mongorestore only inserts; documents whose _id already exists are reported as failures (use "drop" to replace).')
+    if (req.mode !== 'insert') job.addLog('Note: mongorestore only inserts; documents whose _id already exists are reported as failures (delete the documents first to replace them).')
+    if (req.clearFirst) {
+      if (!namespaces?.length) throw new Error(`No collections found in ${req.source}, so nothing was changed`)
+      const client = this.mgr.get(req.connId)
+      const targets = restoredNamespaces(namespaces, { db: req.db, collection: req.collection || undefined, nsInclude: req.bson?.nsInclude })
+      for (const t of targets) {
+        const info = await importTargetInfo(client, t.db, t.coll)
+        if (!info.exists || info.type === 'view') continue
+        const { deletedCount } = await client.db(t.db).collection(t.coll).deleteMany({})
+        this.recorders?.forConn(req.connId)?.begin(t.db, t.coll, 'import', `Import ${basename(req.source)}`)?.marker(`All ${fmt(deletedCount)} documents deleted before import (not recoverable from history)`)
+        job.addLog(`Deleted ${plural(deletedCount, 'document')} of ${t.db}.${t.coll}; its indexes and settings stay`)
+      }
+    } else if (req.dropFirst && !namespaces?.length) {
+      throw new Error(`No collections found in ${req.source}, so nothing was changed`)
+    }
     const args = await restoreArgs({
       source: req.source,
       archive,
@@ -619,7 +603,15 @@ export class Transfers {
       nsInclude: req.bson?.nsInclude,
       namespaces,
       drop: req.dropFirst,
-      stopOnError: req.stopOnError
+      stopOnError: req.stopOnError || req.mode === 'abort',
+      usersAndRoles: !!req.bson?.usersAndRoles,
+      oplogReplay: !!req.bson?.oplogReplay,
+      parallel: req.bson?.parallel,
+      noIndexes: !!req.bson?.noIndexes,
+      noOptions: !!req.bson?.noOptions,
+      bypassValidation: !!req.bypassValidation,
+      keepOrder: !!req.bson?.keepOrder,
+      preserveUUID: !!req.bson?.preserveUUID
     })
     return this.withToolConn(job, req.connId, tools.version, async (connArgs) => {
       let restored = 0
@@ -653,6 +645,7 @@ export class Transfers {
           }
         }
       })
+      job.problems += failed
       if (r.code !== 0) throw new Error(lastError || `mongorestore exited with code ${r.code}`)
       job.update({ done: restored + failed, total: restored + failed })
       return summary || `Restored ${fmt(restored)} documents${failed ? `, ${fmt(failed)} failed` : ''}`

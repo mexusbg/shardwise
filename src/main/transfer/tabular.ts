@@ -1,181 +1,129 @@
-import { Double, EJSON, Int32, ObjectId } from 'bson'
-import type { Decimal128, Long } from 'bson'
-import type { CsvColumnType, Doc } from '@shared/api'
+import { Double, Int32 } from 'bson'
+import type { Decimal128, Long, ObjectId } from 'bson'
+import type { CsvColumnType } from '@shared/api'
+import { compactJson, csvCell } from '@shared/delimited'
+import type { LossNotes } from '@shared/lossNotes'
+import { bsonTypeTag, isDateValue, isDocValue, ODate, ODoc } from '@shared/orderedDoc'
+import { autoValue as sharedAuto, CellError, convertText as sharedConvert, OMIT, parseObjectId, toNumber } from '@shared/textValues'
+import type { TextValueOptions } from '@shared/textValues'
+import { parseOrdered } from './jsonFormat'
 
 /*
  * Value mapping between documents and flat rows (CSV / Excel). Pure functions, unit-testable.
  */
 
-const INT32_MIN = -2147483648
-const INT32_MAX = 2147483647
+export { compactJson, csvCell, normDelimiter } from '@shared/delimited'
+export { CellError, OMIT, toNumber } from '@shared/textValues'
+
 /** Excel's maximum cell text length. */
 export const XLSX_MAX_TEXT = 32767
+/** Excel counts days from 1900 and shows none before; 1900-03-01 is the first day after its false leap day. */
+const XLSX_MIN_DATE = Date.UTC(1900, 2, 1)
+const XLSX_MAX_DATE = Date.UTC(10000, 0, 1)
 
-const bsonType = (v: unknown): string | undefined =>
-  v !== null && typeof v === 'object' ? (v as { _bsontype?: string })._bsontype : undefined
-const isDate = (v: unknown): v is Date => v instanceof Date || Object.prototype.toString.call(v) === '[object Date]'
-
-/** Compact relaxed EJSON text, used for objects, arrays and exotic types in a single cell. */
-export function compactJson(v: unknown): string {
-  return EJSON.stringify(v as never, { relaxed: true })
-}
-
-/** Text of a value in a CSV cell. */
-export function csvCell(v: unknown): string {
-  if (v === null || v === undefined) return ''
+/** Value written to an Excel cell: real numbers, booleans and dates where possible. */
+export function xlsxCell(v: unknown, notes?: LossNotes): string | number | boolean | Date | null {
+  if (v === null || v === undefined) return null
   switch (typeof v) {
     case 'string':
-      return v
+      return xlsxText(v, notes)
     case 'boolean':
-      return v ? 'true' : 'false'
+      return v
     case 'number':
-      return String(v)
+      return Number.isFinite(v) && !Object.is(v, -0) ? v : csvCell(v)
     case 'bigint':
-      return v.toString()
+      return safeNumber(v.toString(), notes)
   }
-  if (isDate(v)) return Number.isNaN(v.getTime()) ? '' : v.toISOString()
-  switch (bsonType(v)) {
+  if (isDateValue(v)) {
+    const t = v.getTime()
+    if (Number.isNaN(t)) return null
+    if (t >= XLSX_MIN_DATE && t < XLSX_MAX_DATE) return v
+    notes?.add('xlsxDateText')
+    return v.toISOString()
+  }
+  if (v instanceof ODate) return csvCell(v, notes)
+  switch (bsonTypeTag(v)) {
     case 'ObjectId':
       return (v as ObjectId).toHexString()
     case 'Int32':
     case 'Double':
-      return String((v as Double).valueOf())
+      return xlsxCell((v as Double).valueOf())
     case 'Long':
     case 'Decimal128':
-      return (v as Long | Decimal128).toString()
+      return safeNumber((v as Long | Decimal128).toString(), notes)
   }
-  return compactJson(v)
+  return xlsxText(csvCell(v, notes), notes)
 }
 
-/** Value written to an Excel cell: real numbers, booleans and dates where possible. */
-export function xlsxCell(v: unknown): string | number | boolean | Date | null {
-  if (v === null || v === undefined) return null
-  switch (typeof v) {
-    case 'string':
-      return v.length > XLSX_MAX_TEXT ? v.slice(0, XLSX_MAX_TEXT) : v
-    case 'boolean':
-      return v
-    case 'number':
-      return Number.isFinite(v) ? v : String(v)
-    case 'bigint':
-      return safeNumber(v.toString())
+function xlsxText(s: string, notes?: LossNotes): string {
+  let t = s
+  // Characters XML 1.0 does not allow; the writer would drop them without a word.
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(t)) {
+    notes?.add('xlsxControl')
+    // eslint-disable-next-line no-control-regex
+    t = t.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
   }
-  if (isDate(v)) return Number.isNaN(v.getTime()) ? null : v
-  switch (bsonType(v)) {
-    case 'ObjectId':
-      return (v as ObjectId).toHexString()
-    case 'Int32':
-    case 'Double': {
-      const n = (v as Double).valueOf()
-      return Number.isFinite(n) ? n : String(n)
-    }
-    case 'Long':
-    case 'Decimal128':
-      return safeNumber((v as Long | Decimal128).toString())
-  }
-  const s = compactJson(v)
-  return s.length > XLSX_MAX_TEXT ? s.slice(0, XLSX_MAX_TEXT) : s
+  if (t.length <= XLSX_MAX_TEXT) return t
+  notes?.add('xlsxCut')
+  return t.slice(0, XLSX_MAX_TEXT)
 }
 
 /** Number when it converts without precision loss, else the original text. */
-function safeNumber(s: string): number | string {
+function safeNumber(s: string, notes?: LossNotes): number | string {
   const n = Number(s)
   if (!Number.isFinite(n) || !/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(s)) return s
-  if (Number.isInteger(n) && Math.abs(n) > Number.MAX_SAFE_INTEGER) return s
   const digits = s.replace(/[eE].*$/, '').replace(/[-+.]/g, '').replace(/^0+/, '')
-  return digits.length <= 15 ? n : s
-}
-
-export class CellError extends Error {}
-
-const NUMERIC = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/
-const INTEGER = /^[-+]?\d+$/
-const LEADING_ZERO = /^[-+]?0\d/
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
-
-/** Int32 for an int32-range integer, else Double. */
-export function toNumber(n: number): Int32 | Double {
-  return Number.isInteger(n) && n >= INT32_MIN && n <= INT32_MAX && !Object.is(n, -0) ? new Int32(n) : new Double(n)
-}
-
-function parseNumber(s: string): Int32 | Double {
-  const t = s.trim()
-  if (!NUMERIC.test(t)) throw new CellError(`'${s}' is not a number`)
-  return toNumber(Number(t))
-}
-
-function parseBool(s: string): boolean {
-  const t = s.trim().toLowerCase()
-  if (t === 'true' || t === '1' || t === 'yes') return true
-  if (t === 'false' || t === '0' || t === 'no') return false
-  throw new CellError(`'${s}' is not a boolean`)
-}
-
-function parseDate(s: string): Date {
-  const t = s.trim()
-  const d = /^-?\d+$/.test(t) ? new Date(Number(t)) : new Date(t)
-  if (Number.isNaN(d.getTime())) throw new CellError(`'${s}' is not a date`)
-  return d
-}
-
-function parseObjectId(s: string): ObjectId {
-  const t = s.trim()
-  if (!/^[0-9a-fA-F]{24}$/.test(t)) throw new CellError(`'${s}' is not an ObjectId`)
-  return new ObjectId(t)
+  if (digits.length <= 15 && !(Number.isInteger(n) && Math.abs(n) > Number.MAX_SAFE_INTEGER)) return n
+  notes?.add('xlsxLongNumber')
+  return s
 }
 
 /** JSON object / array text (as written by our exporters) back to a value; undefined when it isn't one. */
 function maybeJson(s: string): unknown {
-  const t = s.trim()
-  if (!((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']')))) return undefined
+  if (!((s.startsWith('{') && s.endsWith('}')) || (s.startsWith('[') && s.endsWith(']')))) return undefined
   try {
-    return EJSON.parse(t, { relaxed: false })
+    // Only real JSON: the document parser would also take `{a: 1}`, which is more likely a text.
+    JSON.parse(s)
+    // Wrapped, so a cell that is a single type marker (`{"$regularExpression": …}`) gives that value.
+    return parseOrdered(`{"v":${s}}`).get('v')
   } catch {
     return undefined
   }
 }
 
-/** Auto-detected value of a text cell: number, boolean, ISO date, JSON object/array, else the string. */
-export function autoValue(s: string): unknown {
-  const t = s.trim()
-  if (NUMERIC.test(t) && !(INTEGER.test(t) && LEADING_ZERO.test(t))) return toNumber(Number(t))
-  if (t === 'true') return true
-  if (t === 'false') return false
-  if (ISO_DATE.test(t)) {
-    const d = new Date(t)
-    if (!Number.isNaN(d.getTime())) return d
-  }
-  const j = maybeJson(t)
-  return j === undefined ? s : j
+const withJson = (o: TextValueOptions = {}): TextValueOptions => ({ ...o, json: maybeJson })
+
+export const autoValue = (s: string, o?: TextValueOptions): unknown => sharedAuto(s, withJson(o))
+export const convertText = (s: string, type: CsvColumnType, o?: TextValueOptions): unknown => sharedConvert(s, type, withJson(o))
+
+/** What an empty cell means. Unset (tasks saved before this option): '' for `string` columns, else left out. */
+export type EmptyCells = 'omit' | 'null' | 'string'
+
+/** A cell of a delimited file whose text alone does not say everything. */
+export const NULL_CELL = Symbol('null')
+export const QUOTED_EMPTY = Symbol('""')
+export type Cell = string | typeof NULL_CELL | typeof QUOTED_EMPTY | null | undefined
+
+export function emptyValue(type: CsvColumnType, empty: EmptyCells | undefined, quoted: boolean): unknown {
+  if (type === 'skip') return OMIT
+  const textColumn = type === 'string' || type === 'auto'
+  if (empty === undefined) return type === 'string' ? '' : OMIT
+  if (textColumn && (quoted || empty === 'string')) return ''
+  return empty === 'null' ? null : OMIT
 }
 
-/** Sentinel: leave the field out of the document. */
-export const OMIT = Symbol('omit')
-
-/** Convert CSV text to a typed value. Empty text omits the field (except for `string`). */
-export function convertText(s: string, type: CsvColumnType): unknown {
-  if (type === 'skip') return OMIT
-  if (s === '') return type === 'string' ? '' : OMIT
-  switch (type) {
-    case 'string':
-      return s
-    case 'number':
-      return parseNumber(s)
-    case 'bool':
-      return parseBool(s)
-    case 'date':
-      return parseDate(s)
-    case 'objectId':
-      return parseObjectId(s)
-    case 'auto':
-      return autoValue(s)
-  }
+/** Value of a delimited cell with the import's rules for empty cells and null. */
+export function convertCsvCell(c: Cell, type: CsvColumnType, empty: EmptyCells | undefined, o?: TextValueOptions): unknown {
+  if (c === NULL_CELL) return type === 'skip' ? OMIT : null
+  if (c === QUOTED_EMPTY || c === '' || c === null || c === undefined) return emptyValue(type, empty, c === QUOTED_EMPTY)
+  return convertText(c, type, o)
 }
 
 /** A raw Excel cell value as returned by exceljs (rich text, formulas, hyperlinks unwrapped). */
 export function plainCell(v: unknown): string | number | boolean | Date | null {
   if (v === null || v === undefined) return null
-  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || isDate(v)) return v as string | number | boolean | Date
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || isDateValue(v)) return v as string | number | boolean | Date
   const o = v as { richText?: { text: string }[]; result?: unknown; text?: unknown; error?: unknown; formula?: unknown; sharedFormula?: unknown }
   if (Array.isArray(o.richText)) return o.richText.map((r) => r.text).join('')
   if ('formula' in o || 'sharedFormula' in o) return plainCell(o.result)
@@ -185,17 +133,17 @@ export function plainCell(v: unknown): string | number | boolean | Date | null {
 }
 
 /** Convert an Excel cell (already unwrapped by `plainCell`) to a typed value; cell types are honoured. */
-export function convertCell(v: string | number | boolean | Date | null, type: CsvColumnType): unknown {
+export function convertCell(v: string | number | boolean | Date | null, type: CsvColumnType, empty?: EmptyCells, o?: TextValueOptions): unknown {
   if (type === 'skip') return OMIT
-  if (v === null || v === '') return type === 'string' && v === '' ? '' : OMIT
+  if (v === null || v === '') return empty === undefined ? (type === 'string' && v === '' ? '' : OMIT) : emptyValue(type, empty, v === '')
   if (typeof v === 'string') {
     if (type === 'auto') {
-      const j = maybeJson(v)
+      const j = maybeJson(v.trim())
       return j === undefined ? v : j
     }
-    return convertText(v, type)
+    return convertText(v, type, o)
   }
-  const text = isDate(v) ? v.toISOString() : String(v)
+  const text = isDateValue(v) ? v.toISOString() : String(v)
   switch (type) {
     case 'auto':
       return typeof v === 'number' ? toNumber(v) : v
@@ -210,36 +158,45 @@ export function convertCell(v: string | number | boolean | Date | null, type: Cs
       if (typeof v === 'number') return v !== 0
       throw new CellError(`'${text}' is not a boolean`)
     case 'date':
-      if (isDate(v)) return v
+      if (isDateValue(v)) return v
       if (typeof v === 'number') return new Date(v)
       throw new CellError(`'${text}' is not a date`)
     case 'objectId':
       return parseObjectId(text)
+    default:
+      if (typeof v === 'boolean' || isDateValue(v)) throw new CellError(`'${text}' cannot become ${type}`)
+      // The cell holds a number with a decimal point, whatever the text options say.
+      return convertText(text, type)
   }
 }
 
-/** Mutable dot-path set that creates intermediate objects. */
-export function setDeep(doc: Doc, path: string, value: unknown): void {
+/** Set a value at a dot path, creating the documents on the way. */
+export function setDeep(doc: ODoc, path: string, value: unknown): void {
   const segs = path.split('.')
-  let cur: Doc = doc
+  let cur = doc
   for (let i = 0; i < segs.length - 1; i++) {
-    const next = cur[segs[i]]
-    if (next === null || typeof next !== 'object' || Array.isArray(next) || bsonType(next) || isDate(next)) {
-      const o: Doc = {}
-      cur[segs[i]] = o
-      cur = o
-    } else cur = next as Doc
+    const at = cur.entries.findIndex((e) => e[0] === segs[i])
+    const known = at < 0 ? undefined : cur.entries[at][1]
+    if (known instanceof ODoc) {
+      cur = known
+      continue
+    }
+    if (at >= 0 && known !== null) throw new CellError(`column '${path}': '${segs.slice(0, i + 1).join('.')}' already holds a value`)
+    const next = new ODoc()
+    if (at < 0) cur.entries.push([segs[i], next])
+    else cur.entries[at][1] = next
+    cur = next
   }
-  cur[segs[segs.length - 1]] = value
+  const last = segs[segs.length - 1]
+  const at = cur.entries.findIndex((e) => e[0] === last)
+  if (at < 0) cur.entries.push([last, value])
+  else if (isDocValue(cur.entries[at][1])) throw new CellError(`column '${path}': the row also has values for fields inside it`)
+  else cur.entries[at][1] = value
 }
 
 /** Build a document from a row given header names and per-column conversion. */
-export function rowToDoc<T>(
-  headers: string[],
-  cells: T[],
-  convert: (cell: T, header: string) => unknown
-): Doc {
-  const doc: Doc = {}
+export function rowToDoc<T>(headers: string[], cells: T[], convert: (cell: T, header: string) => unknown): ODoc {
+  const doc = new ODoc()
   for (let i = 0; i < headers.length; i++) {
     const h = headers[i]
     if (!h) continue
@@ -258,11 +215,4 @@ export function rowToDoc<T>(
 export function sheetName(name: string): string {
   const s = name.replace(/[[\]:*?/\\]/g, '_').replace(/^'+|'+$/g, '').slice(0, 31)
   return s || 'Sheet1'
-}
-
-/** Normalise a delimiter option (`\t`, `tab`). */
-export function normDelimiter(d: string | undefined): string {
-  if (!d) return ','
-  if (d === '\\t' || d.toLowerCase() === 'tab') return '\t'
-  return d
 }

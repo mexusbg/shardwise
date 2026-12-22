@@ -37,6 +37,7 @@ const FILE_FILTERS: Record<TransferFormat, Filters> = {
   json: [{ name: 'JSON', extensions: ['json', 'jsonl', 'ndjson'] }],
   csv: [{ name: 'CSV / delimited text', extensions: ['csv', 'tsv', 'txt'] }],
   xlsx: [{ name: 'Excel workbook', extensions: ['xlsx'] }],
+  bson: [{ name: 'BSON', extensions: ['bson'] }],
   'bson-folder': [],
   'bson-archive': [{ name: 'mongodump archive', extensions: ['archive', 'gz'] }]
 }

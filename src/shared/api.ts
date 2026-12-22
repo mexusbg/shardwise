@@ -13,6 +13,7 @@ import type { CopyApi } from './copyApi'
 import type { GridFsApi } from './gridfsApi'
 import type { SearchApi, SearchEvents } from './searchApi'
 import type { Collation } from './collation'
+import type { DelimitedOptions } from './delimited'
 import type { ProxySettings } from './proxy'
 import type { ShellConfirmRequest, ShellEvalOptions, ShellOpenResult } from './shellOptions'
 
@@ -482,7 +483,8 @@ export interface FileDialogOptions {
 // Import / export
 // ---------------------------------------------------------------------------
 
-export type TransferFormat = 'json' | 'csv' | 'xlsx' | 'bson-folder' | 'bson-archive'
+/** `bson`: plain .bson files read and written by the app itself; the other two go through mongodump / mongorestore. */
+export type TransferFormat = 'json' | 'csv' | 'xlsx' | 'bson' | 'bson-folder' | 'bson-archive'
 
 /** JSON export flavours. */
 export type JsonFlavor = 'shell' | 'canonical' | 'relaxed' | 'legacyShell' | 'pure'
@@ -495,24 +497,75 @@ export const JSON_FLAVOR_LABELS: Record<JsonFlavor, string> = {
   pure: 'Pure JSON (no MongoDB types)'
 }
 
+/** What to do when an export file exists: replace it, take the next free number, or stop. */
+export type IfExists = 'overwrite' | 'number' | 'fail'
+
+/** An aggregation as the source of an export. */
+export interface ExportPipeline {
+  stages: Doc[]
+  allowDiskUse?: boolean
+  maxTimeMS?: number
+  collation?: Doc | null
+}
+
+export interface XlsxExportOptions {
+  fields: string[]
+  headerNames?: Record<string, string>
+  /** Bold first row (default on). */
+  boldHeader?: boolean
+  /** Excel number format of numbers with decimals, whole numbers and dates, e.g. `#,##0.00`, `dd.mm.yyyy hh:mm`. */
+  numberFormat?: string
+  integerFormat?: string
+  dateFormat?: string
+  /** Column width in characters; unset = from the header; `auto` = from the first rows. */
+  width?: number | 'auto'
+  /** Look for fields in every document, not only the first ones (reads the source twice). */
+  allFields?: boolean
+}
+
 export interface ExportRequest {
   connId: string
   db: string
   /** One or more collections. JSON/CSV/Excel write one file per collection when several are given. */
   collections: string[]
   format: TransferFormat
-  /** File path for a single file, else a folder. */
+  /** File path for a single file, else a folder. May contain placeholders such as {date} (see fileNames.ts). */
   target: string
+  /** Name of the files in a target folder, without ending; default {collection}. */
+  fileName?: string
+  /** Unset (tasks saved before this option): overwrite. */
+  ifExists?: IfExists
+  /** Further databases, exported with every collection they have when the export runs. */
+  moreDatabases?: string[]
   /** Optional query restriction (single collection only). */
   query?: { filter: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null }
+  /** Result of an aggregation instead of a query (single collection only; '' runs it on the database). */
+  pipeline?: ExportPipeline
+  /**
+   * Only documents after the last exported value of `field`. The value is kept per task and saved when the export
+   * succeeded. `holdBackMinutes` leaves the newest documents for the next run, so late ones are not missed.
+   */
+  incremental?: { field: string; holdBackMinutes?: number }
+  /** Read whole collections in _id order, so the export can go on after a broken connection. */
+  resume?: boolean
   json?: { flavor: JsonFlavor; layout: 'lines' | 'array'; pretty: boolean }
   /** `bom`: start the file with a UTF-8 byte order mark so Excel on Windows reads it as UTF-8 (default off). */
-  csv?: { fields: string[]; delimiter: string; header: boolean; bom?: boolean }
-  xlsx?: { fields: string[] }
-  bson?: { gzip: boolean }
+  csv?: DelimitedOptions & { fields: string[]; delimiter: string; header: boolean; bom?: boolean; allFields?: boolean }
+  xlsx?: XlsxExportOptions
+  bson?: {
+    gzip: boolean
+    /** mongodump: users and roles of the database. */
+    usersAndRoles?: boolean
+    /** mongodump: every database except `local` in one dump. */
+    wholeServer?: boolean
+    /** mongodump: one point in time for the whole server (replica sets only). */
+    oplog?: boolean
+    /** mongodump: collections at the same time (tool default 4). */
+    parallel?: number
+  }
 }
 
-export type CsvColumnType = 'auto' | 'string' | 'number' | 'bool' | 'date' | 'objectId' | 'skip'
+export type CsvColumnType = 'auto' | 'string' | 'number' | 'int32' | 'long' | 'double' | 'decimal' | 'bool' | 'date' | 'objectId' | 'uuid' | 'json' | 'skip'
 
 /** Character encodings of imported text files (CSV / JSON); `auto` sniffs a BOM, then UTF-8, then a legacy code page. */
 export type TextEncoding = 'auto' | 'utf-8' | 'utf-16le' | 'utf-16be' | 'windows-1251' | 'windows-1252' | 'iso-8859-5' | 'koi8-r'
@@ -528,6 +581,45 @@ export const TEXT_ENCODING_LABELS: Record<TextEncoding, string> = {
   'koi8-r': 'KOI8-R (Cyrillic)'
 }
 
+/**
+ * insert: every document; a clash with an existing one is a failure. upsert: replaces the document with the same
+ * _id. skip: leaves existing _ids alone. newId: gives every document a new _id. abort: stops at the first clash.
+ */
+export type ImportMode = 'insert' | 'upsert' | 'skip' | 'newId' | 'abort'
+
+/** How the text of CSV and Excel cells becomes values. */
+export interface CellOptions {
+  columnTypes: Record<string, CsvColumnType>
+  dateOrder?: 'iso' | 'dmy' | 'mdy' | 'ymd'
+  /** Zone of times written without one. */
+  zone?: 'utc' | 'local'
+  decimalComma?: boolean
+  /** Empty cells: leave the field out, null, or empty text. Unset (older tasks): '' for `string`, else left out. */
+  empty?: 'omit' | 'null' | 'string'
+  /** Lines before the header (or the first row) that are ignored. */
+  skipLines?: number
+  /** False: the file has no header row; `columns` names the fields, else field1, field2 … */
+  header?: boolean
+  /** Field names to use instead of the ones in the header, by position. */
+  columns?: string[]
+}
+
+export interface CsvImportOptions extends CellOptions {
+  delimiter: string
+  quote?: '"' | "'" | ''
+  escape?: 'double' | 'backslash'
+  /** Unset: found out from the file. */
+  recordSeparator?: '\n' | '\r\n' | '\r'
+  /** Unquoted cells with this text are null. */
+  nullText?: string
+  /** Read \n, \r, \t and \\ inside texts as line break, tab and backslash. */
+  escapeControl?: boolean
+}
+
+export interface XlsxImportOptions extends CellOptions {
+  sheet?: string
+}
+
 export interface ImportRequest {
   connId: string
   db: string
@@ -535,14 +627,70 @@ export interface ImportRequest {
   collection: string
   format: TransferFormat
   source: string
-  mode: 'insert' | 'upsert'
+  /** Several files, each into its collection (JSON, CSV, Excel, .bson); replaces `source` and `collection`. */
+  files?: { source: string; collection: string }[]
+  mode: ImportMode
+  /** Drop the target first: indexes, validation rules and options are lost too. */
   dropFirst: boolean
+  /** Delete the documents of the target first and keep the collection as it is. */
+  clearFirst?: boolean
   stopOnError: boolean
+  /** Write documents the collection's validation rules refuse. */
+  bypassValidation?: boolean
   /** Character encoding of a CSV / JSON source (default `auto`). */
   encoding?: TextEncoding
-  csv?: { delimiter: string; columnTypes: Record<string, CsvColumnType> }
-  xlsx?: { sheet?: string; columnTypes: Record<string, CsvColumnType> }
-  bson?: { gzip: boolean; nsInclude?: string[] }
+  csv?: CsvImportOptions
+  xlsx?: XlsxImportOptions
+  bson?: {
+    gzip: boolean
+    nsInclude?: string[]
+    /** mongorestore: users and roles of the database (only into the same database name). */
+    usersAndRoles?: boolean
+    /** mongorestore: replay the oplog of a dump made with --oplog. */
+    oplogReplay?: boolean
+    parallel?: number
+    noIndexes?: boolean
+    noOptions?: boolean
+    keepOrder?: boolean
+    /** mongorestore: keep the collection UUIDs (only together with dropping). */
+    preserveUUID?: boolean
+  }
+}
+
+export interface PreviewOptions {
+  delimiter?: string
+  sheet?: string
+  encoding?: TextEncoding
+  csv?: CsvImportOptions
+  xlsx?: XlsxImportOptions
+}
+
+/** What is in a collection an import would clear or drop. */
+export interface ImportTargetInfo {
+  exists: boolean
+  type?: CollectionInfo['type']
+  documents: number
+  /** Names of the indexes besides _id_. */
+  indexes: string[]
+  /** Settings that dropping loses, in words ("validation rules", "capped"). */
+  options: string[]
+}
+
+/** Clipboard contents saved to a temporary file for an import. */
+export interface ClipboardFile {
+  path: string
+  format: 'json' | 'csv'
+  delimiter: string
+  bytes: number
+}
+
+/** The position an incremental export goes on from. */
+export interface ExportMark {
+  ns: string
+  field: string
+  /** Shell text of the last exported value. */
+  value: string
+  at: Date
 }
 
 export interface FilePreview {
@@ -553,6 +701,11 @@ export interface FilePreview {
   sheets?: string[]
   /** Collections found in a BSON dump folder / archive. */
   namespaces?: string[]
+  /** Rows or documents of the beginning that could not be read, with the reason. */
+  errors?: string[]
+  /** The dump holds users and roles / an oplog. */
+  hasUsers?: boolean
+  hasOplog?: boolean
   /** CSV / JSON: the encoding the file was read with (resolved when `auto`). */
   encoding?: Exclude<TextEncoding, 'auto'>
   /** Why that encoding was chosen, when it is a guess worth checking (e.g. not valid UTF-8). */
@@ -570,6 +723,8 @@ export interface JobProgress {
   /** `done`, but this many things failed on the way (documents, indexes, collections); the log names them. */
   problems?: number
   log?: string[]
+  /** Files an export wrote, under their final names. */
+  files?: string[]
 }
 
 export interface ToolsStatus {
@@ -726,9 +881,19 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   // import / export
   toolsStatus(): ToolsStatus
   downloadTools(): string
-  previewImport(format: TransferFormat, source: string, opts?: { delimiter?: string; sheet?: string; encoding?: TextEncoding }): FilePreview
+  previewImport(format: TransferFormat, source: string, opts?: PreviewOptions): FilePreview
   startExport(req: ExportRequest): string
   startImport(req: ImportRequest): string
+  /** Names an export would write now, with placeholders filled in, and which of them exist. */
+  previewExportTarget(req: ExportRequest): { path: string; exists: boolean }[]
+  /** What clearing or dropping a collection before an import would delete. */
+  importTargetInfo(connId: string, db: string, coll: string): ImportTargetInfo
+  /** Saves the clipboard text to a temporary file (removed after its import, or on quit); null when it holds no text. */
+  importClipboardFile(): ClipboardFile | null
+  /** Last exported values of an incremental export task, one per collection. */
+  exportMarks(taskId: string): ExportMark[]
+  /** Forgets them: the next run exports everything. */
+  resetExportMarks(taskId: string): void
   cancelJob(jobId: string): void
 }
 

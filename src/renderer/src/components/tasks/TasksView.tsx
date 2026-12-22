@@ -19,7 +19,7 @@ const onceText = (d: Date): string => fmtDateTime(d, false)
 const fileName = (p: string): string => p.split(/[\\/]/).pop() || p
 const fmt = (n: number): string => n.toLocaleString()
 
-const FORMAT: Record<TransferFormat, string> = { json: 'JSON', csv: 'CSV', xlsx: 'Excel', 'bson-folder': 'BSON', 'bson-archive': 'BSON archive' }
+const FORMAT: Record<TransferFormat, string> = { json: 'JSON', csv: 'CSV', xlsx: 'Excel', bson: '.bson', 'bson-folder': 'BSON', 'bson-archive': 'BSON archive' }
 
 const STATUS_LABEL: Record<TaskRunStatus, string> = { running: 'Running', success: 'Succeeded', error: 'Failed', cancelled: 'Cancelled', skipped: 'Skipped' }
 const STATUS_ICON: Record<TaskRunStatus, string> = { running: 'play', success: 'check', error: 'warn', cancelled: 'close', skipped: 'chevronRight' }
@@ -47,12 +47,15 @@ function describe(t: TaskInfo): string {
   switch (t.kind) {
     case 'export': {
       const r = t.request
-      const what = r.collections.length === 1 ? `${r.db}.${r.collections[0]}` : `${r.db} (${r.collections.length} collections)`
-      return `${what} → ${FORMAT[r.format]} ${fileName(r.target)}${r.query ? ' · with query' : ''}`
+      const own = r.collections.length === 1 ? `${r.db}${r.collections[0] ? `.${r.collections[0]}` : ''}` : r.collections.length ? `${r.db} (${r.collections.length} collections)` : ''
+      const what = r.bson?.wholeServer ? 'Whole server' : [own, ...(r.moreDatabases ?? [])].filter(Boolean).join(', ')
+      return `${what} → ${FORMAT[r.format]} ${fileName(r.target)}${r.pipeline ? ' · aggregation' : r.query ? ' · with query' : ''}${r.incremental ? ` · new by ${r.incremental.field}` : ''}`
     }
     case 'import': {
       const r = t.request
-      return `${fileName(r.source)} → ${r.db}${r.collection ? `.${r.collection}` : ''}${r.dropFirst ? ' · drop first' : ''}`
+      const files = r.files?.length ? (r.files.length === 1 ? fileName(r.files[0].source) : `${r.files.length} files`) : fileName(r.source)
+      const coll = r.files?.length === 1 ? r.files[0].collection : r.files?.length ? '' : r.collection
+      return `${files} → ${r.db}${coll ? `.${coll}` : ''}${r.dropFirst ? ' · drop first' : r.clearFirst ? ' · delete documents first' : ''}`
     }
     case 'compareSync': {
       const { compare: c, sync, dryRun } = t.request

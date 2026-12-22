@@ -1,10 +1,11 @@
 import { createReadStream } from 'fs'
 import { collectPaths } from '@shared/docPaths'
 import type { Doc, FilePreview, JsonFlavor, TextEncoding } from '@shared/api'
+import type { LossNotes } from '@shared/lossNotes'
+import { toPlainDoc } from '@shared/orderedDoc'
 import { resolveEncoding, textDecoder } from './encoding'
 import type { EncodingChoice } from './encoding'
-import { DocSplitter, JsonLayout, parseDocText } from './jsonFormat'
-import type { DocSyntax } from './jsonFormat'
+import { DocSplitter, JsonLayout, parseOrdered } from './jsonFormat'
 import { fileSize, TextFile } from './io'
 import type { DocSink, DocSource, ImportItem } from './io'
 
@@ -14,7 +15,7 @@ export interface JsonExportOptions {
   pretty: boolean
 }
 
-export function createJsonSink(path: string, o: JsonExportOptions): DocSink {
+export function createJsonSink(path: string, o: JsonExportOptions, notes?: LossNotes): DocSink {
   const file = new TextFile(path)
   const layout = new JsonLayout(o.flavor, o.layout, o.pretty)
   let started = false
@@ -25,8 +26,9 @@ export function createJsonSink(path: string, o: JsonExportOptions): DocSink {
   }
   return {
     async write(doc) {
+      const text = layout.doc(doc, notes)
       await start()
-      await file.write(layout.doc(doc))
+      await file.write(text)
     },
     async close() {
       await start()
@@ -37,24 +39,27 @@ export function createJsonSink(path: string, o: JsonExportOptions): DocSink {
   }
 }
 
+/** The encoding as a remark, when it is a guess or not the usual one. */
+export const encodingRemark = (e: EncodingChoice | undefined, name: string): string[] => (e && (e.note || e.encoding !== 'utf-8') ? [e.note ?? `Reading ${name} as ${e.encoding}`] : [])
+
 /**
  * Stream documents from a JSON file of any supported flavour and layout. Structural errors (unbalanced
  * braces) throw; a document that fails to parse is yielded as an error item so the import can go on.
  */
-export function readJsonDocs(path: string, signal?: AbortSignal, encoding: TextEncoding = 'auto'): DocSource & { encoding: () => EncodingChoice | undefined } {
+export function readJsonDocs(path: string, signal?: AbortSignal, encoding: TextEncoding = 'auto', notes?: LossNotes): DocSource & { encoding: () => EncodingChoice | undefined } {
   let size = 0
   let read = 0
   let chosen: EncodingChoice | undefined
   return {
     progress: () => (size ? Math.min(1, read / size) : 0),
     encoding: () => chosen,
+    remarks: () => encodingRemark(chosen, path),
     async *[Symbol.asyncIterator](): AsyncGenerator<ImportItem> {
       size = await fileSize(path)
       chosen = await resolveEncoding(path, encoding)
       const decoder = textDecoder(chosen.encoding)
       const stream = createReadStream(path, { highWaterMark: 1 << 20 })
       const splitter = new DocSplitter()
-      let syntax: DocSyntax = 'ejson'
       try {
         const chunks = async function* (): AsyncGenerator<string> {
           for await (const buf of stream as AsyncIterable<Buffer>) yield decoder.decode(buf, { stream: true })
@@ -64,13 +69,13 @@ export function readJsonDocs(path: string, signal?: AbortSignal, encoding: TextE
           signal?.throwIfAborted()
           read = stream.bytesRead
           for (const part of splitter.push(chunk)) {
+            let item: ImportItem
             try {
-              const r = parseDocText(part.text, syntax)
-              syntax = r.syntax
-              yield { doc: r.doc }
+              item = { doc: parseOrdered(part.text, notes) }
             } catch (e) {
-              yield { error: `Line ${part.line}: ${(e as Error).message}` }
+              item = { error: `Line ${part.line}: ${(e as Error).message}` }
             }
+            yield item
           }
         }
         splitter.end()
@@ -88,14 +93,15 @@ export async function previewJson(path: string, max = 20, encoding: TextEncoding
   const src = readJsonDocs(path, undefined, encoding)
   try {
     for await (const item of src) {
-      if (item.doc) sample.push(item.doc)
+      if (item.doc) sample.push(toPlainDoc(item.doc))
       else if (item.error) errors.push(item.error)
       if (sample.length >= max || errors.length >= max) break
     }
   } catch (e) {
     if (!sample.length) throw e
+    errors.push((e as Error).message)
   }
   if (!sample.length && errors.length) throw new Error(errors[0])
   const enc = src.encoding()
-  return { columns: collectPaths(sample), sample, encoding: enc?.encoding, ...(enc?.note ? { encodingNote: enc.note } : {}) }
+  return { columns: collectPaths(sample), sample, encoding: enc?.encoding, ...(errors.length ? { errors } : {}), ...(enc?.note ? { encodingNote: enc.note } : {}) }
 }
