@@ -6,6 +6,7 @@ import type { Mark, MarkTarget } from './marks'
 import type { CopyMode, RoleHolders, UserRef, UserRights } from './roleGraph'
 import type { SchemaReport } from './schema'
 import type { SchemaRequest, SchemaRunResult, SchemaSnapshot } from './schemaRun'
+import type { MapReduceConversion, MapReduceRequest, MapReduceResult, StoredFunction } from './serverCode'
 import type { SearchIndexList, SearchIndexType } from './searchIndexes'
 
 /** Indexes, collections and other database objects. Implemented by src/main/objects/service.ts. */
@@ -43,6 +44,15 @@ export interface ObjectsApi {
   // --- Pipelines ---
   /** Stops a pipeline or its explain on the server; the call that started it fails with 'Stopped'. */
   cancelRun(runId: string): void
+
+  // --- JavaScript on the server ---
+  storedFunctions(connId: string, db: string): StoredFunction[]
+  /** `was`: the code the user started from, null for a new function. */
+  saveFunction(connId: string, db: string, name: string, code: string, was: string | null): void
+  deleteFunction(connId: string, db: string, name: string): void
+  /** Can be stopped with `cancelRun`. */
+  mapReduce(connId: string, db: string, coll: string, req: MapReduceRequest, runId: string): MapReduceResult
+  mapReduceConvert(req: MapReduceRequest): MapReduceConversion
 
   // --- Users and roles ---
   allUsers(connId: string): UserInfo[]

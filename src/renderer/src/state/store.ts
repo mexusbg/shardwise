@@ -158,7 +158,7 @@ export interface PlaygroundTab extends TabBase {
 }
 
 /** Phase 2 tools. Each view keeps its own working state while the tab stays mounted. */
-export type ToolKind = 'aggregation' | 'indexes' | 'shell' | 'queries' | 'schema' | 'sql' | 'users' | 'compare' | 'migration' | 'masking' | 'reschema' | 'history' | 'tasks' | 'gridfs' | 'search' | 'server' | 'collstats' | 'validation' | 'searchindexes'
+export type ToolKind = 'aggregation' | 'indexes' | 'shell' | 'queries' | 'schema' | 'sql' | 'users' | 'compare' | 'migration' | 'masking' | 'reschema' | 'history' | 'tasks' | 'gridfs' | 'search' | 'server' | 'collstats' | 'validation' | 'searchindexes' | 'functions' | 'mapreduce'
 
 export interface ToolTab extends TabBase {
   kind: ToolKind
@@ -173,7 +173,7 @@ export interface ToolTab extends TabBase {
 
 export type AnyTab = QueryTab | ProfilerTab | PlaygroundTab | ToolTab
 
-const TOOL_KINDS: string[] = ['aggregation', 'indexes', 'shell', 'queries', 'schema', 'sql', 'users', 'compare', 'migration', 'masking', 'reschema', 'history', 'tasks', 'gridfs', 'search', 'server', 'collstats', 'searchindexes', 'validation']
+const TOOL_KINDS: string[] = ['aggregation', 'indexes', 'shell', 'queries', 'schema', 'sql', 'users', 'compare', 'migration', 'masking', 'reschema', 'history', 'tasks', 'gridfs', 'search', 'server', 'collstats', 'searchindexes', 'functions', 'mapreduce', 'validation']
 export const isToolTab = (t: AnyTab): t is ToolTab => TOOL_KINDS.includes(t.kind)
 
 export interface ToastAction {
@@ -752,6 +752,10 @@ export const openServerStatusTab = (connId: string): string => openToolTab({ kin
 export const openCollstatsTab = (connId: string, db: string, coll?: string): string => openToolTab({ kind: 'collstats', connId, db, coll, title: toolTitle('collstats', { coll }), icon: 'count' }, true)
 
 export const openSearchindexesTab = (connId: string, db: string, coll: string): string => openToolTab({ kind: 'searchindexes', connId, db, coll, title: toolTitle('searchindexes', { coll }), icon: 'search' }, true)
+
+export const openFunctionsTab = (connId: string, db: string): string => openToolTab({ kind: 'functions', connId, db, title: toolTitle('functions', { db }), icon: 'code' }, true)
+
+export const openMapreduceTab = (connId: string, db: string, coll: string): string => openToolTab({ kind: 'mapreduce', connId, db, coll, title: toolTitle('mapreduce', { coll }), icon: 'code' }, true)
 
 export const openValidationTab = (connId: string, db: string, coll: string): string =>
   openToolTab({ kind: 'validation', connId, db, coll, title: toolTitle('validation', { coll }), icon: 'shield' }, true)

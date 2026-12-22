@@ -4,6 +4,8 @@ export const TOOL_NAMES = {
   indexes: 'Indexes',
   schema: 'Schema',
   validation: 'Validation',
+  mapreduce: 'Map-reduce',
+  functions: 'Stored functions',
   searchindexes: 'Search Indexes',
   collstats: 'Collection Statistics',
   sql: 'SQL Query',

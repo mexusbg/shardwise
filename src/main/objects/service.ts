@@ -6,8 +6,10 @@ import { createWanted, editIndex, findDuplicates } from '../mongo/indexEdit'
 import type { DroppedIndexes } from '../mongo/indexEdit'
 import { indexUsageReport } from '../mongo/indexes'
 import { IndexSafety } from '../mongo/indexSafety'
+import { convertMapReduce } from '../mongo/mapReduceConvert'
 import { dataMembers, hello, memberConfig, memberReader } from '../mongo/members'
 import * as search from '../mongo/searchIndexes'
+import * as code from '../mongo/serverCode'
 import * as users from '../mongo/users'
 import { Marks } from './marks'
 import { Schemas } from './schemas'
@@ -66,6 +68,11 @@ export class Objects {
         return mgr.connect({ ...memberConfig(cfg, member), name: `${cfg.name} · ${member}` })
       },
       cancelRun: (runId) => this.runs.cancel(runId),
+      storedFunctions: (connId, db) => code.storedFunctions(mgr.get(connId), db),
+      saveFunction: (connId, db, name, text, was) => code.saveFunction(mgr.get(connId), db, name, text, was),
+      deleteFunction: (connId, db, name) => code.deleteFunction(mgr.get(connId), db, name),
+      mapReduce: (connId, db, coll, req, runId) => this.runs.run(runId, async (signal) => code.runMapReduce(mgr.get(connId), db, coll, req, await this.maxTimeMS(connId), signal)),
+      mapReduceConvert: (req) => convertMapReduce(req),
       allUsers: (connId) => users.listAllUsers(mgr.get(connId)),
       roleHolders: (connId, role) => users.whoHasRole(mgr.get(connId), role),
       userRights: (connId, db, user) => users.userRights(mgr.get(connId), db, user),

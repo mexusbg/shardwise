@@ -43,7 +43,7 @@ beforeAll(async () => {
 beforeEach(() => reset())
 
 describe('views', () => {
-  it.each([['openIndexesTab'], ['openSchemaTab'], ['openCollstatsTab'], ['openSearchindexesTab'], ['openUsersTab'], ['openServerStatusTab'], ['openSearchTab'], ['openAggregationTab'], ['openValidationTab']])('%s: every control has a name', (open) => {
+  it.each([['openIndexesTab'], ['openSchemaTab'], ['openCollstatsTab'], ['openSearchindexesTab'], ['openUsersTab'], ['openServerStatusTab'], ['openFunctionsTab'], ['openMapreduceTab'], ['openSearchTab'], ['openAggregationTab'], ['openValidationTab']])('%s: every control has a name', (open) => {
     ;(store[open] as Fn)(...(['c1', 'shop', 'orders'] as never[]))
     expect(unnamedControls(page())).toEqual([])
   })

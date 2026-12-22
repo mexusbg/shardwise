@@ -385,3 +385,15 @@
   width: 100%;
   resize: vertical;
 }
+
+.mr-code {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 0 16px;
+}
+.mr-result {
+  display: flex;
+  flex-direction: column;
+  height: 360px;
+  border-top: 1px solid var(--border);
+}

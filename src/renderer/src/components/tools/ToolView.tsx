@@ -18,6 +18,8 @@ import { SearchView } from '../search/SearchView'
 import { ServerStatusView } from '../server/ServerStatusView'
 import { CollStatsView } from '../objects/CollStatsView'
 import { SearchIndexesView } from '../objects/SearchIndexesView'
+import { FunctionsView } from '../objects/FunctionsView'
+import { MapReduceView } from '../objects/MapReduceView'
 import { ValidationView } from '../server/ValidationView'
 
 /** Renders a phase 2 tool tab. */
@@ -59,6 +61,10 @@ export function ToolView({ tab }: { tab: ToolTab }): ReactElement {
       return <CollStatsView tab={tab} />
     case 'searchindexes':
       return <SearchIndexesView tab={tab} />
+    case 'functions':
+      return <FunctionsView tab={tab} />
+    case 'mapreduce':
+      return <MapReduceView tab={tab} />
     case 'validation':
       return <ValidationView tab={tab} />
   }
