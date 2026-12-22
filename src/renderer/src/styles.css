@@ -29,6 +29,8 @@
   --ok: #13662c;
   --warn: #795000;
   --warn-soft: rgba(212, 167, 44, 0.22);
+  /* Marks found text and cells: yellow, where --warn is a dark text colour. */
+  --mark: #e3a600;
   --shadow: 0 8px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
   --scroll: #a7aeb9;
 
@@ -67,6 +69,7 @@
     --border-input: #6e7581;
     --ok: #4cc38a;
     --warn: #e3b341;
+    --mark: #e3b341;
     --warn-soft: rgba(227, 179, 65, 0.14);
     --shadow: 0 10px 32px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
     --scroll: #4a4f58;
@@ -106,6 +109,7 @@
   --border-input: #6e7581;
   --ok: #4cc38a;
   --warn: #e3b341;
+  --mark: #e3b341;
   --warn-soft: rgba(227, 179, 65, 0.14);
   --shadow: 0 10px 32px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
   --scroll: #4a4f58;

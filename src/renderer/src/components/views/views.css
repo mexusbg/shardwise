@@ -25,10 +25,10 @@
   color: var(--danger);
 }
 .find-hit {
-  background: color-mix(in srgb, var(--warn) 22%, transparent) !important;
+  background: color-mix(in srgb, var(--mark) 28%, transparent) !important;
 }
 .find-at {
-  background: color-mix(in srgb, var(--warn) 45%, transparent) !important;
+  background: color-mix(in srgb, var(--mark) 60%, transparent) !important;
   box-shadow: inset 0 0 0 2px var(--warn);
 }
 
@@ -94,10 +94,10 @@ div.grid tr.sel td.pinned {
   background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg);
 }
 div.grid td.pinned.find-hit {
-  background: color-mix(in srgb, var(--warn) 22%, var(--bg)) !important;
+  background: color-mix(in srgb, var(--mark) 28%, var(--bg)) !important;
 }
 div.grid td.pinned.find-at {
-  background: color-mix(in srgb, var(--warn) 45%, var(--bg)) !important;
+  background: color-mix(in srgb, var(--mark) 60%, var(--bg)) !important;
 }
 div.grid th.drop-left {
   box-shadow: inset 3px 0 0 var(--accent);

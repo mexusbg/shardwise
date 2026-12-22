@@ -342,7 +342,7 @@
 }
 .fs-match mark {
   color: var(--text);
-  background: color-mix(in srgb, var(--warn) 38%, transparent);
+  background: color-mix(in srgb, var(--mark) 38%, transparent);
   border-radius: 2px;
   padding: 0 1px;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent);
