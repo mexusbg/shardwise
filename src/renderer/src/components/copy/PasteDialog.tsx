@@ -69,7 +69,7 @@ function TypeIcon({ type }: { type: Row['type'] }): ReactElement {
 function TargetNow({ info, known }: { info?: CopyTargetInfo; known: boolean }): ReactElement {
   if (!known) return <span className="muted">…</span>
   if (!info) return <span className="cp-pill new">new</span>
-  return <span className="cp-pill warn">{info.type === 'view' ? 'view' : `${info.count < 0 ? '?' : fmt(info.count)} docs`}</span>
+  return <span className="cp-pill warn">{info.type === 'view' ? 'view' : `${info.count < 0 ? '?' : fmt(info.count)} ${info.count === 1 ? 'doc' : 'docs'}`}</span>
 }
 
 interface SecurityChoice {
