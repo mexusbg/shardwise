@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { DragEvent, KeyboardEvent, ReactElement } from 'react'
 import { OUTPUT_STAGES, STAGE_TEMPLATES, stageSummary } from '@shared/pipeline'
 import type { Stage } from '@shared/pipeline'
+import { HIDDEN_VALUE, textWithoutValues } from '@shared/sensitive'
 import { showMenu } from '../ContextMenu'
 import type { MenuItem } from '../ContextMenu'
 import { Icon } from '../Icon'
@@ -63,6 +64,8 @@ export function StageList(p: {
   errors: Record<string, string>
   counts: Record<string, StageCount>
   sampleSize: number
+  /** Values are hidden: stages from the server show types in their place. */
+  hidden: boolean
   actions: StageListActions
 }): ReactElement {
   const { stages, actions: a } = p
@@ -112,6 +115,7 @@ export function StageList(p: {
     <div className="agg-stages" onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDrop(null)}>
       {stages.map((s, i) => {
         const err = p.errors[s.id]
+        const covered = p.hidden && s.stored
         const count = p.counts[s.id]
         const cls = [
           'agg-card',
@@ -194,9 +198,9 @@ export function StageList(p: {
                 </button>
               </span>
             </div>
-            <div className="agg-card-summary" title={err ?? undefined}>
+            <div className="agg-card-summary" title={covered ? undefined : err}>
               {err && <Icon name="warn" size={12} className="agg-card-err" />}
-              <code>{stageSummary(s) || '{}'}</code>
+              <code>{stageSummary(covered ? { body: textWithoutValues(s.body, { flags: false }) ?? HIDDEN_VALUE } : s) || '{}'}</code>
               {count && s.enabled && (
                 <span className="agg-count" title={`Documents leaving this stage in the preview (sample of ${p.sampleSize} input documents)`}>
                   {count.n.toLocaleString()}

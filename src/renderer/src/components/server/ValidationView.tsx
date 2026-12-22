@@ -70,6 +70,8 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [text, setText] = useState('')
+  /** The text started as the validator on the server, so it is covered while values are hidden. */
+  const [stored, setStored] = useState(false)
   const [level, setLevel] = useState<ValidationLevel>('strict')
   const [action, setAction] = useState<ValidationAction>('error')
   const [sample, setSample] = useState('1000')
@@ -84,6 +86,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
   const applyState = (s: ValidationState): void => {
     setSaved(s)
     setText(validatorText(s.validator))
+    setStored(!!s.validator)
     setLevel(s.level)
     setAction(s.action)
   }
@@ -151,6 +154,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
       if (!report.docCount) return toast(`${coll} has no documents to learn a schema from`, 'error')
       const schema = toJsonSchema(report, { required: genRequired ? 'always-present' : 'none' })
       setText(shellText({ $jsonSchema: schema }, 2))
+      setStored(false)
       toast(`Schema generated from ${report.docCount.toLocaleString()} documents. Review it, then test it.`, 'success')
     } catch (e) {
       toast(errorText(e), 'error')
@@ -290,7 +294,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
         </button>
       </div>
 
-      {loadError && <div className="notice error selectable" style={{ margin: 10 }}>{loadError}</div>}
+      {loadError && <div className="notice error selectable" style={{ margin: 10 }}>{shownError(loadError)}</div>}
 
       <div className="vl-bar">
         <label title={levelInfo}>
@@ -340,29 +344,31 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
             <b>Validator</b>
             <span className="faint ellipsis">Shell syntax: a $jsonSchema or query operators such as {'{ qty: { $gte: 0 } }'}</span>
           </div>
-          <CodeEditor
-            value={text}
-            onChange={setText}
-            onSubmit={() => void runTest()}
-            fields={completions}
-            full
-            invalid={!!parsed.error}
-            className="vl-code"
-            placeholder="{ $jsonSchema: { bsonType: 'object', required: ['name'], properties: { name: { bsonType: 'string' } } } }"
-          />
-          {parsed.error ? (
-            <div className="vl-error selectable">{parsed.error}</div>
-          ) : (
-            <div className="vl-hint">
-              An empty validator means no validation.
-              {shortcutLabel('editor.submit') && (
-                <>
-                  {' '}
-                  Press <span className="kbd">{shortcutLabel('editor.submit')}</span> to test against a sample.
-                </>
-              )}
-            </div>
-          )}
+          <SensitiveCover connId={stored ? connId : []} scope={tab.id}>
+            <CodeEditor
+              value={text}
+              onChange={setText}
+              onSubmit={() => void runTest()}
+              fields={completions}
+              full
+              invalid={!!parsed.error}
+              className="vl-code"
+              placeholder="{ $jsonSchema: { bsonType: 'object', required: ['name'], properties: { name: { bsonType: 'string' } } } }"
+            />
+            {parsed.error ? (
+              <div className="vl-error selectable">{parsed.error}</div>
+            ) : (
+              <div className="vl-hint">
+                An empty validator means no validation.
+                {shortcutLabel('editor.submit') && (
+                  <>
+                    {' '}
+                    Press <span className="kbd">{shortcutLabel('editor.submit')}</span> to test against a sample.
+                  </>
+                )}
+              </div>
+            )}
+          </SensitiveCover>
         </div>
 
         <div className="vl-results">

@@ -74,8 +74,8 @@ beforeAll(async () => {
 /** Values for the `useState` calls of a component, in the order of its source. */
 function states(path: string, component: string, values: Loose): unknown[] {
   const text = readFileSync(`src/renderer/src/components/${path}.tsx`, 'utf8')
-  const body = text.slice(text.indexOf(`export function ${component}(`))
-  const names = [...body.matchAll(/const \[(\w+), \w+\] = useState/g)].map((m) => m[1])
+  const body = text.slice(text.indexOf(`function ${component}(`))
+  const names = [...body.matchAll(/const \[(\w+)(?:, \w+)?\] = useState/g)].map((m) => m[1])
   for (const n of Object.keys(values)) expect(names, `state of ${component}`).toContain(n)
   return names.map((n) => values[n])
 }
@@ -83,6 +83,8 @@ function states(path: string, component: string, values: Loose): unknown[] {
 interface Dialog {
   path: string
   open: (module: Record<string, (...args: never[]) => unknown>, connId: string) => unknown
+  /** Component of the dialog whose state is filled, and the state. */
+  state?: [component: string, values: Loose]
   keeps?: string
 }
 interface Case {
@@ -109,7 +111,29 @@ const record = { id: 1, at, batchId: 'b', db: 'shop', coll: 'people', op: 'updat
 const run = { id: 'r', taskId: 'k', trigger: 'manual', status: 'error', startedAt: at, endedAt: at, summary: 'Failed', log: [`Refused: { name: "${SECRET}" }`] }
 const find = { kind: 'find', query: `{ name: "${SECRET}" }`, projection: '', sort: '', skip: '', limit: '' }
 
+const partialIndex = { name: 'by_name', key: { name: 1 }, type: 'regular', partialFilterExpression: { name: SECRET } }
+const searchIndex = { name: 'default', type: 'search', status: 'READY', queryable: true, definition: { mappings: { dynamic: false }, analyzers: [{ name: SECRET }] } }
+const storedFunction = { name: 'greet', code: `function () { return "${SECRET}" }`, isFunction: true }
+const task = (connId: string): object => ({ id: 'k', name: 'Nightly', kind: 'script', request: { configId: 'c', db: 'shop', code: `print("${SECRET}")` }, schedule: { kind: 'none' }, enabled: true, catchUp: 'skip', notify: {}, configIds: [connId === 'private' ? 'c1' : 'c2'], running: null })
+const viewStages = [{ id: 's1', op: '$match', body: `{ name: "${SECRET}" }`, enabled: true, stored: true }]
+const viewTab = (connId: string): object => ({ tab: { ...toolTab(connId), init: { view: 'adults' } } })
+
 const CASES: Record<string, Case> = {
+  'validator on the server': {
+    path: 'server/ValidationView', component: 'ValidationView', keeps: 'strict', props: tab,
+    state: () => ({ saved: { validator: { name: SECRET }, level: 'strict', action: 'error' }, text: `{ name: "${SECRET}" }`, stored: true })
+  },
+  'pipeline of a view': { path: 'aggregation/AggregationView', component: 'AggregationView', keeps: 'name', props: viewTab, state: () => ({ viewDef: { viewOn: 'people', key: null }, stages: viewStages, selectedId: 's1' }) },
+  'pipeline of a view as text': {
+    path: 'aggregation/AggregationView', component: 'AggregationView', keeps: 'adults', props: viewTab,
+    state: () => ({ viewDef: { viewOn: 'people', key: null }, stages: viewStages, selectedId: 's1', textMode: true, textSrc: `[{ $match: { name: "${SECRET}" } }]` })
+  },
+  'partial indexes': { path: 'indexes/IndexManagerView', component: 'IndexManagerView', keeps: 'by_name', props: tab, state: () => ({ list: [partialIndex], count: 1 }) },
+  'search indexes': { path: 'objects/SearchIndexesView', component: 'SearchIndexesView', keeps: 'default', props: tab, state: () => ({ list: { supported: true, indexes: [searchIndex] }, open: 'default' }) },
+  'change of a search index': { path: 'objects/SearchIndexesView', component: 'DefinitionEditor', props: (connId) => ({ connId, scope: 't', db: 'shop', coll: 'people', existing: ['default'], edit: searchIndex, close: noop }) },
+  'stored functions': { path: 'objects/FunctionsView', component: 'FunctionsView', keeps: 'greet', props: tab, state: () => ({ list: [storedFunction], open: 'greet' }) },
+  'change of a stored function': { path: 'objects/FunctionsView', component: 'FunctionBody', props: (connId) => ({ connId, scope: 't', db: 'shop', edit: storedFunction, close: noop }) },
+  'script of a task': { path: 'tasks/TasksView', component: 'TasksView', keeps: 'Nightly', props: tab, state: (connId) => ({ tasks: [task(connId)], selectedId: 'k', runs: [] }) },
   'pipeline and map-reduce results': {
     path: 'aggregation/AggResults', component: 'DocsView', keeps: 'name',
     props: (connId) => ({ scope: 't', tab: queryTab(connId, 'table') })
@@ -173,7 +197,12 @@ const DIALOGS: Record<string, Dialog> = {
   'documents that refer to this one': { path: 'references/references', open: (m, connId) => m.findReferrersDialog(queryTab(connId, 'table') as never, SECRET as never) },
   'custom data of a user': { path: 'users/UserDialog', keeps: 'ada', open: (m, connId) => m.userDialog({ connId, db: 'shop', dbs: ['shop'], customRoles: [], isSelf: false, user: { user: 'ada', db: 'shop', roles: [], customData: { name: SECRET } } } as never) },
   'copy of a result': { path: 'copy/CopyResultDialog', open: (m, connId) => m.openCopyResultDialog({ kind: 'find', connId, db: 'shop', coll: 'people', filter: { name: SECRET } } as never) },
-  'export of a result': { path: 'transfer/TransferDialogs', open: (m, connId) => m.openExportResult({ connId, db: 'shop', title: 'Result', coll: 'people', query: { filter: { name: SECRET } } } as never) }
+  'export of a result': { path: 'transfer/TransferDialogs', open: (m, connId) => m.openExportResult({ connId, db: 'shop', title: 'Result', coll: 'people', query: { filter: { name: SECRET } } } as never) },
+  'change of a partial index': { path: 'indexes/CreateIndexDialog', keeps: 'createIndex', open: (m, connId) => m.openCreateIndexDialog({ connId, db: 'shop', coll: 'people', existing: [], docCount: 1, edit: partialIndex } as never) },
+  'job of a task': {
+    path: 'tasks/SaveTaskDialog', keeps: 'Nightly', state: ['TaskForm', { showRequest: true }],
+    open: (m, connId) => m.openEditTaskDialog({ ...task(connId), kind: 'mask', request: { source: { db: 'shop', coll: 'people' }, rules: [{ path: 'name', kind: 'constant', value: SECRET }], target: { kind: 'inPlace' } } } as never)
+  }
 }
 
 describe('sensitive data: dialogs', () => {
@@ -185,6 +214,7 @@ describe('sensitive data: dialogs', () => {
         fill = []
         void d.open(module, connId)
         await vi.waitFor(() => expect(dialog).not.toBeNull())
+        if (d.state) fill = states(d.path, ...d.state)
         return html(dialog!)
       }
       revealed.t = false
@@ -215,6 +245,24 @@ describe('sensitive data: views', () => {
       expect(normal).toContain(SECRET)
       expect(normal).not.toMatch(/sensitive-(bar|cover)|•••/)
     })
+
+  it('text typed here stays readable, also where a definition from the server would be covered', async () => {
+    revealed.t = false
+    const typed = `{ name: "${SECRET}" }`
+    const show = async (path: string, component: string, props: object, state: Loose): Promise<string> => {
+      const View = (await renderer<Loose>(`components/${path}`))[component]
+      fill = states(path, component, state)
+      return html(h(View, props))
+    }
+    const ids = { connId: 'private', scope: 't', db: 'shop', coll: 'people', close: noop }
+    const shown = [
+      await show('server/ValidationView', 'ValidationView', tab('private'), { saved: { validator: null, level: 'strict', action: 'error' }, text: typed }),
+      await show('aggregation/AggregationView', 'AggregationView', tab('private'), { stages: [{ ...viewStages[0], stored: undefined }], selectedId: 's1' }),
+      await show('objects/SearchIndexesView', 'DefinitionEditor', { ...ids, existing: [] }, { text: typed }),
+      await show('objects/FunctionsView', 'FunctionBody', ids, { code: typed })
+    ]
+    for (const s of shown) expect(s).toContain(SECRET)
+  })
 
   it('background jobs: messages of the server without the values it quotes', async () => {
     const { JobsPanel } = await renderer<Loose>('components/transfer/JobsPanel')

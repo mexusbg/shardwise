@@ -9,6 +9,7 @@ import { errorText, toast } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
+import { SensitiveCover, useDialogScope } from '../sensitive/Sensitive'
 import { tasksApi } from './tasksClient'
 import './tasks.css'
 import { fmtDateTime, getSystemDateFormat } from '../../lib/datetime'
@@ -260,6 +261,8 @@ interface FormProps {
   submitLabel: string
   /** Read-only job request shown in edit mode. */
   request?: unknown
+  /** Saved connections of the task: the request can hold values of their documents (filters, constants). */
+  configIds?: string[]
   /** What runs will do that the user should know before saving. */
   notes?: string[]
   /** The user has to agree to this before the task can be saved. */
@@ -292,6 +295,7 @@ function TaskForm(p: FormProps): ReactElement {
   const [retry, setRetry] = useState({ on: !!p.initial.retry, times: String(p.initial.retry?.times ?? 3), pause: String(p.initial.retry?.pauseSeconds ?? 60) })
   const [others, setOthers] = useState<TaskInfo[]>([])
   const ids = useId()
+  const scope = useDialogScope()
   useEffect(() => {
     tasksApi.tasksList().then(
       (l) => setOthers(l.filter((t) => t.id !== p.taskId)),
@@ -462,7 +466,11 @@ function TaskForm(p: FormProps): ReactElement {
           <button className="btn ghost small" onClick={() => setShowRequest((v) => !v)}>
             <Icon name={showRequest ? 'chevronDown' : 'chevronRight'} size={12} /> Job request (read-only)
           </button>
-          {showRequest && <CodeEditor value={requestText} readOnly full maxHeight={260} />}
+          {showRequest && (
+            <SensitiveCover connId={p.configIds ?? []} scope={scope}>
+              <CodeEditor value={requestText} readOnly full maxHeight={260} />
+            </SensitiveCover>
+          )}
         </div>
       )}
     </Modal>
@@ -520,6 +528,7 @@ export function openEditTaskDialog(task: TaskInfo): Promise<TaskInfo | null> {
       initial={task}
       submitLabel="Save"
       request={task.request}
+      configIds={task.configIds}
       taskId={task.id}
       notes={task.kind === 'script' ? SCRIPT_NOTES : undefined}
       consent={task.agreement === 'given' ? undefined : agreeTo(deletesText(task))}
