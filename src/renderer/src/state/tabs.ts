@@ -2,7 +2,11 @@ import type { SavedTab } from '@shared/api'
 import { popClosed, reinsert } from '@shared/closedTabs'
 import { activate, isSplit, joinGroups, moveTab, otherSide, shownOn, sideOf, stepTab } from '@shared/tabGroups'
 import type { TabLayout, TabSide } from '@shared/tabGroups'
+import { runningWork, workOfConnection, workOfTabs } from '@shared/tabWork'
+import type { TabWork } from '@shared/tabWork'
 import { TOOL_NAMES, toolTitle } from '@shared/toolNames'
+import { compareApi } from '../components/compare/compareClient'
+import { askRunningWork } from '../components/RunningWork'
 import { askUnsavedScripts } from '../components/UnsavedScripts'
 import { forgetDraft, saveScript } from '../components/playground/saveScript'
 import { runQuery, syncTextToVqb } from './queryActions'
@@ -25,6 +29,7 @@ import {
   withLayout
 } from './store'
 import type { AnyTab, PlaygroundTab, ToolKind } from './store'
+import { useTabWork } from './tabWork'
 
 /** Actions on tabs that ask, reconnect or move them; the store itself only adds and removes. */
 
@@ -70,9 +75,21 @@ async function settleScripts(ids: readonly string[]): Promise<boolean> {
   return true
 }
 
-/** Close tabs; scripts with unsaved edits are asked about first. True when they were closed. */
+/** Asks about syncs that still run; false = keep everything open. */
+async function settleWork(work: TabWork[], closing: 'tab' | 'connection'): Promise<boolean> {
+  if (!work.length) return true
+  const answer = await askRunningWork(work.map((w) => get().jobs[w.jobId]?.title ?? 'Sync'), closing)
+  if (answer !== 'stop') return answer === 'goOn'
+  const running = (): TabWork[] => runningWork(work, get().jobs)
+  await Promise.all(running().map((w) => compareApi.compareCancel(w.jobId).catch(() => {})))
+  // The write in progress ends first, so that the job can still say what it did.
+  for (let i = 0; i < 150 && running().length; i++) await new Promise((r) => setTimeout(r, 100))
+  return true
+}
+
+/** Close tabs; unsaved scripts and running syncs are asked about first. True when they were closed. */
 export async function requestCloseTabs(ids: readonly string[]): Promise<boolean> {
-  if (!ids.length || !(await settleScripts(ids))) return false
+  if (!ids.length || !(await settleScripts(ids)) || !(await settleWork(workOfTabs(useTabWork.getState().work, get().jobs, ids), 'tab'))) return false
   closeTabs(ids)
   if (ids.length > 1) toast(`Closed ${ids.length} tabs`, 'info', { label: 'Reopen', onClick: () => void reopenClosedTabs() })
   return true
@@ -90,7 +107,8 @@ export function requestCloseOthers(id: string): void {
 export const requestCloseAll = (): void => void requestCloseTabs(get().tabs.map((t) => t.id))
 
 export async function requestDisconnect(connId: string): Promise<void> {
-  if (await settleScripts(get().tabs.filter((t) => t.connId === connId).map((t) => t.id))) await disconnect(connId)
+  if (!(await settleScripts(get().tabs.filter((t) => t.connId === connId).map((t) => t.id)))) return
+  if (await settleWork(workOfConnection(useTabWork.getState().work, get().jobs, connId), 'connection')) await disconnect(connId)
 }
 
 // ---------------------------------------------------------------------------

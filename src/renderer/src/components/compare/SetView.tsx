@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type { ComparePairRow, CompareSetSummary } from '@shared/compareApi'
+import { differs, pairState } from '@shared/compareSetup'
 import type { PairChoice } from '@shared/compareSetup'
 import { Icon } from '../Icon'
 import { JobNotice } from './JobNotice'
@@ -51,12 +52,8 @@ export function PairPicker({ pairs, targets, onChange }: { pairs: PairChoice[]; 
   )
 }
 
-const STATE: Record<ComparePairRow['state'], string> = { waiting: 'Waiting', running: 'Comparing…', done: '', error: 'Failed', cancelled: 'Cancelled', source: 'Only in source', target: 'Only in target', skipped: 'Not compared' }
-
-const differs = (r: ComparePairRow): number => (r.counts ? r.counts.different + r.counts.onlySource + r.counts.onlyTarget + r.counts.unpaired : 0)
-
 /** Overview of all pairs; one can be opened, ticked ones can be synced. */
-export function SetView({ set, onChanged, onAgain }: { set: CompareSetSummary; onChanged: () => void; onAgain: () => void }): ReactElement {
+export function SetView({ set, onChanged, onAgain, onSync }: { set: CompareSetSummary; onChanged: () => void; onAgain: () => void; onSync: (jobId: string) => void }): ReactElement {
   const [open, setOpen] = useState<string | null>(null)
   const [off, setOff] = useState<ReadonlySet<string>>(new Set())
   const [syncJob, setSyncJob] = useState<string | null>(null)
@@ -74,7 +71,9 @@ export function SetView({ set, onChanged, onAgain }: { set: CompareSetSummary; o
   }
   const sync = async (): Promise<void> => {
     const id = await openSetSyncDialog(set, chosen)
-    if (id) setSyncJob(id)
+    if (!id) return
+    setSyncJob(id)
+    onSync(id)
   }
   // Up and Down move between the names, which are the buttons that open a pair.
   const onKey = (e: ReactKeyboardEvent<HTMLElement>): void => {
@@ -96,7 +95,7 @@ export function SetView({ set, onChanged, onAgain }: { set: CompareSetSummary; o
           </button>
           <b className="mono ellipsis">{row.source === row.target ? row.source : `${row.source} ⇄ ${row.target}`}</b>
         </div>
-        <Results key={row.jobId} summary={row.counts} onChanged={onChanged} />
+        <Results key={row.jobId} summary={row.counts} onChanged={onChanged} onSync={onSync} />
       </>
     )
 
@@ -168,10 +167,7 @@ export function SetView({ set, onChanged, onAgain }: { set: CompareSetSummary; o
                   <td className="cmp-n">{c ? fmt(c.identical) : ''}</td>
                   {r.state === 'done' ? num(r, (r.indexes ?? 0) + (r.options ?? 0)) : <td />}
                   <td className={r.state === 'error' ? 'error-text' : 'muted'}>
-                    {r.state === 'done' ? (c?.stale ? 'Synced or edited since' : c && !differs(r) ? 'Equal' : '') : STATE[r.state]}
-                    {r.documents !== undefined ? `, about ${count(r.documents, 'document')}. Use Copy to bring it over` : ''}
-                    {r.error ? `: ${r.error}` : ''}
-                    {r.note ? ` ${r.note}` : ''}
+                    {pairState(r)}
                   </td>
                 </tr>
               )

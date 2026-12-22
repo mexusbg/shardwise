@@ -1,4 +1,4 @@
-import type { CollectionPair, CompareOptions, CompareRequest, FieldMode, FieldPair } from './compareApi'
+import type { CollectionPair, CompareOptions, ComparePairRow, CompareRequest, FieldMode, FieldPair } from './compareApi'
 
 /** The form of Diff & Sync as typed, and the request it stands for. */
 
@@ -124,4 +124,20 @@ export function chosenPairs(list: PairChoice[]): { pairs: CollectionPair[]; erro
   const twice = on.find((p, i) => on.findIndex((q) => q.target === p.target) !== i)
   if (twice) return { pairs: [], error: `The target ${twice.target} is chosen twice` }
   return { pairs: on.map(({ source, target }) => ({ source, target })) }
+}
+
+const STATES: Record<ComparePairRow['state'], string> = { waiting: 'Waiting', running: 'Comparing…', done: '', error: 'Failed', cancelled: 'Cancelled', source: 'Only in source', target: 'Only in target', skipped: 'Not compared' }
+
+/** Differing documents (and groups that could not be paired) of a pair. */
+export const differs = (r: ComparePairRow): number => (r.counts ? r.counts.different + r.counts.onlySource + r.counts.onlyTarget + r.counts.unpaired : 0)
+
+/** What the overview of several collections says about a pair. */
+export function pairState(r: ComparePairRow): string {
+  let head = STATES[r.state]
+  if (r.state === 'done' && r.counts?.stale) head = 'Synced or edited since'
+  // "Equal" is for pairs that are equal in everything; with a note, indexes or options could not be read.
+  else if (r.state === 'done' && r.counts && !differs(r)) head = r.indexes || r.options || r.note ? 'Documents equal' : 'Equal'
+  if (r.documents !== undefined) head += `, about ${r.documents.toLocaleString()} document${r.documents === 1 ? '' : 's'}. Use Copy to bring it over`
+  if (r.error) head += `${head ? ': ' : ''}${r.error}`
+  return [head, r.note].filter(Boolean).join('. ')
 }

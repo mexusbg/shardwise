@@ -31,10 +31,12 @@ interface Props {
   /** Read the summary again (after a sync or an edit). */
   onChanged: () => void
   onAgain?: () => void
+  /** A sync was started. */
+  onSync: (jobId: string) => void
 }
 
 /** Lists, details, sync and export of one finished comparison. */
-export function Results({ summary, onChanged, onAgain }: Props): ReactElement {
+export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactElement {
   const { jobId } = summary
   const [view, setView] = useState<View>(() => CATEGORIES.find((c) => summary[c.id] > 0)?.id ?? 'different')
   const [page, setPage] = useState(0)
@@ -179,7 +181,9 @@ export function Results({ summary, onChanged, onAgain }: Props): ReactElement {
   const cannot = summary.sameCollection ? 'Source and target are the same collection' : summary.state !== 'done' ? 'The comparison did not finish' : !differences ? 'There are no differences to sync' : undefined
   const sync = async (): Promise<void> => {
     const id = await openSyncDialog(summary, ticked)
-    if (id) setSyncJob(id)
+    if (!id) return
+    setSyncJob(id)
+    onSync(id)
   }
   const doExport = async (): Promise<void> => {
     const id = await openExportDialog(summary, filter)
