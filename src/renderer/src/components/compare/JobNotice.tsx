@@ -26,8 +26,8 @@ export function JobNotice({ jobId, sync, onEnd, onAgain, onClose }: { jobId: str
   }, [jobId, state])
   if (!job) return null
   const what = sync ? 'Sync' : 'Export'
-  const text =
-    state === 'running' ? job.message : state === 'done' ? job.message : state === 'cancelled' ? `${what} cancelled${result ? `. Until then: ${fmt(result.inserted)} inserted, ${fmt(result.overwritten)} overwritten, ${fmt(result.deleted)} deleted` : ''}` : `${what} failed: ${job.error}`
+  const written = result && `Until then: ${fmt(result.inserted)} inserted, ${fmt(result.overwritten)} overwritten, ${fmt(result.deleted)} deleted`
+  const text = state === 'running' || state === 'done' ? job.message : `${what} ${state === 'cancelled' ? 'cancelled' : `failed: ${job.error}`}${written ? `. ${written}` : ''}`
   const problems = result?.problems ?? []
   return (
     <div className={`notice cmp-job ${state === 'error' ? 'error' : state === 'done' && !job.problems ? 'ok' : ''}`} role="status">

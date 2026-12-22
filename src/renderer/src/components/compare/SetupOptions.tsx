@@ -43,7 +43,7 @@ export function SetupOptions({ setup, patch, fields }: { setup: CompareSetup; pa
           </label>
           <div className="row">
             <Choice label="Compare fields" value={setup.fieldMode} options={MODES} onChange={(fieldMode) => patch({ fieldMode })} />
-            {setup.fieldMode !== 'all' && <input id={`${id}p`} className="input small mono grow" value={setup.fieldPaths} onChange={(e) => patch({ fieldPaths: e.target.value })} placeholder="name, address.city" />}
+            {setup.fieldMode !== 'all' && <input id={`${id}p`} className="input small mono grow" value={setup.fieldPaths} onChange={(e) => patch({ fieldPaths: e.target.value })} placeholder="name, address.city" title="In a list of objects, a field counts for every item: items.price" />}
           </div>
         </div>
         <div className="cmp-opt grow">

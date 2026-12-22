@@ -17,6 +17,17 @@ type Job = { kind: 'one'; summary: CompareSummary; ticked: Selections; /** Ticks
 
 const total = (plans: SyncPlan[], k: 'inserts' | 'updates' | 'deletes' | 'leftAlone'): number => plans.reduce((n, p) => n + p[k], 0)
 
+/** Collections in which every match value is looked for without an index. */
+function SlowNote({ plans }: { plans: SyncPlan[] }): ReactElement | null {
+  const names = [...new Set(plans.flatMap((p) => p.noIndex ?? []).map((n) => `${n.db}.${n.coll}`))]
+  if (!names.length) return null
+  return (
+    <div className="notice">
+      The match fields have no index in {names.join(', ')}. This sync searches there for every document it inserts or deletes and can take long. An index on the match fields makes it fast.
+    </div>
+  )
+}
+
 function ConfirmText({ plans, overwrite, bypass }: { plans: SyncPlan[]; overwrite: SyncOptions['overwrite']; bypass: boolean }): ReactElement {
   const [ins, upd, del] = [total(plans, 'inserts'), total(plans, 'updates'), total(plans, 'deletes')]
   const { into, from } = plans[0]
@@ -73,6 +84,7 @@ function ConfirmText({ plans, overwrite, bypass }: { plans: SyncPlan[]; overwrit
           </table>
         </div>
       )}
+      <SlowNote plans={plans} />
       {bypass && <div>Validation rules of the receiving collection are not applied.</div>}
       <div className="muted">Every document is read again just before it is written. One that changed since the comparison is skipped and named in the result.</div>
     </>
@@ -295,6 +307,7 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
                 </span>
               )}
             </div>
+            <SlowNote plans={plans} />
             {sample.length > 0 && (
               <div className="cmp-plan-ops selectable" tabIndex={0} role="group" aria-label="First operations">
                 {sample.map((o, i) => (

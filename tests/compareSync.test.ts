@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { syncDeletesData } from '@shared/compareApi'
 import type { ComparePairRow, CompareSummary, SyncOptions, SyncPlan } from '@shared/compareApi'
-import { pairState } from '@shared/compareSetup'
+import { hasFindings, pairState } from '@shared/compareSetup'
 import { confirmedOf, otherCounts, otherSync, planFor } from '@shared/compareSync'
 import { withWork, workOfConnection, workOfTabs } from '@shared/tabWork'
 
@@ -57,6 +57,14 @@ describe('state of a pair', () => {
     expect(row({ note: 'The indexes could not be read' })).toBe('Documents equal. The indexes could not be read')
     expect(row({ counts: { ...counts, different: 1 }, indexes: 1 })).toBe('')
     expect(row({ counts: { ...counts, stale: true } })).toBe('Synced or edited since')
+  })
+  it('does not call documents equal of which nothing was compared', () => {
+    const none = { ...counts, notCompared: 3, notFound: ['prise'] }
+    expect(row({ counts: none })).toBe('Nothing compared. Not found in any document: prise')
+    expect(row({ counts: { ...counts, notFound: ['prise'] } })).toBe('Documents equal. Not found in any document: prise')
+    expect(row({ counts: { ...counts, different: 1, notFound: ['prise'] } })).toBe('Not found in any document: prise')
+    expect(hasFindings({ source: 'c', target: 'c', state: 'done', counts: none })).toBe(true)
+    expect(hasFindings({ source: 'c', target: 'c', state: 'done', counts })).toBe(false)
   })
   it('separates the state from its explanation', () => {
     expect(row({ state: 'skipped', counts: undefined, note: 'Views are not compared here; compare them one by one' })).toBe('Not compared. Views are not compared here; compare them one by one')

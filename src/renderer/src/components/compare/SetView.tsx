@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import type { ComparePairRow, CompareSetSummary } from '@shared/compareApi'
-import { differs, pairState } from '@shared/compareSetup'
+import { differs, hasFindings, pairState } from '@shared/compareSetup'
 import type { PairChoice } from '@shared/compareSetup'
 import { Icon } from '../Icon'
 import { JobNotice } from './JobNotice'
@@ -61,7 +61,7 @@ export function SetView({ set, onChanged, onAgain, onSync }: { set: CompareSetSu
   const can = (r: ComparePairRow): boolean => r.state === 'done' && !!r.counts && !r.counts.sameCollection && r.counts.different + r.counts.onlySource + r.counts.onlyTarget > 0
   const chosen = set.rows.filter((r) => can(r) && !off.has(r.jobId!))
   const able = set.rows.filter(can)
-  const rows = useMemo(() => (onlyDiff ? set.rows.filter((r) => r.state !== 'done' || differs(r) || r.indexes || r.options) : set.rows), [set.rows, onlyDiff])
+  const rows = useMemo(() => (onlyDiff ? set.rows.filter(hasFindings) : set.rows), [set.rows, onlyDiff])
   const row = open ? set.rows.find((r) => r.jobId === open) : undefined
   const tick = (id: string, on: boolean): void => {
     const next = new Set(off)
