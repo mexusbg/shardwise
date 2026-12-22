@@ -1,5 +1,5 @@
 import { deletesTargetData } from './copyApi'
-import type { TaskJob } from './tasksApi'
+import type { TaskJob, TaskJobInput } from './tasksApi'
 
 /** What a saved job does to its targets: which databases change, whether it can be repeated, and what it deletes. */
 
@@ -72,26 +72,38 @@ const CONNECTION_ERROR =
 /** The run failed because the server could not be reached, not because of what it was asked to do. */
 export const isConnectionError = (message: string): boolean => CONNECTION_ERROR.test(message) && !/authentication failed|bad auth|not authorized|auth(?:entication)? error/i.test(message)
 
-/** What every run deletes on the target, in words; null when nothing. */
-export function deletesText(j: TaskJob): string | null {
+const inDb = (db: string): string => (db ? ` in ${db}` : '')
+
+/**
+ * What every run deletes or overwrites, in words; null when nothing is known to be. Such a job needs the user's agreement.
+ * What a script does is not known; the dialogs say so.
+ */
+export function deletesText(j: TaskJob | TaskJobInput): string | null {
   switch (j.kind) {
     case 'import':
-      return j.request.dropFirst ? 'drops the target collection first' : j.request.clearFirst ? 'deletes the documents of the target first' : null
+      return j.request.dropFirst ? `drops the target collections${inDb(j.request.db)} first` : j.request.clearFirst ? `deletes all documents of the target collections${inDb(j.request.db)} first` : null
     case 'sqlImport':
-      return j.request.dropTarget ? 'drops the target collections first' : null
+      return j.request.dropTarget ? `drops the target collections${inDb(j.request.db)} first` : null
     case 'sqlExport':
       return j.request.mode === 'dropCreate' ? 'drops the SQL tables first' : j.request.mode === 'truncate' ? 'empties the SQL tables first' : null
     case 'copy':
       if (!deletesTargetData(j.request)) return null
-      return j.request.options.conflict === 'drop' || j.request.items?.some((i) => i.conflict === 'drop') ? 'drops the target collections first' : 'empties the target collections first'
-    case 'mask':
-      return j.request.target.kind === 'inPlace' ? 'overwrites the original values' : j.request.target.kind === 'collection' && j.request.target.dropFirst ? 'drops the target collection first' : null
-    case 'compareSync':
-      return !j.request.dryRun && j.request.sync.deleteExtra ? 'deletes documents the source does not have' : null
-    case 'script':
-      return 'runs a script that can change or delete anything the connection may'
+      return j.request.options.conflict === 'drop' || j.request.items?.some((i) => i.conflict === 'drop') ? `drops the target collections${inDb(j.request.target.db)} first` : `empties the target collections${inDb(j.request.target.db)} first`
+    case 'mask': {
+      const { source, target: t } = j.request
+      if (t.kind === 'inPlace') return `overwrites the original values in ${source.db}.${source.coll}`
+      return t.kind === 'collection' && t.dropFirst ? `drops ${t.db}.${t.coll} first` : null
+    }
+    case 'compareSync': {
+      if (j.request.dryRun || !j.request.sync.deleteExtra) return null
+      const { source, target } = j.request.compare
+      const back = j.request.sync.direction === 'targetToSource'
+      const [from, to] = back ? [target, source] : [source, target]
+      const name = (s: { db: string; coll: string }): string => (s.coll ? `${s.db}.${s.coll}` : s.db)
+      return `deletes documents in ${name(to)} that ${name(from)} does not have`
+    }
     case 'reschema':
-      return 'changes documents in place'
+      return `changes the fields of the documents in ${j.request.db}.${j.request.coll} in place`
     default:
       return null
   }

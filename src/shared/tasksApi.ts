@@ -1,5 +1,5 @@
 import type { ExportRequest, ImportRequest, PlaygroundLanguage } from './api'
-import type { CompareRequest, CompareSide, SyncRequest } from './compareApi'
+import type { CollectionPair, CompareRequest, CompareSide, SyncOptions } from './compareApi'
 import type { CopyRequest } from './copyApi'
 import type { FromSqlRequest, ToSqlRequest } from './migrationApi'
 import type { MaskRequest, MaskSource, MaskTarget, ReschemaRequest } from './maskingApi'
@@ -63,7 +63,11 @@ export interface TaskRetry {
 export const MAX_RETRIES = 10
 export const MAX_RETRY_PAUSE_S = 3600
 
-export type SyncOptions = Omit<SyncRequest, 'compareJobId'>
+/** Compare & sync of several collections: the sides name the databases only (`coll` is empty). */
+export interface CompareSyncSet {
+  /** Missing = every collection that both databases have when the task runs. */
+  pairs?: CollectionPair[]
+}
 
 type WithConfig<T> = Omit<T, 'connId'> & { configId: string }
 
@@ -74,6 +78,7 @@ export interface CompareSyncRequest {
   sync: SyncOptions
   /** Compare and compute the sync plan without writing. */
   dryRun: boolean
+  set?: CompareSyncSet
 }
 
 /** A playground script, run like the Run button does: own worker, read-only connections refuse writes. */
@@ -110,6 +115,7 @@ export interface SavedCompareSync {
   compare: Omit<CompareRequest, 'source' | 'target'> & { source: SavedCompareSide; target: SavedCompareSide }
   sync: SyncOptions
   dryRun: boolean
+  set?: CompareSyncSet
 }
 
 export type SavedMaskTarget = Exclude<MaskTarget, { kind: 'collection' }> | WithConfig<Extract<MaskTarget, { kind: 'collection' }>>
@@ -152,11 +158,20 @@ export type Task = TaskSettings &
     id: string
     createdAt: Date
     updatedAt: Date
+    /** Only on jobs that delete (see `deletesText`). */
+    agreement?: DeleteAgreement
     /** Next scheduled run; null when the task is disabled, manual or a past one-off. */
     nextRunAt: Date | null
   }
 
-export type TaskRunStatus = 'running' | 'success' | 'error' | 'cancelled' | 'skipped'
+/** `problems`: the job ended, but documents, files or indexes failed on the way. */
+export type TaskRunStatus = 'running' | 'success' | 'problems' | 'error' | 'cancelled' | 'skipped'
+
+/**
+ * What the user said to a job that deletes or overwrites on every run. `before`: saved by a version that did not ask and
+ * already run by its schedule; it goes on, and the next edit asks. `missing`: does not run until the user agrees.
+ */
+export type DeleteAgreement = 'given' | 'before' | 'missing'
 /** `chain`: another task succeeded. */
 export type TaskTrigger = 'manual' | 'schedule' | 'catchUp' | 'chain'
 
@@ -191,7 +206,11 @@ export type TaskInfo = Task & {
 
 export interface TaskCreate extends TaskSettings {
   job: TaskJobInput
+  /** The user agreed to what every run deletes; needed for jobs that do. */
+  agreeToDelete?: boolean
 }
+
+export type TaskPatch = Partial<TaskSettings> & { agreeToDelete?: boolean }
 
 /** A file of task definitions read for an import; nothing is saved yet. */
 export interface TaskImportPreview {
@@ -227,6 +246,8 @@ export interface TaskImportChoice {
   /** Connection id in the file → own saved connection. */
   connections: Record<string, string>
   sqlConnections: Record<string, string>
+  /** The user agreed to what the chosen tasks delete; without it such tasks are added but do not run. */
+  agreeToDelete?: boolean
 }
 
 /** Push events (spread into ApiEvents). */
@@ -239,7 +260,7 @@ export interface TasksEvents {
 export interface TasksApi {
   tasksList(): TaskInfo[]
   tasksCreate(t: TaskCreate): TaskInfo
-  tasksUpdate(id: string, patch: Partial<TaskSettings>): TaskInfo
+  tasksUpdate(id: string, patch: TaskPatch): TaskInfo
   tasksDuplicate(id: string): TaskInfo
   tasksDelete(id: string): void
   /** Starts a run in the background; resolves with the run id. */

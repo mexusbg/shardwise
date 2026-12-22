@@ -47,6 +47,7 @@ import { openSettings } from './components/SettingsDialog'
 import { focusSidebar, Sidebar } from './components/Sidebar'
 import { Welcome } from './components/start/Welcome'
 import { renameTabDialog, SplitDropZones, TabStrip } from './components/tabs/TabStrip'
+import { watchTaskWrites } from './components/tasks/treeRefresh'
 import { Toasts } from './components/Toasts'
 import { openToolsMenu, toolCommands, TOOLS_BUTTON_ID } from './components/tools/collectionTools'
 import { ToolView } from './components/tools/ToolView'
@@ -284,6 +285,7 @@ function StatusBar(): ReactElement {
   const open = Object.keys(live).length
   return (
     <div className="statusbar">
+      <JobsPanel />
       <span>{open === 0 ? 'Not connected' : open === 1 ? '1 connection' : `${open} connections`}</span>
       {/* With two groups on screen it has to be said which tab the rest is about. */}
       {split && tab && <span className="ellipsis">{tabLabel(tab)}</span>}
@@ -353,6 +355,7 @@ export function App(): ReactElement {
       })
       .catch((e) => toast(String(e), 'error'))
     const offJob = onEvent('job:progress', updateJob)
+    const offTasks = watchTaskWrites()
     const offLost = onEvent('connection:lost', ({ connId, error }) => {
       const tabs = useStore.getState().tabs.filter((t) => t.connId === connId).length
       toast(`Connection ${connName(connId)} lost: ${error}`, 'error', tabs ? { label: 'Reopen its tabs', onClick: () => void reopenClosedTabs() } : undefined)
@@ -369,6 +372,7 @@ export function App(): ReactElement {
     // Keyboard shortcuts: lib/commands.ts (installed by useAppCommands); tabs register their own commands.
     return () => {
       offJob()
+      offTasks()
       offLost()
       offMenu()
       window.removeEventListener('beforeunload', beforeUnload)
@@ -453,7 +457,6 @@ export function App(): ReactElement {
       </div>
       <StatusBar />
       <Toasts />
-      <JobsPanel />
       <ConnectProgressHost />
       <ModalHost />
       <McpApprovalHost />

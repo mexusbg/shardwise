@@ -42,7 +42,7 @@ describe('what a job does to its target', () => {
     expect(repeatable(imp({}))).toBe(false)
     expect(repeatable(imp({ mode: 'newId' }))).toBe(false)
     expect(repeatable(imp({ clearFirst: true }))).toBe(true)
-    const copy = (conflict: string, items?: object[]): TaskJob => job({ kind: 'copy', request: { options: { conflict }, items } })
+    const copy = (conflict: string, items?: object[]): TaskJob => job({ kind: 'copy', request: { target: { configId: 'b', db: 'y' }, options: { conflict }, items } })
     expect(repeatable(copy('merge'))).toBe(true)
     expect(repeatable(copy('newIds'))).toBe(false)
     expect(repeatable(copy('merge', [{ conflict: 'newIds' }]))).toBe(false)
@@ -97,7 +97,7 @@ interface Env {
   dir: string
   file: string
   started: string[]
-  finish: (jobId: string, state?: JobProgress['state'], error?: string) => void
+  finish: (jobId: string, state?: JobProgress['state'], error?: string, problems?: number) => void
   /** Outcomes of the next jobs, in order; without one a job succeeds. */
   outcomes: (string | null)[]
   manual: { on: boolean }
@@ -115,7 +115,7 @@ async function fakeEnv(): Promise<Env> {
   const connectErrors: string[] = []
   const wrote: unknown[] = []
   let seq = 0
-  const finish: Env['finish'] = (jobId, state = 'done', error) => watcher.feed({ jobId, title: 't', done: 1, state, error, message: 'ok' } as JobProgress)
+  const finish: Env['finish'] = (jobId, state = 'done', error, problems) => watcher.feed({ jobId, title: 't', done: 1, state, error, problems, message: 'ok' } as JobProgress)
   const start = (req: { db: string }): string => {
     const jobId = `job${++seq}`
     started.push(req.db)
@@ -339,6 +339,71 @@ describe('running tasks together', () => {
     await expect(env.svc.importFrom(env.file, { tasks: [0], connections: { cfg1: 'unknown' }, sqlConnections: {} })).rejects.toThrow(/Choose a connection/)
   })
 
+  it('deleting on every run needs an agreement: saving, editing, running, importing', async () => {
+    const drop = input('d', {}, 'import')
+    ;(drop.job.request as { dropFirst: boolean }).dropFirst = true
+    await expect(env.svc.create(drop)).rejects.toThrow(/Every run drops the target collections in d first/)
+    const t = await env.svc.create({ ...drop, agreeToDelete: true })
+    expect(t.agreement).toBe('given')
+    // The agreement does not travel with the definition.
+    await env.svc.exportTo([t.id], env.file)
+    expect((await env.svc.previewImport(env.file)).tasks[0].deletes).toMatch(/drops/)
+    const choice = { tasks: [0], connections: { cfg1: 'cfg1' }, sqlConnections: {} }
+    const [without] = await env.svc.importFrom(env.file, choice)
+    const [withIt] = await env.svc.importFrom(env.file, { ...choice, agreeToDelete: true })
+    await env.svc.runNow(without)
+    await quiet()
+    expect((await env.svc.runsOf(without))[0]).toMatchObject({ status: 'error', summary: expect.stringMatching(/^Not run\. Every run drops/) })
+    await env.svc.runNow(withIt)
+    await quiet()
+    expect(env.started).toEqual(['d'])
+    // Moving and pausing are possible, other changes ask.
+    await env.svc.update(without, { folder: 'x', enabled: false })
+    await expect(env.svc.update(without, { enabled: true })).rejects.toThrow(/confirm/)
+    await expect(env.svc.update(without, { name: 'e' })).rejects.toThrow(/confirm/)
+    expect((await env.svc.update(without, { name: 'e', agreeToDelete: true })).agreement).toBe('given')
+  })
+
+  it('tasks from before that question go on when their schedule already ran, and say what is missing', async () => {
+    const make = async (name: string): Promise<string> => {
+      const t = input(name, { agreeToDelete: true }, 'import')
+      ;(t.job.request as { clearFirst?: boolean }).clearFirst = true
+      return (await env.svc.create(t)).id
+    }
+    const [ran, never] = [await make('ran'), await make('never')]
+    await env.svc.idle()
+    const p = TaskService.paths(env.dir)
+    await fs.writeFile(p.tasks, (await fs.readFile(p.tasks, 'utf8')).replaceAll('"agreement":"given",', ''))
+    const at = { $date: { $numberLong: '1760000000000' } }
+    await fs.writeFile(p.runs, JSON.stringify({ runs: { [ran]: [{ id: 'r', taskId: ran, trigger: 'schedule', status: 'success', startedAt: at, endedAt: at, summary: '', log: [] }] } }))
+    env.svc = env.make()
+    expect((await env.svc.list()).map((t) => t.agreement)).toEqual(['before', 'missing'])
+    await env.svc.runMany([ran, never], { stopOnError: false })
+    await quiet()
+    expect(env.started).toEqual(['ran'])
+    // Still so after its history was cleared and the app was started again.
+    await env.svc.clearRuns(ran)
+    env.svc = env.make()
+    expect((await env.svc.list())[0].agreement).toBe('before')
+    expect((await env.svc.duplicate(ran)).agreement).toBe('missing')
+    await expect(env.svc.update(ran, { name: 'x' })).rejects.toThrow(/confirm/)
+  })
+
+  it('a chain and a row of tasks stop after a run with problems', async () => {
+    const a = await env.svc.create(input('a', { notify: { success: false, failure: true } }))
+    const b = await env.svc.create(input('b', { after: a.id }))
+    const c = await env.svc.create(input('c'))
+    env.manual.on = true
+    await env.svc.runMany([a.id, c.id], { stopOnError: true })
+    await vi.waitFor(() => expect(env.started).toEqual(['a']))
+    env.finish('job1', 'done', undefined, 3)
+    await quiet()
+    expect(env.started).toEqual(['a'])
+    expect((await env.svc.runsOf(a.id))[0]).toMatchObject({ status: 'problems' })
+    expect((await env.svc.runsOf(c.id))[0].summary).toBe('Skipped: “a” had problems before it')
+    expect(await env.svc.runsOf(b.id)).toEqual([])
+  })
+
   it('a script with a password is not exported', async () => {
     await env.svc.create(input('s', { job: { kind: 'script', request: { connId: 'live1', db: 'x', code: "connect('mongodb://u:p@h/x')", language: 'javascript', timeoutMS: 0 } } }))
     await expect(env.svc.exportTo([], env.file)).rejects.toThrow(/“s” holds a connection string/)
@@ -355,7 +420,7 @@ describe('running tasks together', () => {
     await fs.writeFile(env.file, JSON.stringify({ format: 'shardwise-tasks', version: { $mgNum: '1' }, tasks, connections: 'x' }))
     const p = await env.svc.previewImport(env.file)
     expect(p.tasks.map((t) => t.name)).toEqual(['ok'])
-    expect(p.tasks[0].deletes).toMatch(/script/)
+    expect(p.tasks[0].deletes).toBeNull()
     expect(p.problems).toHaveLength(6)
     expect(p.connections).toEqual([{ id: 'z', name: '', match: null }])
   })
@@ -429,7 +494,7 @@ describe('script and restructure tasks (MongoDB)', () => {
   })
 
   it('restructures fields', async () => {
-    const r = await run(input('r', { job: { kind: 'reschema', request: { connId: '', db: 'shop', coll: 'items', filter: {}, ops: [{ kind: 'rename', from: 'old', to: 'fresh' }], batchSize: 0 } } }))
+    const r = await run(input('r', { job: { kind: 'reschema', request: { connId: '', db: 'shop', coll: 'items', filter: {}, ops: [{ kind: 'rename', from: 'old', to: 'fresh' }], batchSize: 0 } }, agreeToDelete: true }))
     expect(r.status).toBe('success')
     expect(await client.db('shop').collection('items').countDocuments({ fresh: { $exists: true } })).toBe(2)
   })
@@ -437,7 +502,7 @@ describe('script and restructure tasks (MongoDB)', () => {
   it('read-only connections refuse both', async () => {
     cfg.readOnly = true
     expect(await run(script("await db.items.deleteMany({})"))).toMatchObject({ status: 'error', summary: expect.stringMatching(/read-only/i) })
-    const r = await run(input('r', { job: { kind: 'reschema', request: { connId: '', db: 'shop', coll: 'items', filter: {}, ops: [{ kind: 'remove', path: 'old' }], batchSize: 0 } } }))
+    const r = await run(input('r', { job: { kind: 'reschema', request: { connId: '', db: 'shop', coll: 'items', filter: {}, ops: [{ kind: 'remove', path: 'old' }], batchSize: 0 } }, agreeToDelete: true }))
     expect(r).toMatchObject({ status: 'error', summary: expect.stringMatching(/read-only/i) })
     expect(await client.db('shop').collection('items').countDocuments({ old: { $exists: true } })).toBe(2)
   })

@@ -445,7 +445,13 @@ function parseDocsText(text: string): Doc[] {
   return list as Doc[]
 }
 
-function DocEditorBody({ tab, docIndex, doc, onDone, readOnly }: { tab: QueryTab; docIndex: number; doc: Doc; onDone: () => void; readOnly?: boolean }): ReactElement {
+interface DocPlace {
+  connId: string
+  db: string
+  coll: string
+}
+
+function DocEditorBody({ at, doc, onSaved, onDone, readOnly }: { at: DocPlace; doc: Doc; onSaved: () => void | Promise<unknown>; onDone: () => void; readOnly?: boolean }): ReactElement {
   const [text, setText] = useState(() => editorDocText(doc))
   const plainNums = useStore((s) => s.settings.jsonNumbers === 'plain')
   const [err, setErr] = useState<string | null>(null)
@@ -460,8 +466,8 @@ function DocEditorBody({ tab, docIndex, doc, onDone, readOnly }: { tab: QueryTab
       return setErr(errorText(e))
     }
     try {
-      await api.replaceDocument(tab.connId, tab.db, tab.coll, doc._id, next)
-      await reloadDoc(tab.id, docIndex)
+      await api.replaceDocument(at.connId, at.db, at.coll, doc._id, next)
+      await onSaved()
       toast('Document updated', 'success')
       onDone()
     } catch (e) {
@@ -470,7 +476,7 @@ function DocEditorBody({ tab, docIndex, doc, onDone, readOnly }: { tab: QueryTab
   }
   return (
     <Modal
-      title={readOnly ? `View Document — ${tab.coll}` : `Edit Document — ${tab.coll}`}
+      title={readOnly ? `View Document — ${at.coll}` : `Edit Document — ${at.coll}`}
       icon="json"
       onClose={onDone}
       width={820}
@@ -531,12 +537,31 @@ async function fullDocument(tab: QueryTab, docIndex: number): Promise<Doc | null
 export async function editDocumentDialog(tab: QueryTab, docIndex: number): Promise<void> {
   if (!canWrite(tab)) return
   const doc = await fullDocument(tab, docIndex)
-  if (doc) void openModal<void>((close) => <DocEditorBody tab={tab} docIndex={docIndex} doc={doc} onDone={() => close()} />)
+  if (doc) void openModal<void>((close) => <DocEditorBody at={tab} doc={doc} onSaved={() => reloadDoc(tab.id, docIndex)} onDone={() => close()} />)
+}
+
+/** The document editor outside a query tab (Diff & Sync); resolves true when the document was saved. */
+export async function editDocumentAt(at: DocPlace, id: unknown): Promise<boolean> {
+  if (!guardWrite(at.connId)) return false
+  let doc: Doc | null
+  try {
+    doc = await api.getDocument(at.connId, at.db, at.coll, id)
+  } catch (e) {
+    toast(errorText(e), 'error')
+    return false
+  }
+  if (!doc) {
+    toast('Document not found (it may have been deleted)', 'error')
+    return false
+  }
+  const found = doc
+  let saved = false
+  return openModal<boolean>((close) => <DocEditorBody at={at} doc={found} onSaved={() => void (saved = true)} onDone={() => close(saved)} />)
 }
 
 export async function viewDocumentDialog(tab: QueryTab, docIndex: number): Promise<void> {
   const doc = await fullDocument(tab, docIndex)
-  if (doc) void openModal<void>((close) => <DocEditorBody tab={tab} docIndex={docIndex} doc={doc} onDone={() => close()} readOnly />)
+  if (doc) void openModal<void>((close) => <DocEditorBody at={tab} doc={doc} onSaved={() => {}} onDone={() => close()} readOnly />)
 }
 
 /** Plain numbers hide their type; this says how saving treats them and how to change one. */

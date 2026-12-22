@@ -140,7 +140,12 @@ function parse(text: string): Parsed {
       bad = 'cannot be read'
     }
     if (bad) return problems.push(`${label}: the schedule is not valid (${bad})`)
-    const job = jobOf(t as never)
+    let job = jobOf(t as never)
+    // An agreement given elsewhere does not count here.
+    if (job.kind === 'copy') {
+      const { destructiveConsent: _d, ...r } = job.request
+      job = { kind: 'copy', request: r }
+    }
     const notify = isObject(t.notify) ? t.notify : {}
     return tasks.push({
       id: t.id,
@@ -204,6 +209,6 @@ export function readDefinitions(text: string, choice: TaskImportChoice, connecti
     let job = remapJob(jobOf(t), pick(choice.connections, connections, t.name), pick(choice.sqlConnections, sqlConnections, t.name))
     if (job.kind === 'mask' && !job.request.salt) job = { kind: 'mask', request: { ...job.request, salt: randomBytes(16).toString('hex') } }
     const { newSalt: _n, after, kind: _k, request: _r, ...settings } = t
-    return { ...settings, ...job, id: ids.get(t.id)!, after: after ? ids.get(after) : undefined, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now } as Task
+    return { ...settings, ...job, id: ids.get(t.id)!, after: after ? ids.get(after) : undefined, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now, agreement: deletesText(job) ? (choice.agreeToDelete ? 'given' : 'missing') : undefined } as Task
   })
 }

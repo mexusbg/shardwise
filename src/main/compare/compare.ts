@@ -1,237 +1,108 @@
 import { randomUUID } from 'crypto'
-import { MongoBulkWriteError } from 'mongodb'
-import type { AnyBulkWriteOperation, Collection, Document, Filter, FindCursor, MongoClient } from 'mongodb'
-import { shellText } from '@shared/bsonValue'
-import type { Doc, JobProgress } from '@shared/api'
+import { setImmediate as macrotask } from 'timers/promises'
+import type { Document, FindCursor } from 'mongodb'
+import type { JobProgress } from '@shared/api'
 import type {
+  ApplyRequest,
   CompareApi,
   CompareCategory,
   CompareCounts,
+  CompareDetails,
   CompareEntry,
+  CompareExportRequest,
+  CompareListFilter,
   CompareRequest,
   CompareResultPage,
-  CompareSide,
+  CompareSetRequest,
+  CompareSetSummary,
+  CompareStructure,
   CompareSummary,
-  SyncOperation,
+  SetSyncRequest,
   SyncPlan,
-  SyncRequest
+  SyncRequest,
+  SyncResult
 } from '@shared/compareApi'
-import { RAW_TYPES } from '../mongo/ops'
-import { compareBson, diffDocs, keyId, keyOf, projectDoc, setUpdate, toFieldDiff } from './diff'
-import { recordUpdated } from '../changes/recorder'
-import type { ChangeEntry, ChangeRecorders } from '../changes/recorder'
+import type { ChangeRecorders } from '../changes/recorder'
+import { JobRunner } from '../copy/jobRunner'
+import { deploymentRelation } from '../copy/sameDeployment'
+import type { Relation } from '../copy/sameDeployment'
+import { AbortError, fmt, Job, plural } from '../sql/job'
+import { applyFields, details, refresh } from './details'
+import { exportDifferences } from './export'
+import { compareKeys, compareVal, keysText, NULL } from './raw'
+import type { Val } from './raw'
+import { SortedSide, WAIT } from './reader'
+import type { Group } from './reader'
+import { existingKeys, hash, idOf, rawFind, valKey } from './server'
+import { SetRunner } from './sets'
+import { CompareState, IDENTICAL_CAP, keyFields } from './state'
+import type { CompareConnections, Side } from './state'
+import { SpillPool } from './store'
+import type { Rec } from './store'
+import { compareStructure } from './structure'
+import { emptyResult, planSync, resultText, runSync } from './sync'
+import { documentKey } from './walk'
 
-/** What Comparisons needs from the connection manager (ConnectionManager satisfies it). */
-export interface CompareConnections {
-  get(connId: string): MongoClient
-  /** Refuses read-only connections (ConnectionManager); the guarded client refuses the writes anyway. */
-  assertWritable?(connId: string, action?: string): void
-}
+export { IDENTICAL_CAP } from './state'
+export type { CompareConnections } from './state'
 
-/** Entries kept in memory per category; counts stay exact beyond it. */
-export const ENTRY_CAP = 10_000
-const MAX_DIFFS_PER_DOC = 100
+/** Finished comparisons kept (pairs of a set count as one). */
 const MAX_RESULTS = 20
-const BATCH = 500
-const EMIT_INTERVAL_MS = 100
-const MAX_LOG_LINES = 500
-const PLAN_SAMPLE = 50
+/** Work without giving other tasks of the process a turn. */
+const SLICE_MS = 20
+const LOOKUPS = 500
 
-const fmt = (n: number): string => n.toLocaleString('en-US')
-const plural = (n: number, w: string): string => `${fmt(n)} ${w}${n === 1 ? '' : 's'}`
-const keyText = (k: unknown): string => {
-  const s = shellText(k)
-  return s.length > 80 ? `${s.slice(0, 77)}…` : s
-}
-const isAbort = (e: unknown, signal: AbortSignal): boolean => signal.aborted || (e as Error)?.name === 'AbortError'
+export const progressText = (s: CompareCounts): string =>
+  `${plural(s.sourceCount + s.targetCount, 'document')} compared — ${fmt(s.different)} different, ${fmt(s.onlySource)} only in source, ${fmt(s.onlyTarget)} only in target, ${fmt(s.identical)} identical${s.unpaired ? `, ${plural(s.unpaired, 'group')} not paired` : ''}`
 
-/** Progress of one job, emitted at most every 100 ms (plus the final update). Mirrors transfer/jobs.ts. */
-class Job {
-  readonly ctrl = new AbortController()
-  done = 0
-  total?: number
-  message?: string
-  private log: string[] = []
-  private dropped = 0
-  private lastEmit = 0
-  private timer: NodeJS.Timeout | null = null
-  private finished = false
+const isEmpty = (f: object): boolean => Object.keys(f).length === 0
 
-  constructor(
-    readonly id: string,
-    readonly title: string,
-    private emit: (p: JobProgress) => void
-  ) {}
-
-  get signal(): AbortSignal {
-    return this.ctrl.signal
-  }
-
-  addLog(line: string): void {
-    this.log.push(line)
-    if (this.log.length > MAX_LOG_LINES) {
-      this.log.shift()
-      this.dropped++
-    }
-    this.touch()
-  }
-
-  update(p: { done?: number; total?: number; message?: string }): void {
-    if (p.done !== undefined) this.done = p.done
-    if (p.total !== undefined) this.total = p.total
-    if (p.message !== undefined) this.message = p.message
-    this.touch()
-  }
-
-  private snapshot(state: JobProgress['state'], error?: string): JobProgress {
-    const log = this.dropped ? [`… ${fmt(this.dropped)} earlier lines omitted`, ...this.log] : [...this.log]
-    const p: JobProgress = { jobId: this.id, title: this.title, done: this.done, state, log }
-    if (this.total !== undefined) p.total = this.total
-    if (this.message !== undefined) p.message = this.message
-    if (error !== undefined) p.error = error
-    return p
-  }
-
-  private touch(): void {
-    if (this.finished) return
-    const wait = this.lastEmit + EMIT_INTERVAL_MS - Date.now()
-    if (wait <= 0) this.flush()
-    else if (!this.timer) this.timer = setTimeout(() => this.flush(), wait)
-  }
-
-  private flush(): void {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
-    if (this.finished) return
-    this.lastEmit = Date.now()
-    this.emit(this.snapshot('running'))
-  }
-
-  finish(state: 'done' | 'error' | 'cancelled', error?: string): void {
-    if (this.finished) return
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
-    this.finished = true
-    this.emit(this.snapshot(state, error))
-  }
-}
-
-interface CompareState {
-  summary: CompareSummary
-  entries: Record<CompareCategory, CompareEntry[]>
-  started: number
-  syncing: boolean
-}
-
-interface Sides {
-  from: CompareSide
-  into: CompareSide
-  missing: CompareEntry[]
-  extra: CompareEntry[]
-}
-
-/** One side of the merge-join: a key-sorted cursor that checks order and uniqueness as it goes. */
-class SortedSide {
-  private it: AsyncIterator<Doc>
-  private prev: { key: unknown } | null = null
-  read = 0
-  /** The sample limit was reached: more documents exist. */
-  limited = false
-
-  constructor(
-    private cursor: FindCursor<Doc>,
-    private name: string,
-    private key: string,
-    private limit = 0
-  ) {
-    this.it = cursor[Symbol.asyncIterator]()
-  }
-
-  async next(): Promise<{ doc: Doc; key: unknown } | null> {
-    const r = await this.it.next()
-    if (r.done) return null
-    if (this.limit && this.read >= this.limit) {
-      this.limited = true
-      return null
-    }
-    const doc = r.value
-    const key = keyOf(doc, this.key)
-    if (Array.isArray(key)) throw new Error(`The key field "${this.key}" holds an array in the ${this.name} (${keyText(doc._id)}); choose a field with single values`)
-    if (this.prev) {
-      const c = compareBson(this.prev.key, key)
-      if (c === 0) throw new Error(`The key field "${this.key}" is not unique in the ${this.name}: ${keyText(key)} appears more than once`)
-      if (c > 0) throw new Error(`Keys of the ${this.name} are not in a comparable order near ${keyText(key)}; use a key field with values of one type`)
-    }
-    this.prev = { key }
-    this.read++
-    return { doc, key }
-  }
-
-  close(): Promise<void> {
-    return this.cursor.close().catch(() => {})
-  }
-}
+/** Paths of the match fields and of everything they lie in: a list at any of them gives a document several key values. */
+const listPaths = (fields: string[]): string[] => [...new Set(fields.flatMap((f) => f.split('.').map((_, i, a) => a.slice(0, i + 1).join('.'))))]
 
 export class Comparisons {
   private results = new Map<string, CompareState>()
-  private jobs = new Map<string, Job>()
+  private runner: JobRunner
+  private sets: SetRunner
+  private syncResults = new Map<string, SyncResult>()
+  private pool: SpillPool
 
   constructor(
     private mgr: CompareConnections,
-    private emit: (p: JobProgress) => void,
-    private recorders?: ChangeRecorders
-  ) {}
-
-  // -------------------------------------------------------------------------
-  // Jobs
-  // -------------------------------------------------------------------------
-
-  private run(
-    title: string,
-    body: (job: Job) => Promise<string>,
-    after?: (state: 'done' | 'error' | 'cancelled', error?: string) => void,
-    id: string = randomUUID()
-  ): string {
-    const job = new Job(id, title, this.emit)
-    this.jobs.set(job.id, job)
-    job.update({ message: 'Starting…' })
-    void (async () => {
-      let state: 'done' | 'error' | 'cancelled' = 'done'
-      let error: string | undefined
-      try {
-        const message = await body(job)
-        job.update({ message })
-        if (job.signal.aborted) state = 'cancelled'
-      } catch (e) {
-        if (isAbort(e, job.signal)) {
-          state = 'cancelled'
-          job.update({ message: 'Cancelled' })
-        } else {
-          state = 'error'
-          error = (e as Error)?.message || String(e)
-          job.update({ message: error })
-        }
-      } finally {
-        this.jobs.delete(job.id)
-        after?.(state, error)
-        job.finish(state, error)
-      }
-    })()
-    return job.id
+    emit: (p: JobProgress) => void,
+    private recorders?: ChangeRecorders,
+    memoryLimit?: number
+  ) {
+    this.pool = new SpillPool(memoryLimit)
+    this.runner = new JobRunner(emit)
+    this.sets = new SetRunner(mgr, {
+      open: (r, setId) => this.open(r, setId),
+      compare: (job, st, relation) => this.finishCompare(st, this.runCompare(job, st, relation), job),
+      dispose: (id) => this.drop(id),
+      sync: (job, st, r, result) => this.runSyncOf(job, st, r, result)
+    })
   }
 
-  /** Cancels a compare or sync job; ids of other jobs are ignored. */
+  /** Cancels a comparison, a sync or an export; ids of other jobs are ignored. */
   cancel(jobId: string): void {
-    this.jobs.get(jobId)?.ctrl.abort()
+    this.runner.cancel(jobId)
   }
 
+  /** At the end of the process: stops everything and removes the temporary files. */
   cancelAll(): void {
-    for (const j of this.jobs.values()) j.ctrl.abort()
+    this.runner.cancelAll()
+    this.pool.removeAll()
   }
 
   dispose(jobId: string): void {
     this.cancel(jobId)
+    if (!this.sets.dispose(jobId)) this.drop(jobId)
+  }
+
+  private drop(jobId: string): void {
+    const st = this.results.get(jobId)
     this.results.delete(jobId)
+    void st?.dispose().catch(() => {})
   }
 
   private state(jobId: string): CompareState {
@@ -240,23 +111,25 @@ export class Comparisons {
     return s
   }
 
+  private evict(): void {
+    const own = [...this.results].filter(([, s]) => !s.setId)
+    for (const [id, s] of own.slice(0, Math.max(0, own.length - MAX_RESULTS))) if (s.summary.state !== 'running' && !s.busy) this.drop(id)
+  }
+
   // -------------------------------------------------------------------------
   // Compare
   // -------------------------------------------------------------------------
 
-  start(req: CompareRequest): string {
-    const key = req.key.trim() || '_id'
-    const r: CompareRequest = { ...req, key, sample: Math.max(0, Math.floor(req.sample || 0)) }
+  private open(req: CompareRequest, setId?: string): CompareState {
+    const r: CompareRequest = { ...req, key: keyFields(req)[0], sample: Math.max(0, Math.floor(req.sample || 0)) }
     this.mgr.get(r.source.connId)
     this.mgr.get(r.target.connId)
     if (!r.source.coll || !r.target.coll) throw new Error('Choose a source and a target collection')
     const same = r.source.connId === r.target.connId && r.source.db === r.target.db && r.source.coll === r.target.coll
     if (same && JSON.stringify(r.source.filter) === JSON.stringify(r.target.filter)) throw new Error('Source and target are the same collection')
-    const title = `Compare ${r.source.db}.${r.source.coll} ⇄ ${r.target.db}.${r.target.coll}`
-    const id = randomUUID()
-    const st: CompareState = {
-      summary: {
-        jobId: id,
+    const st = new CompareState(
+      {
+        jobId: '',
         state: 'running',
         request: r,
         startedAt: new Date(),
@@ -267,398 +140,469 @@ export class Comparisons {
         onlyTarget: 0,
         different: 0,
         identical: 0,
-        truncated: [],
-        cap: ENTRY_CAP,
+        unpaired: 0,
+        identicalCap: IDENTICAL_CAP,
         sampled: false,
-        stale: false
+        stale: false,
+        settled: { onlySource: 0, onlyTarget: 0, different: 0 },
+        outsideFilter: { onlySource: 0, onlyTarget: 0 },
+        idOnly: 0,
+        orderOnly: 0,
+        changedFields: [],
+        sameCollection: same
       },
-      entries: { onlySource: [], onlyTarget: [], different: [], identical: [] },
-      started: Date.now(),
-      syncing: false
+      this.mgr,
+      this.pool
+    )
+    if (setId) {
+      st.setId = setId
+      st.summary.jobId = randomUUID()
+      this.results.set(st.summary.jobId, st)
     }
+    return st
+  }
+
+  start(req: CompareRequest): string {
+    const st = this.open(req)
+    const r = st.request
+    const id = this.runner.run(`Compare ${r.source.db}.${r.source.coll} ⇄ ${r.target.db}.${r.target.coll}`, (job) => this.finishCompare(st, this.runCompare(job, st), job))
+    st.summary.jobId = id
     this.results.set(id, st)
     this.evict()
-    return this.run(
-      title,
-      (job) => this.runCompare(job, st),
-      (state, error) => {
-        st.summary.state = state
-        st.summary.ms = Date.now() - st.started
-        if (error) st.summary.error = error
-      },
-      id
-    )
+    return id
   }
 
-  private evict(): void {
-    if (this.results.size <= MAX_RESULTS) return
-    for (const [id, s] of this.results) {
-      if (this.results.size <= MAX_RESULTS) break
-      if (s.summary.state !== 'running' && !s.syncing) this.results.delete(id)
+  private async finishCompare(st: CompareState, run: Promise<string>, job?: Job): Promise<string> {
+    const s = st.summary
+    try {
+      const text = await run
+      s.state = 'done'
+      return text
+    } catch (e) {
+      s.state = job?.signal.aborted || (e as Error)?.name === 'AbortError' ? 'cancelled' : 'error'
+      if (s.state === 'error') s.error = (e as Error)?.message || String(e)
+      throw e
+    } finally {
+      s.ms = Date.now() - st.started
+      s.changedFields = st.changedFields()
     }
   }
 
-  private cursor(side: CompareSide, key: string, limit: number): FindCursor<Doc> {
-    return this.mgr
-      .get(side.connId)
-      .db(side.db)
-      .collection(side.coll)
-      .find(side.filter as Filter<Document>, {
-        ...RAW_TYPES,
-        sort: { [key]: 1 },
-        collation: { locale: 'simple' },
-        allowDiskUse: key === '_id' ? undefined : true,
-        limit: limit || undefined
-      }) as FindCursor<Doc>
+  private async count(st: CompareState, which: Side): Promise<number> {
+    const c = st.collection(which)
+    const f = st.side(which).filter
+    return isEmpty(f) ? c.estimatedDocumentCount() : c.countDocuments(f as Document)
   }
 
-  private async count(side: CompareSide): Promise<number> {
-    const c = this.mgr.get(side.connId).db(side.db).collection(side.coll)
-    if (!Object.keys(side.filter).length) return c.estimatedDocumentCount()
-    return c.countDocuments(side.filter as Filter<Document>)
+  /** Is this one collection, reached through two connections? */
+  private async isSame(st: CompareState, known?: Relation): Promise<boolean> {
+    const { source: s, target: t } = st.request
+    if (s.db !== t.db || s.coll !== t.coll) return false
+    if (s.connId === t.connId) return true
+    const relation = known ?? (await deploymentRelation(this.mgr.get(s.connId), this.mgr.get(t.connId)))
+    if (relation !== 'unknown') return relation === 'same'
+    const uuid = async (which: Side): Promise<string | null> => {
+      const info = (await this.mgr.get(st.side(which).connId).db(s.db).listCollections({ name: s.coll }).toArray().catch(() => []))[0] as { info?: { uuid?: unknown } } | undefined
+      return info?.info?.uuid ? String(info.info.uuid) : null
+    }
+    const [a, b] = await Promise.all([uuid('source'), uuid('target')])
+    return a !== null && a === b
   }
 
-  private async runCompare(job: Job, st: CompareState): Promise<string> {
-    const req = st.summary.request
+  private async runCompare(job: Job, st: CompareState, relation?: Relation): Promise<string> {
     const sum = st.summary
-    const { key, sample } = req
-    const [sc, tc] = await Promise.all([this.count(req.source).catch(() => 0), this.count(req.target).catch(() => 0)])
-    job.signal.throwIfAborted()
+    const { sample } = st.request
+    const [sc, tc, same] = await Promise.all([this.count(st, 'source').catch(() => 0), this.count(st, 'target').catch(() => 0), this.isSame(st, relation)])
+    job.check()
+    sum.sameCollection = same
     sum.total = sample ? Math.min(sample, sc) * 2 : sc + tc
     job.update({ total: sum.total, done: 0, message: 'Comparing…' })
-
-    const add = (cat: CompareCategory, e: CompareEntry): void => {
-      sum[cat]++
-      const list = st.entries[cat]
-      if (list.length < ENTRY_CAP) list.push(e)
-      else if (!sum.truncated.includes(cat)) {
-        sum.truncated.push(cat)
-        job.addLog(`More than ${fmt(ENTRY_CAP)} "${cat}" documents: only the first ${fmt(ENTRY_CAP)} are listed (counts stay exact)`)
-      }
-    }
-
-    const src = new SortedSide(this.cursor(req.source, key, sample ? sample + 1 : 0), 'source', key, sample)
-    const tgt = new SortedSide(this.cursor(req.target, key, 0), 'target', key)
-    let s: Awaited<ReturnType<SortedSide['next']>> = null
-    let t: Awaited<ReturnType<SortedSide['next']>> = null
     try {
-      s = await src.next()
-      t = await tgt.next()
-      let n = 0
-      while (s || t) {
-        job.signal.throwIfAborted()
-        if (!s && src.limited) {
-          sum.sampled = true
-          break
-        }
-        const c = s && t ? compareBson(s.key, t.key) : s ? -1 : 1
-        if (c < 0) {
-          add('onlySource', { key: s!.key })
-          s = await src.next()
-        } else if (c > 0) {
-          add('onlyTarget', { key: t!.key })
-          t = await tgt.next()
-        } else {
-          const a = projectDoc(s!.doc, req.fields, req.ignore)
-          const b = projectDoc(t!.doc, req.fields, req.ignore)
-          const d = diffDocs(a, b, MAX_DIFFS_PER_DOC)
-          if (d.total === 0) add('identical', { key: s!.key })
-          else {
-            const e: CompareEntry = { key: s!.key, diffs: d.diffs.map(toFieldDiff) }
-            if (d.total > d.diffs.length) e.more = d.total - d.diffs.length
-            add('different', e)
-          }
-          s = await src.next()
-          t = await tgt.next()
-        }
-        sum.sourceCount = src.read
-        sum.targetCount = tgt.read
-        if (++n % 200 === 0) job.update({ done: src.read + tgt.read, message: progressText(sum) })
-      }
-      if (!s && src.limited) sum.sampled = true
-    } finally {
-      await Promise.all([src.close(), tgt.close()])
+      await this.join(job, st, false)
+    } catch (e) {
+      // One document with lists in two match fields makes the server refuse to sort the collection.
+      if (!/parallel arrays/i.test(String((e as Error)?.message))) throw e
+      await this.join(job, st, true)
     }
-    sum.sourceCount = src.read
-    // In sample mode the target's look-ahead document lies beyond the sampled key range.
-    sum.targetCount = tgt.read - (t ? 1 : 0)
     const scanned = sum.sourceCount + sum.targetCount
     sum.total = scanned
     job.update({ done: scanned, total: scanned })
     const text = `${progressText(sum)}${sum.sampled ? ` (sample of the first ${plural(sample, 'source document')})` : ''}`
     job.addLog(text)
+    if (same) job.addLog('Source and target are the same collection')
+    if (sum.unpaired) job.addLog(`${plural(sum.unpaired, 'group')} not paired: the match fields do not tell their documents apart, or hold a list`)
     return text
+  }
+
+  private sorted(st: CompareState, which: Side, noLists: boolean, limit: number, onOdd: ConstructorParameters<typeof SortedSide>[5]): { side: SortedSide; cursor: FindCursor<Buffer> } {
+    const fields = st.fields[which]
+    let filter: Document = st.side(which).filter
+    if (noLists) filter = { $and: [filter, { $nor: listPaths(fields).map((p) => ({ [p]: { $type: 'array' } })) }] }
+    const cursor = rawFind(st.collection(which), filter, {
+      sort: Object.fromEntries(fields.map((f) => [f, 1])),
+      collation: { locale: 'simple' },
+      allowDiskUse: st.byId ? undefined : true,
+      limit: limit || undefined
+    })
+    return { side: new SortedSide(cursor, which, fields, st.segs(which), Math.max(0, limit - 1), onOdd), cursor }
+  }
+
+  private async join(job: Job, st: CompareState, noLists: boolean): Promise<void> {
+    const sum = st.summary
+    const { sample } = st.request
+    const counted = { source: 0, target: 0 }
+    const unpaired = (key: Val[], source: number, target: number, reason: Rec['reason'], docs?: { which: Side; doc: Buffer }): void => {
+      const base = st.oneSided(docs?.which ?? 'source', docs?.doc ?? EMPTY_DOC, key, true)
+      st.add('unpaired', { ...base, key, sourceHash: docs ? base.sourceHash : null, sourceSize: source, targetSize: target, reason })
+    }
+    const odd =
+      (which: Side) =>
+      (doc: Buffer, _key: Val[], reason: Rec['reason']): void => {
+        counted[which]++
+        // Named by its _id: the match values are what is wrong with it.
+        let id: Val | null = null
+        try {
+          id = idOf(doc)
+        } catch {
+          // Too damaged even for that.
+        }
+        unpaired([id ?? NULL], which === 'source' ? 1 : 0, which === 'target' ? 1 : 0, reason, id ? { which, doc } : undefined)
+      }
+    const src = this.sorted(st, 'source', noLists, sample ? sample + 1 : 0, odd('source'))
+    const tgt = this.sorted(st, 'target', noLists, 0, odd('target'))
+    let stop = (): void => {}
+    // A sort without an index can take long before the first document: cancelling does not wait for it.
+    const stopped = new Promise<never>((_, reject) => {
+      stop = () => {
+        void src.side.close()
+        void tgt.side.close()
+        reject(new AbortError())
+      }
+    })
+    stopped.catch(() => {})
+    job.signal.addEventListener('abort', stop, { once: true })
+    const waiting: { cat: 'onlySource' | 'onlyTarget'; rec: Rec }[] = []
+    /** One-sided documents: with a filter on the other side, does that side have them all the same? */
+    const settleWaiting = async (): Promise<void> => {
+      for (const cat of ['onlySource', 'onlyTarget'] as const) {
+        const list = waiting.filter((w) => w.cat === cat)
+        if (!list.length) continue
+        const other: Side = cat === 'onlySource' ? 'target' : 'source'
+        const known = await existingKeys(st.collection(other), st.fields[other], list.map((w) => st.key(w.rec)))
+        for (const w of list) {
+          w.rec.outsideFilter = known.has(keysText(st.key(w.rec)))
+          st.add(cat, w.rec)
+        }
+      }
+      waiting.length = 0
+    }
+    const alone = (cat: 'onlySource' | 'onlyTarget', doc: Buffer, key: Val[], grouped: boolean): void => {
+      const which: Side = cat === 'onlySource' ? 'source' : 'target'
+      const rec = st.oneSided(which, doc, key, grouped)
+      if (isEmpty(st.side(which === 'source' ? 'target' : 'source').filter)) st.add(cat, rec)
+      else waiting.push({ cat, rec })
+    }
+    const pair = (a: Buffer, stored: Buffer, key: Val[], grouped = false): void => {
+      if (!st.names.any && a.equals(stored)) return same(a, key)
+      const b = st.names.toSource(stored)
+      const rec = st.diffRecord(a, b, EMPTY_HASH, stored.length, key)
+      if (!rec) return same(a, key)
+      rec.targetHash = hash(stored)
+      rec.grouped = grouped
+      st.add('different', rec)
+    }
+    const same = (a: Buffer, key: Val[]): void => {
+      if (st.lists.identical.count >= IDENTICAL_CAP) sum.identical++
+      else st.add('identical', st.oneSided('source', a, key, false))
+    }
+    const alignGroups = (s: Group | null, t: Group | null): void => {
+      const key = (s ?? t)!.key
+      const held = (g: Group | null): boolean => !g || (g.docs.length === g.count && !g.cut)
+      if (!held(s) || !held(t)) return unpaired(key, s?.count ?? 0, t?.count ?? 0, 'duplicates')
+      let a = s?.docs ?? []
+      let b = t?.docs ?? []
+      // Several documents on one side only: all of them are missing on the other.
+      if (!a.length || !b.length) {
+        for (const d of a) alone('onlySource', d, key, false)
+        for (const d of b) alone('onlyTarget', d, key, false)
+        return
+      }
+      // Equal ones first, then those with the same _id; what is left cannot be told apart.
+      const match = (idA: (d: Buffer) => string | null, idB: (d: Buffer) => string | null, take: (x: Buffer, y: Buffer) => void): void => {
+        const spare = new Map<string, Buffer[]>()
+        for (const d of b) {
+          const k = idB(d)
+          if (k !== null) spare.set(k, [...(spare.get(k) ?? []), d])
+        }
+        const used = new Set<Buffer>()
+        a = a.filter((d) => {
+          const k = idA(d)
+          const partner = k === null ? undefined : spare.get(k)?.shift()
+          if (!partner) return true
+          used.add(partner)
+          take(d, partner)
+          return false
+        })
+        b = b.filter((d) => !used.has(d))
+      }
+      match(
+        (d) => documentKey(d, st.rules),
+        (d) => documentKey(st.names.toSource(d), st.rules),
+        (d) => same(d, key)
+      )
+      const idText = (d: Buffer): string | null => {
+        const id = idOf(d)
+        return id && valKey(id)
+      }
+      if (!st.byId) match(idText, idText, (x, y) => pair(x, y, key, true))
+      if (!a.length && !b.length) return
+      if (st.request.duplicates !== 'byId' || st.byId) return unpaired(key, a.length, b.length, 'duplicates')
+      const byId = (p: Buffer, q: Buffer): number => {
+        const x = idOf(p)
+        const y = idOf(q)
+        return x && y ? compareVal(x, y) : 0
+      }
+      a.sort(byId)
+      b.sort(byId)
+      const n = Math.min(a.length, b.length)
+      for (let i = 0; i < n; i++) pair(a[i], b[i], key, true)
+      for (const d of a.slice(n)) alone('onlySource', d, key, true)
+      for (const d of b.slice(n)) alone('onlyTarget', d, key, true)
+    }
+
+    let slice = performance.now()
+    const breathe = async (): Promise<void> => {
+      job.check()
+      sum.sourceCount = counted.source
+      sum.targetCount = counted.target
+      job.update({ done: counted.source + counted.target, message: progressText(sum) })
+      if (waiting.length >= LOOKUPS) await settleWaiting()
+      if (this.pool.crowded) await this.pool.relieve()
+      await macrotask()
+      slice = performance.now()
+    }
+    const next = async (side: SortedSide): Promise<Group | null> => {
+      for (;;) {
+        const g = side.take()
+        if (g !== WAIT) return g
+        await Promise.race([side.fill(), stopped])
+        job.check()
+      }
+    }
+
+    try {
+      // Both sides must have answered before anything is recorded (see the second attempt in runCompare).
+      await Promise.race([Promise.all([src.side.fill(), tgt.side.fill()]), stopped])
+      let s = await next(src.side)
+      let t = await next(tgt.side)
+      for (let n = 0; s || t; n++) {
+        if (!s && src.side.limited) break
+        const c = s && t ? compareKeys(s.key, t.key) : s ? -1 : 1
+        const left = c <= 0 ? s : null
+        const right = c >= 0 ? t : null
+        if (left) counted.source += left.count
+        if (right) counted.target += right.count
+        if (left?.count === 1 && right?.count === 1 && !left.cut) pair(left.docs[0], right.docs[0], left.key)
+        else alignGroups(left, right)
+        if (left) {
+          const g = src.side.take()
+          s = g === WAIT ? await next(src.side) : g
+        }
+        if (right) {
+          const g = tgt.side.take()
+          t = g === WAIT ? await next(tgt.side) : g
+        }
+        if (((n & 31) === 0 && performance.now() - slice > SLICE_MS) || waiting.length >= LOOKUPS) await breathe()
+      }
+      job.check()
+      if (src.side.limited) sum.sampled = true
+      if (noLists)
+        for (const which of ['source', 'target'] as const) {
+          const lists = { $or: listPaths(st.fields[which]).map((p) => ({ [p]: { $type: 'array' } })) }
+          for await (const d of rawFind(st.collection(which), { $and: [st.side(which).filter, lists] })) {
+            job.check()
+            odd(which)(Buffer.from(d), [], 'list')
+          }
+        }
+      await settleWaiting()
+    } catch (e) {
+      // Closing the cursors is how a running query is stopped; its error is not the reason.
+      job.check()
+      throw e
+    } finally {
+      job.signal.removeEventListener('abort', stop)
+      await Promise.all([src.side.close(), tgt.side.close()])
+      for (const l of Object.values(st.lists)) l.seal()
+      if (this.pool.crowded) await this.pool.relieve()
+      sum.sourceCount = counted.source
+      sum.targetCount = counted.target
+    }
   }
 
   summary(jobId: string): CompareSummary {
     const st = this.state(jobId)
-    const s = { ...st.summary, truncated: [...st.summary.truncated] }
-    if (s.state === 'running') s.ms = Date.now() - st.started
-    return s
+    const s = st.summary
+    const settled = { onlySource: st.settled.onlySource.size, onlyTarget: st.settled.onlyTarget.size, different: st.settled.different.size }
+    return { ...s, settled, outsideFilter: { ...s.outsideFilter }, ms: s.state === 'running' ? Date.now() - st.started : s.ms }
   }
 
-  result(jobId: string, category: CompareCategory, offset: number, limit: number): CompareResultPage {
-    const list = this.state(jobId).entries[category]
-    const o = Math.max(0, Math.floor(offset))
-    return { category, entries: list.slice(o, o + Math.max(1, Math.min(1000, Math.floor(limit)))), stored: list.length, offset: o }
+  async result(jobId: string, category: CompareCategory, offset: number, limit: number, filter?: CompareListFilter): Promise<CompareResultPage> {
+    const st = this.state(jobId)
+    const list = st.lists[category]
+    const from = Math.max(0, Math.floor(offset))
+    const n = Math.max(1, Math.min(1000, Math.floor(limit)))
+    const entries: CompareEntry[] = []
+    const add = (portion: { index: number; rec: Rec }[]): void => {
+      for (const { index, rec } of portion) if (entries.length < n) entries.push(st.entry(category, index, st.current(category, index, rec)))
+    }
+    if (!filter || !st.matcher(filter)) {
+      if (from < list.count)
+        for await (const portion of list.read(from)) {
+          add(portion)
+          if (entries.length >= n) break
+        }
+      return { category, entries, matched: list.count, offset: from }
+    }
+    const hits = await st.hits(category, filter)
+    for await (const portion of list.pick(hits.subarray(from, from + n))) add(portion)
+    return { category, entries, matched: hits.length, offset: from }
   }
 
-  async docs(jobId: string, key: unknown): Promise<{ source: Doc | null; target: Doc | null }> {
-    const req = this.state(jobId).summary.request
-    const read = (side: CompareSide): Promise<Doc | null> =>
-      this.mgr
-        .get(side.connId)
-        .db(side.db)
-        .collection(side.coll)
-        .findOne({ [req.key]: key } as Filter<Document>, RAW_TYPES) as Promise<Doc | null>
-    const [source, target] = await Promise.all([read(req.source), read(req.target)])
-    return { source, target }
+  details(jobId: string, category: CompareCategory, index: number): Promise<CompareDetails> {
+    return details(this.state(jobId), category, index)
+  }
+
+  refresh(jobId: string, category: CompareCategory, index: number): Promise<CompareEntry> {
+    return refresh(this.state(jobId), category, index)
+  }
+
+  structure(jobId: string): Promise<CompareStructure> {
+    return compareStructure(this.state(jobId))
+  }
+
+  startExport(req: CompareExportRequest): string {
+    const st = this.ready(req.jobId)
+    const r = st.request
+    return this.runner.run(`Export differences ${r.source.db}.${r.source.coll} ⇄ ${r.target.db}.${r.target.coll}`, (job) => exportDifferences(job, st, req))
   }
 
   // -------------------------------------------------------------------------
-  // Sync
+  // Writing
   // -------------------------------------------------------------------------
 
-  private sides(st: CompareState, direction: SyncRequest['direction']): Sides {
-    const r = st.summary.request
-    return direction === 'sourceToTarget'
-      ? { from: r.source, into: r.target, missing: st.entries.onlySource, extra: st.entries.onlyTarget }
-      : { from: r.target, into: r.source, missing: st.entries.onlyTarget, extra: st.entries.onlySource }
-  }
-
-  private collection(side: CompareSide): Collection<Document> {
-    return this.mgr.get(side.connId).db(side.db).collection(side.coll)
-  }
-
-  private ready(req: SyncRequest): { st: CompareState; sides: Sides } {
-    const st = this.state(req.compareJobId)
+  private ready(jobId: string): CompareState {
+    const st = this.state(jobId)
     if (st.summary.state !== 'done') throw new Error('The comparison has not finished successfully')
-    if (st.syncing) throw new Error('A sync of this comparison is already running')
-    return { st, sides: this.sides(st, req.direction) }
+    if (st.busy) throw new Error('A sync of this comparison is already running')
+    return st
   }
 
-  private async fetch(coll: Collection<Document>, key: string, entries: CompareEntry[]): Promise<Map<string, Doc>> {
-    const docs = (await coll.find({ [key]: { $in: entries.map((e) => e.key) } } as Filter<Document>, RAW_TYPES).toArray()) as Doc[]
-    return new Map(docs.map((d) => [keyId(keyOf(d, key)), d]))
+  private writable(jobId: string, direction: SyncRequest['direction'], what: string): CompareState {
+    const st = this.ready(jobId)
+    const into = st.side(direction === 'sourceToTarget' ? 'target' : 'source')
+    if (st.summary.sameCollection) throw new Error('Source and target are the same collection; there is nothing to sync')
+    this.mgr.get(st.request.source.connId)
+    this.mgr.get(st.request.target.connId)
+    this.mgr.assertWritable?.(into.connId, `${what} ${into.db}.${into.coll}`)
+    return st
   }
 
-  /** Dry run: counts plus the first operations, computed from the stored results and the current documents. */
-  async plan(req: SyncRequest): Promise<SyncPlan> {
-    const { st, sides } = this.ready(req)
-    const r = st.summary.request
-    const ns = (s: CompareSide): SyncPlan['into'] => ({ connId: s.connId, db: s.db, coll: s.coll })
-    const plan: SyncPlan = {
-      from: ns(sides.from),
-      into: ns(sides.into),
-      inserts: req.insertMissing ? sides.missing.length : 0,
-      deletes: req.deleteExtra ? sides.extra.length : 0,
-      updates: req.overwrite !== 'none' ? st.entries.different.length : 0,
-      sample: [],
-      truncated: false,
-      cap: ENTRY_CAP
+  async apply(req: ApplyRequest): Promise<CompareEntry> {
+    const st = this.writable(req.jobId, req.direction, 'changing documents in')
+    st.busy = true
+    try {
+      return await applyFields(st, req, this.recorders)
+    } finally {
+      st.busy = false
     }
-    const t = st.summary.truncated
-    const missingCat: CompareCategory = req.direction === 'sourceToTarget' ? 'onlySource' : 'onlyTarget'
-    const extraCat: CompareCategory = req.direction === 'sourceToTarget' ? 'onlyTarget' : 'onlySource'
-    plan.truncated = (plan.inserts > 0 && t.includes(missingCat)) || (plan.deletes > 0 && t.includes(extraCat)) || (plan.updates > 0 && t.includes('different'))
-    const push = (o: SyncOperation): boolean => plan.sample.length < PLAN_SAMPLE && !!plan.sample.push(o)
-    if (req.insertMissing) for (const e of sides.missing) if (!push({ op: 'insert', key: e.key })) break
-    if (req.deleteExtra) for (const e of sides.extra) if (!push({ op: 'delete', key: e.key })) break
-    const room = PLAN_SAMPLE - plan.sample.length
-    if (req.overwrite !== 'none' && room > 0) {
-      const batch = st.entries.different.slice(0, room)
-      const [from, into] = await Promise.all([this.fetch(this.collection(sides.from), r.key, batch), this.fetch(this.collection(sides.into), r.key, batch)])
-      for (const e of batch) {
-        const f = from.get(keyId(e.key))
-        const i = into.get(keyId(e.key))
-        if (!f || !i) continue
-        const d = diffDocs(projectDoc(f, r.fields, r.ignore), projectDoc(i, r.fields, r.ignore))
-        if (!d.total) continue
-        const u = req.overwrite === 'set' ? setUpdate(f, i, d.diffs) : null
-        push(u ? { op: 'update', key: e.key, update: u } : { op: 'replace', key: e.key })
-      }
-    }
-    return plan
+  }
+
+  /** Dry run: exactly what a sync would write. */
+  plan(req: SyncRequest): Promise<SyncPlan> {
+    return planSync(this.ready(req.compareJobId), req)
   }
 
   startSync(req: SyncRequest): string {
-    const { st, sides } = this.ready(req)
     if (!req.insertMissing && !req.deleteExtra && req.overwrite === 'none') throw new Error('Choose at least one sync action')
-    this.mgr.get(sides.from.connId)
-    this.mgr.get(sides.into.connId)
-    this.mgr.assertWritable?.(sides.into.connId, `syncing into ${sides.into.db}.${sides.into.coll}`)
-    st.syncing = true
-    st.summary.stale = true
-    const title = `Sync ${sides.from.db}.${sides.from.coll} → ${sides.into.db}.${sides.into.coll}`
-    return this.run(
-      title,
-      (job) => this.runSync(job, st, sides, req),
-      () => (st.syncing = false)
+    const st = this.writable(req.compareJobId, req.direction, 'syncing into')
+    const s2t = req.direction === 'sourceToTarget'
+    const [from, into] = [st.side(s2t ? 'source' : 'target'), st.side(s2t ? 'target' : 'source')]
+    const result = emptyResult()
+    st.busy = true
+    const id = this.runner.run(
+      `Sync ${from.db}.${from.coll} → ${into.db}.${into.coll}`,
+      (job) => this.runSyncOf(job, st, req, result),
+      () => (st.busy = false)
     )
+    this.keepResult(id, result)
+    return id
   }
 
-  private async runSync(job: Job, st: CompareState, sides: Sides, req: SyncRequest): Promise<string> {
-    const r = st.summary.request
-    const key = r.key
-    const from = this.collection(sides.from)
-    const into = this.collection(sides.into)
-    const total = (req.insertMissing ? sides.missing.length : 0) + (req.deleteExtra ? sides.extra.length : 0) + (req.overwrite !== 'none' ? st.entries.different.length : 0)
-    const n = { inserted: 0, deleted: 0, replaced: 0, updated: 0, skipped: 0, failed: 0 }
-    let done = 0
-    job.update({ total, done: 0 })
-    const into1 = `${sides.into.db}.${sides.into.coll}`
-    const errors = { logged: 0 }
-    const history = this.recorders?.forConn(sides.into.connId)?.begin(sides.into.db, sides.into.coll, 'sync', `Sync from ${sides.from.db}.${sides.from.coll}`) ?? null
-    /** Change History entries parallel to a batch's operations (null = nothing to record). */
-    const record = (entries: (ChangeEntry | null)[], failed: Set<number>): void => {
-      history?.add(entries.filter((e, i): e is ChangeEntry => !!e && !failed.has(i)))
+  private async runSyncOf(job: Job, st: CompareState, req: SyncRequest, result: SyncResult): Promise<string> {
+    const into = st.side(req.direction === 'sourceToTarget' ? 'target' : 'source')
+    st.summary.stale = true
+    try {
+      await runSync(job, st, req, result, this.recorders)
+    } finally {
+      job.problems = result.refused + result.changed
     }
-
-    const write = async (ops: AnyBulkWriteOperation<Document>[], keys: unknown[]): Promise<{ inserted: number; deleted: number; matched: number; failed: Set<number> }> => {
-      const failed = new Set<number>()
-      if (!ops.length) return { inserted: 0, deleted: 0, matched: 0, failed }
-      try {
-        const res = await into.bulkWrite(ops, { ordered: false })
-        return { inserted: res.insertedCount, deleted: res.deletedCount, matched: res.matchedCount, failed }
-      } catch (e) {
-        if (!(e instanceof MongoBulkWriteError)) throw e
-        const list = Array.isArray(e.writeErrors) ? e.writeErrors : [e.writeErrors]
-        n.failed += list.length
-        for (const w of list) {
-          failed.add(w.index)
-          if (errors.logged++ < 200) job.addLog(`Failed for key ${keyText(keys[w.index])}: ${w.errmsg ?? 'write error'}`)
-        }
-        return { inserted: e.insertedCount, deleted: e.deletedCount, matched: e.matchedCount, failed }
-      }
-    }
-    const step = (k: number, what: string): void => {
-      done += k
-      job.update({ done, message: `${what}… ${fmt(done)} / ${fmt(total)}` })
-    }
-
-    if (req.insertMissing && sides.missing.length) {
-      for (let i = 0; i < sides.missing.length; i += BATCH) {
-        job.signal.throwIfAborted()
-        const batch = sides.missing.slice(i, i + BATCH)
-        const [docs, existing] = await Promise.all([this.fetch(from, key, batch), this.fetch(into, key, batch)])
-        const ops: AnyBulkWriteOperation<Document>[] = []
-        const keys: unknown[] = []
-        for (const e of batch) {
-          const id = keyId(e.key)
-          const d = docs.get(id)
-          if (!d) {
-            n.skipped++
-            job.addLog(`Skipped insert of ${keyText(e.key)}: no longer in the source`)
-          } else if (existing.has(id)) {
-            n.skipped++
-            job.addLog(`Skipped insert of ${keyText(e.key)}: already exists in ${into1}`)
-          } else {
-            ops.push({ insertOne: { document: d } })
-            keys.push(e.key)
-          }
-        }
-        const res = await write(ops, keys)
-        n.inserted += res.inserted
-        record(ops.map((o) => ('insertOne' in o ? { op: 'insert', after: o.insertOne.document as Doc } : null)), res.failed)
-        step(batch.length, 'Inserting')
-      }
-      job.addLog(`Inserted ${plural(n.inserted, 'document')} into ${into1}`)
-    }
-
-    if (req.deleteExtra && sides.extra.length) {
-      for (let i = 0; i < sides.extra.length; i += BATCH) {
-        job.signal.throwIfAborted()
-        const batch = sides.extra.slice(i, i + BATCH)
-        const [present, doomed] = await Promise.all([this.fetch(from, key, batch), history ? this.fetch(into, key, batch) : new Map<string, Doc>()])
-        const ops: AnyBulkWriteOperation<Document>[] = []
-        const keys: unknown[] = []
-        const before: (ChangeEntry | null)[] = []
-        for (const e of batch) {
-          if (present.has(keyId(e.key))) {
-            n.skipped++
-            job.addLog(`Skipped delete of ${keyText(e.key)}: it now exists on the other side`)
-          } else {
-            ops.push({ deleteOne: { filter: { [key]: e.key } } })
-            keys.push(e.key)
-            const d = doomed.get(keyId(e.key))
-            before.push(d ? { op: 'delete', before: d } : null)
-          }
-        }
-        const res = await write(ops, keys)
-        n.deleted += res.deleted
-        record(before, res.failed)
-        step(batch.length, 'Deleting')
-      }
-      job.addLog(`Deleted ${plural(n.deleted, 'document')} from ${into1}`)
-    }
-
-    if (req.overwrite !== 'none' && st.entries.different.length) {
-      const list = st.entries.different
-      for (let i = 0; i < list.length; i += BATCH) {
-        job.signal.throwIfAborted()
-        const batch = list.slice(i, i + BATCH)
-        const [fromDocs, intoDocs] = await Promise.all([this.fetch(from, key, batch), this.fetch(into, key, batch)])
-        const ops: AnyBulkWriteOperation<Document>[] = []
-        const keys: unknown[] = []
-        const before: Doc[] = []
-        let replaces = 0
-        for (const e of batch) {
-          const f = fromDocs.get(keyId(e.key))
-          const t = intoDocs.get(keyId(e.key))
-          if (!f || !t) {
-            n.skipped++
-            job.addLog(`Skipped ${keyText(e.key)}: no longer on ${!f ? 'the side copied from' : into1}`)
-            continue
-          }
-          const d = diffDocs(projectDoc(f, r.fields, r.ignore), projectDoc(t, r.fields, r.ignore))
-          if (!d.total) {
-            n.skipped++
-            continue
-          }
-          const u = req.overwrite === 'set' ? setUpdate(f, t, d.diffs) : null
-          if (u && !Object.keys(u).length) {
-            n.skipped++
-            continue
-          }
-          if (u) ops.push({ updateOne: { filter: { _id: t._id } as Filter<Document>, update: u } })
-          else {
-            if (req.overwrite === 'set') job.addLog(`Replaced ${keyText(e.key)} entirely: a field name cannot be used in $set`)
-            const replacement: Doc = { ...f }
-            if (key !== '_id') delete replacement._id
-            ops.push({ replaceOne: { filter: { _id: t._id } as Filter<Document>, replacement } })
-            replaces++
-          }
-          keys.push(e.key)
-          before.push(t)
-        }
-        const res = await write(ops, keys)
-        if (history) await recordUpdated(into, history, before.filter((_, k) => !res.failed.has(k)), req.overwrite === 'set' ? 'update' : 'replace').catch(() => {})
-        // matched counts both kinds; attribute replacements first.
-        const rep = Math.min(replaces, res.matched)
-        n.replaced += rep
-        n.updated += res.matched - rep
-        step(batch.length, 'Overwriting')
-      }
-      job.addLog(`Overwrote ${plural(n.replaced + n.updated, 'document')} in ${into1}${n.updated && n.replaced ? ` (${fmt(n.updated)} with $set, ${fmt(n.replaced)} replaced)` : ''}`)
-    }
-
-    if (history?.truncated) job.addLog(`Change History kept the first ${fmt(history.cap)} changed documents only`)
-    job.update({ done: total })
-    const parts: string[] = []
-    if (req.insertMissing) parts.push(`${fmt(n.inserted)} inserted`)
-    if (req.deleteExtra) parts.push(`${fmt(n.deleted)} deleted`)
-    if (req.overwrite !== 'none') parts.push(`${fmt(n.replaced + n.updated)} overwritten`)
-    if (n.skipped) parts.push(`${fmt(n.skipped)} skipped`)
-    if (n.failed) parts.push(`${fmt(n.failed)} failed`)
-    const text = `Synced ${into1}: ${parts.join(', ')}`
+    const text = `Synced ${into.db}.${into.coll}: ${resultText(req, result)}`
     job.addLog(text)
     return text
   }
+
+  private keepResult(id: string, r: SyncResult): void {
+    this.syncResults.set(id, r)
+    if (this.syncResults.size > 50) this.syncResults.delete(this.syncResults.keys().next().value!)
+  }
+
+  syncResult(jobId: string): SyncResult {
+    const r = this.syncResults.get(jobId)
+    if (!r) throw new Error('This sync is no longer available')
+    return r
+  }
+
+  // -------------------------------------------------------------------------
+  // Several collections
+  // -------------------------------------------------------------------------
+
+  startSet(req: CompareSetRequest): string {
+    const set = this.sets.open(req)
+    const id = this.runner.run(set.title, (job) => this.sets.run(job, set))
+    this.sets.keep(id, set)
+    return id
+  }
+
+  setSummary(jobId: string): CompareSetSummary {
+    return this.sets.summary(jobId, (id) => this.summary(id))
+  }
+
+  async setPlan(req: SetSyncRequest): Promise<SyncPlan[]> {
+    const { setJobId: _, jobIds, ...o } = req
+    const out: SyncPlan[] = []
+    for (const id of jobIds) out.push(await planSync(this.ready(id), { ...o, compareJobId: id }))
+    return out
+  }
+
+  startSetSync(req: SetSyncRequest): string {
+    const { setJobId, jobIds, ...o } = req
+    if (!jobIds.length) throw new Error('Choose at least one pair of collections')
+    if (!o.insertMissing && !o.deleteExtra && o.overwrite === 'none') throw new Error('Choose at least one sync action')
+    const states = jobIds.map((id) => this.writable(id, o.direction, 'syncing into'))
+    for (const st of states) st.busy = true
+    const result = emptyResult()
+    const id = this.runner.run(
+      this.sets.syncTitle(setJobId, o.direction, states.length),
+      (job) => this.sets.sync(job, states, o, result),
+      () => states.forEach((st) => (st.busy = false))
+    )
+    this.keepResult(id, result)
+    return id
+  }
 }
 
-function progressText(s: CompareCounts): string {
-  return `${plural(s.sourceCount + s.targetCount, 'document')} compared — ${fmt(s.different)} different, ${fmt(s.onlySource)} only in source, ${fmt(s.onlyTarget)} only in target, ${fmt(s.identical)} identical`
-}
+const EMPTY_DOC = Buffer.from([5, 0, 0, 0, 0])
+const EMPTY_HASH = Buffer.alloc(20)
 
 type Handlers = { [K in keyof CompareApi]: (...args: Parameters<CompareApi[K]>) => Promise<ReturnType<CompareApi[K]>> | ReturnType<CompareApi[K]> }
 
@@ -667,10 +611,19 @@ export function compareHandlers(c: Comparisons): Handlers {
   return {
     compareStart: (req) => c.start(req),
     compareSummary: (jobId) => c.summary(jobId),
-    compareResult: (jobId, category, offset, limit) => c.result(jobId, category, offset, limit),
-    compareDocs: (jobId, key) => c.docs(jobId, key),
+    compareResult: (jobId, category, offset, limit, filter) => c.result(jobId, category, offset, limit, filter),
+    compareDetails: (jobId, category, index) => c.details(jobId, category, index),
+    compareRefresh: (jobId, category, index) => c.refresh(jobId, category, index),
+    compareApply: (req) => c.apply(req),
+    compareStructure: (jobId) => c.structure(jobId),
+    compareExport: (req) => c.startExport(req),
     compareSyncPlan: (req) => c.plan(req),
     compareSyncStart: (req) => c.startSync(req),
+    compareSyncResult: (jobId) => c.syncResult(jobId),
+    compareSetStart: (req) => c.startSet(req),
+    compareSetSummary: (jobId) => c.setSummary(jobId),
+    compareSetPlan: (req) => c.setPlan(req),
+    compareSetSyncStart: (req) => c.startSetSync(req),
     compareCancel: (jobId) => c.cancel(jobId),
     compareDispose: (jobId) => c.dispose(jobId)
   }

@@ -21,8 +21,8 @@ export function toSavedJob(j: TaskJobInput, configOf: (connId: string) => string
     case 'reschema':
       return { kind: 'reschema', request: swap(j.request) }
     case 'compareSync': {
-      const { compare, sync, dryRun } = j.request
-      return { kind: 'compareSync', request: { compare: { ...compare, source: swap(compare.source), target: swap(compare.target) }, sync: { ...sync }, dryRun } }
+      const { compare, sync, dryRun, set } = j.request
+      return { kind: 'compareSync', request: { compare: { ...compare, source: swap(compare.source), target: swap(compare.target) }, sync: { ...sync }, dryRun, ...(set && { set }) } }
     }
     case 'mask': {
       const t = j.request.target
@@ -58,8 +58,8 @@ export function toLiveJob(j: TaskJob, connOf: (configId: string) => string): Tas
     case 'reschema':
       return { kind: 'reschema', request: swap(j.request) }
     case 'compareSync': {
-      const { compare, sync, dryRun } = j.request
-      return { kind: 'compareSync', request: { compare: { ...compare, source: swap(compare.source), target: swap(compare.target) }, sync: { ...sync }, dryRun } }
+      const { compare, sync, dryRun, set } = j.request
+      return { kind: 'compareSync', request: { compare: { ...compare, source: swap(compare.source), target: swap(compare.target) }, sync: { ...sync }, dryRun, ...(set && { set }) } }
     }
     case 'mask': {
       const t = j.request.target

@@ -12,6 +12,7 @@ import { showMenu } from '../ContextMenu'
 import { Icon } from '../Icon'
 import { confirmDialog } from '../Modal'
 import { FilterBox, fmt, JobStrip, PairsPreview, parseConstant, parsedFilter, plural, useDebounced, useJob, useSampledFields } from './common'
+import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { maskingApi } from './maskingClient'
 import './masking.css'
 
@@ -492,6 +493,14 @@ export function ReschemaView({ tab }: { tab: ToolTab }): ReactElement {
         <span className="spacer" />
         <button className="btn small" onClick={() => void runDry()} disabled={!ops.length || !!problem || filter === undefined || dryBusy} title="Count the documents that would change and the conversions that would fail">
           <Icon name="count" size={13} /> Dry run
+        </button>
+        <button
+          className="btn small"
+          onClick={() => void openSaveTaskDialog({ kind: 'reschema', request: { ...request(ops), batchSize: batched ? Math.max(1, batchSize) : 0 } }, `Restructure ${db}.${coll}`)}
+          disabled={!ops.length || !!problem || filter === undefined}
+          title="Save these operations to run them again or on a schedule"
+        >
+          <Icon name="tasks" size={13} /> Save as task…
         </button>
         <button className="btn small primary" onClick={() => void apply()} disabled={!ops.length || !!problem || filter === undefined || running || dryBusy} title={problem?.message ?? 'Run the update on the collection'}>
           <Icon name="play" size={13} /> Apply…

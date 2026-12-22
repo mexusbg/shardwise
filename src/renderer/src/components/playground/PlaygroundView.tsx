@@ -13,6 +13,7 @@ import { PlaygroundEditor } from './PlaygroundEditor'
 import { ConsoleView, fmtMs, ResultView, resultSummary } from './PlaygroundResults'
 import type { ResultPane } from './PlaygroundResults'
 import { generateCodeDialog } from '../ai/AiActions'
+import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { baseName, draftKey, saveScript, SCRIPT_FILTERS } from './saveScript'
 import './playground.css'
 
@@ -181,6 +182,10 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
 
   const save = (): void => void saveScript(tab.id)
   const saveAs = (): void => void saveScript(tab.id, true)
+  const saveTask = (): void => {
+    const t = getPlayground(tab.id)
+    if (t?.code.trim()) void openSaveTaskDialog({ kind: 'script', request: { connId: t.connId, db: t.db, code: t.code, language: t.language, timeoutMS } }, t.title)
+  }
 
   const open = async (): Promise<void> => {
     const paths = await api.openFile({ title: 'Open script', filters: SCRIPT_FILTERS })
@@ -331,6 +336,9 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
         </button>
         <button className="btn ghost small" onClick={() => saveAs()} title={withShortcut('Save As…', 'playground.saveAs')}>
           Save As…
+        </button>
+        <button className="btn ghost small" onClick={saveTask} disabled={!live || !tab.code.trim()} title="Save this script to run it again or on a schedule">
+          <Icon name="tasks" size={13} /> Save as task…
         </button>
         <span className="pg-sep" />
         <button className="btn ghost small" onClick={() => void generateCode()} disabled={!live || tab.running} title="Describe a script and let Claude write it (inserted, not run)">

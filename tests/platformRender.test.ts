@@ -61,3 +61,49 @@ describe('authentication tab', () => {
     expect(raw).not.toContain('Mechanism<')
   })
 })
+
+describe('tasks', () => {
+  const schedule = { kind: 'monthly', on: { type: 'day', day: 31 }, time: '09:00' }
+  const script = { kind: 'script', request: { configId: 'z', db: 'shop', code: '// nightly\ndb.items.find()', language: 'javascript', timeoutMS: 0 } }
+
+  it('describes every kind of job in one line', async () => {
+    const { describe: line } = await renderer<{ describe: (j: unknown) => string }>('components/tasks/describeTask')
+    expect(line(script)).toBe('shop · db.items.find()')
+    expect(line({ kind: 'reschema', request: { db: 'a', coll: 'b', filter: { x: 1 }, ops: [{}] } })).toBe('a.b · 1 change · with filter')
+  })
+
+  it('import: shows what is in the file, asks for connections and an agreement', async () => {
+    const { TaskImportForm } = await renderer<{ TaskImportForm: unknown }>('components/tasks/TaskImportDialog')
+    const out = html(
+      h(TaskImportForm, {
+        path: 'x.json',
+        onClose: () => {},
+        preview: {
+          tasks: [
+            { name: 'S', job: script, schedule, deletes: null, connections: ['z'], sqlConnections: [] },
+            { name: 'D', job: { kind: 'reschema', request: { db: 'a', coll: 'b', filter: {}, ops: [] } }, schedule: { kind: 'none' }, deletes: 'changes the fields', connections: ['z'], sqlConnections: [] }
+          ],
+          connections: [{ id: 'z', name: 'Production', match: null }],
+          sqlConnections: [],
+          problems: ['Task 3 has no name']
+        }
+      })
+    )
+    expect(out).toMatch(/Read the script/)
+    expect(out).toMatch(/Production/)
+    expect(out).toMatch(/Choose a connection for each name/)
+    expect(out).toMatch(/“D” deletes or overwrites data on every run/)
+    expect(out).toMatch(/Left out: Task 3 has no name/)
+  })
+
+  it('the tree reads again only what a run may have changed', async () => {
+    const { staleInTree } = await renderer<{ staleInTree: (w: unknown, s: unknown) => unknown }>('components/tasks/treeRefresh')
+    const { dbKey } = await renderer<{ dbKey: (a: string, b: string) => string }>('state/store')
+    const live = { c1: { connId: 'c1', configId: 'A', databases: [{ name: 'x' }, { name: 'y' }] }, c2: { connId: 'c2', configId: 'B', databases: [] } }
+    const collections = { [dbKey('c1', 'x')]: [], [dbKey('c1', 'y')]: [] }
+    expect(staleInTree([{ configId: 'A', db: 'x' }], { live, collections })).toEqual([{ connId: 'c1', dbs: ['x'] }])
+    expect(staleInTree([{ configId: 'A', db: null }], { live, collections })).toEqual([{ connId: 'c1', dbs: ['x', 'y'] }])
+    expect(staleInTree([{ configId: 'A', db: 'new' }], { live, collections })).toEqual([{ connId: 'c1', dbs: [] }])
+    expect(staleInTree([{ configId: 'C', db: 'x' }], { live, collections })).toEqual([])
+  })
+})

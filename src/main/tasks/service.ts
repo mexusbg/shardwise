@@ -4,13 +4,10 @@ import { dirname, join } from 'path'
 import type { ConnectResult, JobProgress } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
-import { deletesTargetData } from '@shared/copyApi'
 import { advanceSchedule, followsClock, nextRunAfter, validateSchedule } from '@shared/taskSchedule'
-import { chainLoops, isConnectionError, repeatable, taskTargets } from '@shared/taskRules'
+import { chainLoops, deletesText, isConnectionError, repeatable, taskTargets } from '@shared/taskRules'
 import { MAX_RETRIES, MAX_RETRY_PAUSE_S } from '@shared/tasksApi'
-import type { SyncRequest } from '@shared/compareApi'
-import type { CopyRequest } from '@shared/copyApi'
-import type { ScriptRequest, Task, TaskCreate, TaskImportChoice, TaskImportPreview, TaskInfo, TaskJob, TaskJobInput, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
+import type { ScriptRequest, Task, TaskCreate, TaskImportChoice, TaskImportPreview, TaskInfo, TaskJob, TaskJobInput, TaskPatch, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
 import type { Transfers } from '../transfer/jobs'
 import type { Comparisons } from '../compare/compare'
 import type { Migrations } from '../sql/migrations'
@@ -40,7 +37,7 @@ export interface TaskConnections {
 
 export interface TaskRunners {
   transfers: Pick<Transfers, 'startExport' | 'startImport' | 'cancel'>
-  comparisons: Pick<Comparisons, 'start' | 'summary' | 'plan' | 'startSync' | 'cancel' | 'dispose'>
+  comparisons: Pick<Comparisons, 'start' | 'summary' | 'plan' | 'startSync' | 'startSet' | 'setSummary' | 'setPlan' | 'startSetSync' | 'cancel' | 'dispose'>
   migrations: Pick<Migrations, 'startToSql' | 'startFromSql' | 'cancel'>
   masking: Pick<Masking, 'start' | 'reschemaStart' | 'cancel'>
   copies: Pick<Copies, 'start' | 'cancel'>
@@ -83,6 +80,9 @@ interface Active {
   promise: Promise<TaskRunStatus>
 }
 
+/** The job ended, but part of it failed. */
+class Problems extends Error {}
+
 class Cancelled extends Error {
   constructor() {
     super('Cancelled')
@@ -124,11 +124,24 @@ export class TaskService {
         this.tasks = Array.isArray(tasks?.tasks) ? tasks.tasks : []
         this.paused = tasks?.paused === true
         this.runs = runs?.runs && typeof runs.runs === 'object' ? runs.runs : {}
+        if (this.markAgreements()) void this.saveQuietly('tasks')
       })()
       // A failed read (e.g. a locked file) is retried by the next call instead of failing forever.
       this.loading.catch(() => (this.loading = null))
     }
     return this.loading
+  }
+
+  /** Tasks from before the question about deletions: the ones their schedule already ran go on, the others wait for an answer. */
+  private markAgreements(): boolean {
+    let marked = false
+    for (const t of this.tasks) {
+      if (t.agreement || !deletes(jobOf(t))) continue
+      const ran = this.runs[t.id]?.some((r) => (r.trigger === 'schedule' || r.trigger === 'catchUp') && r.status !== 'skipped')
+      t.agreement = t.kind === 'copy' && t.request.destructiveConsent ? 'given' : ran && t.kind !== 'copy' ? 'before' : 'missing'
+      marked = true
+    }
+    return marked
   }
 
   private save(which: 'tasks' | 'runs'): Promise<void> {
@@ -216,9 +229,10 @@ export class TaskService {
 
   async create(input: TaskCreate): Promise<TaskInfo> {
     await this.load()
-    const { job, ...settings } = input
+    const { job, agreeToDelete, ...settings } = input
     this.checkSettings(settings, null)
-    if (job.kind === 'copy') assertCopyConsent(job.request)
+    const what = deletesText(job)
+    if (what && !agreeToDelete) throw new Error(askFirst(what))
     const saved = toSavedJob(job, (connId) => this.o.connections.config(connId).id)
     const now = new Date()
     const t = {
@@ -229,6 +243,7 @@ export class TaskService {
       id: randomUUID(),
       createdAt: now,
       updatedAt: now,
+      agreement: what ? 'given' : undefined,
       nextRunAt: settings.enabled ? nextRunAfter(settings.schedule, now) : null
     } as Task
     this.tasks.push(t)
@@ -237,9 +252,14 @@ export class TaskService {
     return this.info(t)
   }
 
-  async update(id: string, patch: Partial<TaskSettings>): Promise<TaskInfo> {
+  async update(id: string, patch: TaskPatch): Promise<TaskInfo> {
     await this.load()
     const t = this.find(id)
+    const what = deletes(jobOf(t))
+    // Pausing a task or moving it to a folder is always possible.
+    const harmless = Object.entries(patch).every(([k, v]) => k === 'folder' || (k === 'enabled' && v === false))
+    if (what && t.agreement !== 'given' && !patch.agreeToDelete && !harmless) throw new Error(askFirst(what))
+    if (what && patch.agreeToDelete) t.agreement = 'given'
     const next: TaskSettings = {
       name: patch.name ?? t.name,
       schedule: patch.schedule ?? t.schedule,
@@ -264,7 +284,7 @@ export class TaskService {
     const src = this.find(id)
     const now = new Date()
     // The copy starts disabled so a scheduled task does not suddenly run twice; the codec round trip keeps BSON values.
-    const t = { ...(decodeIpc(encodeIpc(src)) as Task), id: randomUUID(), name: `${src.name} (copy)`, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now } as Task
+    const t = { ...(decodeIpc(encodeIpc(src)) as Task), id: randomUUID(), name: `${src.name} (copy)`, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now, agreement: src.agreement === 'before' ? 'missing' : src.agreement } as Task
     this.tasks.splice(this.tasks.indexOf(src) + 1, 0, t)
     await this.save('tasks')
     this.changed(null)
@@ -432,7 +452,7 @@ export class TaskService {
       if (status === 'success' || !stopOnError || this.queue !== q) continue
       for (const rest of q.waiting.splice(0)) {
         const w = this.tasks.find((x) => x.id === rest)
-        if (w) this.skip(w, 'manual', `Skipped: “${t.name}” ${status === 'cancelled' ? 'was cancelled' : 'failed'} before it`)
+        if (w) this.skip(w, 'manual', `Skipped: “${t.name}” ${status === 'cancelled' ? 'was cancelled' : status === 'problems' ? 'had problems' : 'failed'} before it`)
       }
     }
   }
@@ -474,9 +494,9 @@ export class TaskService {
       try {
         summary = await this.attempts(t, a)
       } catch (e) {
-        status = a.cancelled || e instanceof Cancelled ? 'cancelled' : 'error'
+        status = a.cancelled || e instanceof Cancelled ? 'cancelled' : e instanceof Problems ? 'problems' : 'error'
         summary = status === 'cancelled' ? 'Cancelled' : (e as Error)?.message || String(e)
-        a.log.push(status === 'cancelled' ? 'Cancelled' : `Error: ${summary}`)
+        a.log.push(status === 'cancelled' ? 'Cancelled' : status === 'problems' ? `Finished with problems: ${summary}` : `Error: ${summary}`)
       }
       const done: TaskRun = { ...run, status, summary, endedAt: new Date(), log: a.log.slice(-MAX_LOG_LINES) }
       this.active.delete(t.id)
@@ -509,7 +529,7 @@ export class TaskService {
         return n > 1 ? `${text} (try ${n})` : text
       } catch (e) {
         const message = (e as Error)?.message || String(e)
-        if (a.cancelled || e instanceof Cancelled || n > times || !isConnectionError(message)) throw e
+        if (a.cancelled || e instanceof Cancelled || e instanceof Problems || n > times || !isConnectionError(message)) throw e
         if (a.began && !repeatable(jobOf(t))) throw new Error(`${message}. Not tried again: the job had begun, and a second try could write twice`)
         a.log.push(`Connection problem: ${message}`)
         this.step(a, `Try ${n + 1} of ${times + 1} in ${t.retry!.pauseSeconds} s…`)
@@ -533,10 +553,10 @@ export class TaskService {
 
   private notifyDone(t: Task, run: TaskRun): void {
     const ok = run.status === 'success'
-    if (run.status !== 'success' && run.status !== 'error') return
+    if (run.status !== 'success' && run.status !== 'problems' && run.status !== 'error') return
     if (ok ? !t.notify.success : !t.notify.failure) return
     try {
-      this.o.notify?.({ taskId: t.id, ok, title: ok ? `Task “${t.name}” finished` : `Task “${t.name}” failed`, body: run.summary })
+      this.o.notify?.({ taskId: t.id, ok, title: `Task “${t.name}” ${ok ? 'finished' : run.status === 'problems' ? 'finished with problems' : 'failed'}`, body: run.summary })
     } catch {
       // A failing notifier must not break the run bookkeeping.
     }
@@ -549,6 +569,9 @@ export class TaskService {
   }
 
   private async execute(t: Task, a: Active): Promise<string> {
+    // Nobody is there to ask: what the user did not agree to is not done.
+    const what = deletes(jobOf(t))
+    if (what && (t.agreement ?? 'missing') === 'missing') throw new Error(`Not run. ${askFirst(what)}`)
     const opened: string[] = []
     const conns = new Map<string, string>()
     try {
@@ -646,43 +669,59 @@ export class TaskService {
     const tCancel = (id: string): void => transfers.cancel(id)
     switch (j.kind) {
       case 'export':
-        return (await this.job(a, 'Exporting…', () => transfers.startExport(j.request, a.run.taskId), tCancel)).message ?? 'Export finished'
+        return outcome(await this.job(a, 'Exporting…', () => transfers.startExport(j.request, a.run.taskId), tCancel), 'Export finished')
       case 'import':
-        return (await this.job(a, 'Importing…', () => transfers.startImport(j.request), tCancel)).message ?? 'Import finished'
+        return outcome(await this.job(a, 'Importing…', () => transfers.startImport(j.request), tCancel), 'Import finished')
       case 'sqlExport':
-        return (await this.job(a, 'Migrating to SQL…', () => migrations.startToSql(j.request), (id) => migrations.cancel(id))).message ?? 'Migration finished'
+        return outcome(await this.job(a, 'Migrating to SQL…', () => migrations.startToSql(j.request), (id) => migrations.cancel(id)), 'Migration finished')
       case 'sqlImport':
-        return (await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id))).message ?? 'Import finished'
+        return outcome(await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id)), 'Import finished')
       case 'mask':
-        return (await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id))).message ?? 'Masking finished'
+        return outcome(await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id)), 'Masking finished')
       case 'reschema':
-        return (await this.job(a, 'Restructuring…', () => masking.reschemaStart(j.request, { batchSize: j.request.batchSize }), (id) => masking.cancel(id))).message ?? 'Restructuring finished'
+        return outcome(await this.job(a, 'Restructuring…', () => masking.reschemaStart(j.request, { batchSize: j.request.batchSize }), (id) => masking.cancel(id)), 'Restructuring finished')
       case 'script':
         return this.script(j.request, a)
-      case 'copy': {
-        // Nobody is there to ask: what the user did not agree to when saving is not done.
-        assertCopyConsent(j.request)
-        const p = await this.job(a, 'Copying…', () => copies.start(j.request), (id) => copies.cancel(id))
-        if (p.problems) throw new Error(`Finished with problems: ${p.message ?? ''}${p.problem ? ` (${p.problem})` : ''}`)
-        return p.message ?? 'Copy finished'
-      }
+      case 'copy':
+        return outcome(await this.job(a, 'Copying…', () => copies.start(j.request), (id) => copies.cancel(id)), 'Copy finished')
       case 'compareSync': {
         const r = j.request
+        const { source, target } = r.compare
         const cCancel = (id: string): void => comparisons.cancel(id)
-        const cmp = await this.job(a, 'Comparing…', () => comparisons.start(r.compare), cCancel)
+        const { source: _s, target: _t, ...base } = r.compare
+        const cmp = await this.job(
+          a,
+          'Comparing…',
+          () => (r.set ? comparisons.startSet({ source: { connId: source.connId, db: source.db }, target: { connId: target.connId, db: target.db }, pairs: r.set.pairs, base }) : comparisons.start(r.compare)),
+          cCancel
+        )
         try {
-          const s = comparisons.summary(cmp.jobId)
-          const counts = `${fmt(s.different)} different, ${fmt(s.onlySource)} only in source, ${fmt(s.onlyTarget)} only in target, ${fmt(s.identical)} identical`
+          const rows = r.set ? comparisons.setSummary(cmp.jobId).rows : []
+          const done = r.set ? rows.filter((x) => x.state === 'done') : [{ jobId: cmp.jobId, counts: comparisons.summary(cmp.jobId) }]
+          const jobIds = done.map((x) => x.jobId!)
+          const s = { different: 0, onlySource: 0, onlyTarget: 0, identical: 0, unpaired: 0 }
+          for (const x of done) for (const k of Object.keys(s) as (keyof typeof s)[]) s[k] += x.counts![k]
+          const counts = `${fmt(s.different)} different, ${fmt(s.onlySource)} only in source, ${fmt(s.onlyTarget)} only in target, ${fmt(s.identical)} identical${s.unpaired ? `, ${fmt(s.unpaired)} groups not paired` : ''}`
           a.log.push(`Compared: ${counts}`)
-          const req: SyncRequest = { ...r.sync, compareJobId: cmp.jobId }
-          if (!req.insertMissing && !req.deleteExtra && req.overwrite === 'none') return `Compared: ${counts}`
-          const plan = await comparisons.plan(req)
-          const planText = `${fmt(plan.inserts)} inserts, ${fmt(plan.updates)} overwrites, ${fmt(plan.deletes)} deletes`
-          a.log.push(`Sync plan: ${planText}${plan.truncated ? ` (only the first ${fmt(plan.cap)} per category)` : ''}`)
-          if (r.dryRun) return `Dry run: ${planText}; nothing written (${counts})`
-          if (!plan.inserts && !plan.updates && !plan.deletes) return `Already in sync (${counts})`
-          const sync = await this.job(a, 'Syncing…', () => comparisons.startSync(req), cCancel)
-          return sync.message ?? `Synced: ${planText}`
+          for (const x of rows) if (x.state === 'source' || x.state === 'target') a.log.push(`Only in the ${x.state}: ${x.source ?? x.target} (not synced; use Copy for whole collections)`)
+          const failed = rows.filter((x) => x.state === 'error')
+          // The pairs that could be compared are still synced; the run ends with problems.
+          const finish = (text: string, problems?: number): string => {
+            if (failed.length) throw new Problems(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error}). ${text}`)
+            if (problems) throw new Problems(text)
+            return text
+          }
+          if (!r.sync.insertMissing && !r.sync.deleteExtra && r.sync.overwrite === 'none') return finish(`Compared: ${counts}`)
+          const plans = r.set ? await comparisons.setPlan({ ...r.sync, setJobId: cmp.jobId, jobIds }) : [await comparisons.plan({ ...r.sync, compareJobId: cmp.jobId })]
+          const sum = (k: 'inserts' | 'updates' | 'deletes'): number => plans.reduce((n, p) => n + p[k], 0)
+          const planText = `${fmt(sum('inserts'))} inserts, ${fmt(sum('updates'))} overwrites, ${fmt(sum('deletes'))} deletes`
+          a.log.push(`Sync plan: ${planText}`)
+          if (r.dryRun) return finish(`Dry run: ${planText}; nothing written (${counts})`)
+          const todo = plans.flatMap((p, i) => (p.inserts || p.updates || p.deletes ? [jobIds[i]] : []))
+          if (!todo.length) return finish(`Already in sync (${counts})`)
+          const sync = await this.job(a, 'Syncing…', () => (r.set ? comparisons.startSetSync({ ...r.sync, setJobId: cmp.jobId, jobIds: todo }) : comparisons.startSync({ ...r.sync, compareJobId: cmp.jobId })), cCancel)
+          // Documents were refused or changed in between: the run must not look like a success.
+          return finish(sync.message ?? `Synced: ${planText}`, sync.problems)
         } finally {
           comparisons.dispose(cmp.jobId)
         }
@@ -697,9 +736,25 @@ async function settled(a: Active): Promise<void> {
   await Promise.all(a.followers.map(settled))
 }
 
-function assertCopyConsent(r: CopyRequest): void {
-  if (deletesTargetData(r) && !r.destructiveConsent) throw new Error('This copy deletes data of the target on every run. Save it as a task again and confirm that')
+/** The result line of a job, thrown when part of the job failed. */
+function outcome(p: JobProgress, fallback: string): string {
+  const text = p.message ?? fallback
+  if (!p.problems) return text
+  // Jobs that do not name their first problem have it in the log.
+  const first = p.problem ?? p.log?.find((l) => /fail|error|refused|duplicate|invalid|left out|not in the file|still holds|stored as null/i.test(l) && l !== text)
+  throw new Problems(first && !text.includes(first) ? `${text} (${first})` : text)
 }
+
+/** `deletesText` for a job read from disk, which may be damaged. */
+function deletes(j: TaskJob): string | null {
+  try {
+    return deletesText(j)
+  } catch {
+    return null
+  }
+}
+
+const askFirst = (what: string): string => `Every run ${what}. Edit the task and confirm that first.`
 
 const MAX_DEFINITIONS_BYTES = 20 * 1024 * 1024
 
