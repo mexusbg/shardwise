@@ -29,6 +29,7 @@ import type { Relation } from '../copy/sameDeployment'
 import { AbortError, fmt, Job, plural } from '../sql/job'
 import { applyFields, details, refresh } from './details'
 import { exportDifferences } from './export'
+import { findBoth, stillThere } from './present'
 import { compareKeys, compareVal, keysText, NULL } from './raw'
 import type { Val } from './raw'
 import { SortedSide, WAIT } from './reader'
@@ -40,7 +41,7 @@ import type { CompareConnections, Side } from './state'
 import { SpillPool } from './store'
 import type { Rec } from './store'
 import { compareStructure } from './structure'
-import { emptyResult, planSync, resultText, runSync } from './sync'
+import { assertConfirmed, emptyResult, planSync, resultText, runSync } from './sync'
 import { documentKey } from './walk'
 
 export { IDENTICAL_CAP } from './state'
@@ -77,7 +78,7 @@ export class Comparisons {
     this.runner = new JobRunner(emit)
     this.sets = new SetRunner(mgr, {
       open: (r, setId) => this.open(r, setId),
-      compare: (job, st, relation) => this.finishCompare(st, this.runCompare(job, st, relation), job),
+      compare: (job, st, relation) => st.using(() => this.finishCompare(st, this.runCompare(job, st, relation), job)),
       dispose: (id) => this.drop(id),
       sync: (job, st, r, result) => this.runSyncOf(job, st, r, result)
     })
@@ -94,6 +95,7 @@ export class Comparisons {
     this.pool.removeAll()
   }
 
+  /** Stops the comparison if it still runs. A sync or an export that uses it has its own job and goes on. */
   dispose(jobId: string): void {
     this.cancel(jobId)
     if (!this.sets.dispose(jobId)) this.drop(jobId)
@@ -102,7 +104,7 @@ export class Comparisons {
   private drop(jobId: string): void {
     const st = this.results.get(jobId)
     this.results.delete(jobId)
-    void st?.dispose().catch(() => {})
+    st?.dispose()
   }
 
   private state(jobId: string): CompareState {
@@ -165,7 +167,7 @@ export class Comparisons {
   start(req: CompareRequest): string {
     const st = this.open(req)
     const r = st.request
-    const id = this.runner.run(`Compare ${r.source.db}.${r.source.coll} ⇄ ${r.target.db}.${r.target.coll}`, (job) => this.finishCompare(st, this.runCompare(job, st), job))
+    const id = this.runner.run(`Compare ${r.source.db}.${r.source.coll} ⇄ ${r.target.db}.${r.target.coll}`, (job) => st.using(() => this.finishCompare(st, this.runCompare(job, st), job)))
     st.summary.jobId = id
     this.results.set(id, st)
     this.evict()
@@ -201,17 +203,15 @@ export class Comparisons {
     if (s.connId === t.connId) return true
     const relation = known ?? (await deploymentRelation(this.mgr.get(s.connId), this.mgr.get(t.connId)))
     if (relation !== 'unknown') return relation === 'same'
-    const uuid = async (which: Side): Promise<string | null> => {
-      const info = (await this.mgr.get(st.side(which).connId).db(s.db).listCollections({ name: s.coll }).toArray().catch(() => []))[0] as { info?: { uuid?: unknown } } | undefined
-      return info?.info?.uuid ? String(info.info.uuid) : null
-    }
-    const [a, b] = await Promise.all([uuid('source'), uuid('target')])
-    return a !== null && a === b
+    const [a, b] = [st.present?.source, st.present?.target]
+    return !!a && !!b && a !== 'unknown' && b !== 'unknown' && !!a.uuid && a.uuid === b.uuid
   }
 
   private async runCompare(job: Job, st: CompareState, relation?: Relation): Promise<string> {
     const sum = st.summary
     const { sample } = st.request
+    await findBoth(st)
+    job.check()
     const [sc, tc, same] = await Promise.all([this.count(st, 'source').catch(() => 0), this.count(st, 'target').catch(() => 0), this.isSame(st, relation)])
     job.check()
     sum.sameCollection = same
@@ -224,6 +224,8 @@ export class Comparisons {
       if (!/parallel arrays/i.test(String((e as Error)?.message))) throw e
       await this.join(job, st, true)
     }
+    // Dropped before the first document was read, a collection looks empty.
+    await stillThere(st)
     const scanned = sum.sourceCount + sum.targetCount
     sum.total = scanned
     job.update({ done: scanned, total: scanned })
@@ -446,8 +448,12 @@ export class Comparisons {
     return { ...s, settled, outsideFilter: { ...s.outsideFilter }, ms: s.state === 'running' ? Date.now() - st.started : s.ms }
   }
 
-  async result(jobId: string, category: CompareCategory, offset: number, limit: number, filter?: CompareListFilter): Promise<CompareResultPage> {
+  result(jobId: string, category: CompareCategory, offset: number, limit: number, filter?: CompareListFilter): Promise<CompareResultPage> {
     const st = this.state(jobId)
+    return st.using(() => this.page(st, category, offset, limit, filter))
+  }
+
+  private async page(st: CompareState, category: CompareCategory, offset: number, limit: number, filter?: CompareListFilter): Promise<CompareResultPage> {
     const list = st.lists[category]
     const from = Math.max(0, Math.floor(offset))
     const n = Math.max(1, Math.min(1000, Math.floor(limit)))
@@ -469,11 +475,13 @@ export class Comparisons {
   }
 
   details(jobId: string, category: CompareCategory, index: number): Promise<CompareDetails> {
-    return details(this.state(jobId), category, index)
+    const st = this.state(jobId)
+    return st.using(() => details(st, category, index))
   }
 
   refresh(jobId: string, category: CompareCategory, index: number): Promise<CompareEntry> {
-    return refresh(this.state(jobId), category, index)
+    const st = this.state(jobId)
+    return st.using(() => refresh(st, category, index))
   }
 
   structure(jobId: string): Promise<CompareStructure> {
@@ -483,7 +491,7 @@ export class Comparisons {
   startExport(req: CompareExportRequest): string {
     const st = this.ready(req.jobId)
     const r = st.request
-    return this.runner.run(`Export differences ${r.source.db}.${r.source.coll} ⇄ ${r.target.db}.${r.target.coll}`, (job) => exportDifferences(job, st, req))
+    return this.runner.run(`Export differences ${r.source.db}.${r.source.coll} ⇄ ${r.target.db}.${r.target.coll}`, (job) => st.using(() => exportDifferences(job, st, req)))
   }
 
   // -------------------------------------------------------------------------
@@ -511,27 +519,29 @@ export class Comparisons {
     const st = this.writable(req.jobId, req.direction, 'changing documents in')
     st.busy = true
     try {
-      return await applyFields(st, req, this.recorders)
+      return await st.using(() => applyFields(st, req, this.recorders))
     } finally {
       st.busy = false
     }
   }
 
   /** Dry run: exactly what a sync would write. */
-  plan(req: SyncRequest): Promise<SyncPlan> {
-    return planSync(this.ready(req.compareJobId), req)
+  async plan(req: SyncRequest): Promise<SyncPlan> {
+    const st = this.ready(req.compareJobId)
+    return st.using(() => planSync(st, req))
   }
 
   startSync(req: SyncRequest): string {
     if (!req.insertMissing && !req.deleteExtra && req.overwrite === 'none') throw new Error('Choose at least one sync action')
     const st = this.writable(req.compareJobId, req.direction, 'syncing into')
+    assertConfirmed(st, req)
     const s2t = req.direction === 'sourceToTarget'
     const [from, into] = [st.side(s2t ? 'source' : 'target'), st.side(s2t ? 'target' : 'source')]
     const result = emptyResult()
     st.busy = true
     const id = this.runner.run(
       `Sync ${from.db}.${from.coll} → ${into.db}.${into.coll}`,
-      (job) => this.runSyncOf(job, st, req, result),
+      (job) => st.using(() => this.runSyncOf(job, st, req, result)),
       () => (st.busy = false)
     )
     this.keepResult(id, result)
@@ -540,7 +550,6 @@ export class Comparisons {
 
   private async runSyncOf(job: Job, st: CompareState, req: SyncRequest, result: SyncResult): Promise<string> {
     const into = st.side(req.direction === 'sourceToTarget' ? 'target' : 'source')
-    st.summary.stale = true
     try {
       await runSync(job, st, req, result, this.recorders)
     } finally {
@@ -578,23 +587,31 @@ export class Comparisons {
   }
 
   async setPlan(req: SetSyncRequest): Promise<SyncPlan[]> {
-    const { setJobId: _, jobIds, ...o } = req
+    const { setJobId: _, jobIds, confirmed: _c, ...o } = req
     const out: SyncPlan[] = []
-    for (const id of jobIds) out.push(await planSync(this.ready(id), { ...o, compareJobId: id }))
+    for (const id of jobIds) out.push(await this.plan({ ...o, compareJobId: id }))
     return out
   }
 
   startSetSync(req: SetSyncRequest): string {
-    const { setJobId, jobIds, ...o } = req
+    const { setJobId, jobIds, confirmed, ...o } = req
     if (!jobIds.length) throw new Error('Choose at least one pair of collections')
     if (!o.insertMissing && !o.deleteExtra && o.overwrite === 'none') throw new Error('Choose at least one sync action')
-    const states = jobIds.map((id) => this.writable(id, o.direction, 'syncing into'))
+    if (new Set(jobIds).size < jobIds.length) throw new Error('A pair of collections is named twice')
+    const parts = jobIds.map((id, i) => ({ st: this.writable(id, o.direction, 'syncing into'), req: { ...o, compareJobId: id, ...(confirmed && { confirmed: confirmed[i] }) } }))
+    if (confirmed && confirmed.length !== jobIds.length) throw new Error('This is not what was confirmed. Nothing was written; look at the sync again')
+    for (const p of parts) assertConfirmed(p.st, p.req)
+    const states = parts.map((p) => p.st)
+    const held = states.map((st) => st.hold())
     for (const st of states) st.busy = true
     const result = emptyResult()
     const id = this.runner.run(
       this.sets.syncTitle(setJobId, o.direction, states.length),
-      (job) => this.sets.sync(job, states, o, result),
-      () => states.forEach((st) => (st.busy = false))
+      (job) => this.sets.sync(job, parts, o, result),
+      () => {
+        states.forEach((st) => (st.busy = false))
+        held.forEach((release) => release())
+      }
     )
     this.keepResult(id, result)
     return id
@@ -618,12 +635,18 @@ export function compareHandlers(c: Comparisons): Handlers {
     compareStructure: (jobId) => c.structure(jobId),
     compareExport: (req) => c.startExport(req),
     compareSyncPlan: (req) => c.plan(req),
-    compareSyncStart: (req) => c.startSync(req),
+    compareSyncStart: (req) => {
+      if (!req.confirmed) throw new Error('Confirm the sync first')
+      return c.startSync(req)
+    },
     compareSyncResult: (jobId) => c.syncResult(jobId),
     compareSetStart: (req) => c.startSet(req),
     compareSetSummary: (jobId) => c.setSummary(jobId),
     compareSetPlan: (req) => c.setPlan(req),
-    compareSetSyncStart: (req) => c.startSetSync(req),
+    compareSetSyncStart: (req) => {
+      if (!req.confirmed) throw new Error('Confirm the sync first')
+      return c.startSetSync(req)
+    },
     compareCancel: (jobId) => c.cancel(jobId),
     compareDispose: (jobId) => c.dispose(jobId)
   }

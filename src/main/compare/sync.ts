@@ -1,11 +1,13 @@
 import { BSON, MongoBulkWriteError } from 'mongodb'
 import type { Collection, Document } from 'mongodb'
 import type { Doc } from '@shared/api'
-import type { SyncCategory, SyncOperation, SyncOptions, SyncPlan, SyncProblem, SyncRequest, SyncResult } from '@shared/compareApi'
+import type { SyncCategory, SyncOperation, SyncOptions, SyncPlace, SyncPlan, SyncProblem, SyncRequest, SyncResult } from '@shared/compareApi'
+import { otherCounts, otherSync } from '@shared/compareSync'
 import type { ChangeBatch, ChangeEntry, ChangeRecorders } from '../changes/recorder'
 import { isAccessError, isDuplicateId } from '../copy/copy'
 import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
+import { nameOf, stillThere } from './present'
 import { docVal, document, element, elements, hasOdd, keysText, T } from './raw'
 import type { Val } from './raw'
 import { bulkRaw, byIds, existingKeys, hash, idOf, keyFilter, onlyId, portions, rawFind, unchanged, updateDoc, valKey, withId } from './server'
@@ -13,7 +15,7 @@ import type { RawOp } from './server'
 import { keyLabel, show } from './state'
 import type { CompareState, Side } from './state'
 import type { Rec } from './store'
-import { diffRaw, mergeRaw } from './walk'
+import { diffRaw, mergeRaw, Unmergeable } from './walk'
 import type { Tree } from './walk'
 
 /*
@@ -79,10 +81,47 @@ async function* chosen(st: CompareState, req: SyncRequest, cat: SyncCategory, le
   }
 }
 
+const sidesOf = (req: Pick<SyncOptions, 'direction'>): [Side, Side] => (req.direction === 'sourceToTarget' ? ['source', 'target'] : ['target', 'source'])
+const placeOf = (st: CompareState, s: Side): SyncPlace => ({ connId: st.side(s).connId, db: st.side(s).db, coll: st.side(s).coll })
+const comparedOn = (st: CompareState, s: Side): number => (s === 'source' ? st.summary.sourceCount : st.summary.targetCount)
+
+/** Is the request what the user confirmed? The numbers follow when it runs (see checkCounts). */
+export function assertConfirmed(st: CompareState, req: SyncRequest): void {
+  const [f, i] = sidesOf(req)
+  if (req.confirmed && otherSync(req, placeOf(st, f), placeOf(st, i), req.confirmed)) throw new Error('This is not what was confirmed. Nothing was written; look at the sync again')
+}
+
+type Counts = Pick<SyncPlan, 'inserts' | 'updates' | 'deletes' | 'leftAlone'>
+
+async function countSync(st: CompareState, req: SyncRequest): Promise<Counts> {
+  const c: Counts = { inserts: 0, updates: 0, deletes: 0, leftAlone: 0 }
+  for (const { action, cat } of actions(req)) for await (const items of chosen(st, req, cat, () => c.leftAlone++)) c[action === 'insert' ? 'inserts' : action === 'delete' ? 'deletes' : 'updates'] += items.length
+  return c
+}
+
+/** The numbers a sync would write, which must be the confirmed ones. */
+export async function checkCounts(st: CompareState, req: SyncRequest): Promise<Counts> {
+  const c = await countSync(st, req)
+  const other = req.confirmed && otherCounts(c, req.confirmed)
+  if (other) throw new Error(`${nameOf(st, sidesOf(req)[1])}: ${other}. Nothing was written; look at the sync again`)
+  return c
+}
+
+/** Last look before a sync writes: the same collections, and no giving side that has nothing to give. */
+export async function checkSides(st: CompareState, req: SyncRequest, c: Counts): Promise<void> {
+  const [f, i] = sidesOf(req)
+  await stillThere(st)
+  if (!c.deletes || (req.confirmed ? req.confirmed.fromEmpty : req.emptySource)) return
+  const { filter } = st.side(f)
+  if (comparedOn(st, f) && (await st.collection(f).findOne(filter, { projection: { _id: 1 } }))) return
+  const which = Object.keys(filter).length ? 'no documents that match its filter' : 'no documents'
+  const all = c.deletes === comparedOn(st, i) ? 'all ' : ''
+  throw new Error(`${nameOf(st, f)} has ${which}. This sync would delete ${all}${plural(c.deletes, 'document')} of ${nameOf(st, i)}. Nothing was written`)
+}
+
 export async function planSync(st: CompareState, req: SyncRequest): Promise<SyncPlan> {
-  const [f, i]: Side[] = req.direction === 'sourceToTarget' ? ['source', 'target'] : ['target', 'source']
-  const ns = (s: Side): SyncPlan['into'] => ({ connId: st.side(s).connId, db: st.side(s).db, coll: st.side(s).coll })
-  const plan: SyncPlan = { from: ns(f), into: ns(i), inserts: 0, deletes: 0, updates: 0, leftAlone: 0, sample: [] }
+  const [f, i] = sidesOf(req)
+  const plan: SyncPlan = { from: placeOf(st, f), into: placeOf(st, i), fromEmpty: !comparedOn(st, f), inserts: 0, deletes: 0, updates: 0, leftAlone: 0, sample: [] }
   const first: Item[] = []
   for (const { action, cat } of actions(req))
     for await (const items of chosen(st, req, cat, () => plan.leftAlone++)) {
@@ -101,8 +140,15 @@ export async function planSync(st: CompareState, req: SyncRequest): Promise<Sync
       for (const { rec } of part) {
         const [a, b] = [docs.source.get(idKey(rec.sourceId)), docs.target.get(idKey(rec.targetId))]
         if (!a || !b) continue
-        const w = overwrite(st, req, a, b)
         const key = st.key(rec).map(show)
+        let w: ReturnType<typeof overwrite>
+        try {
+          w = overwrite(st, req, a, b)
+        } catch (e) {
+          // Named as refused when the sync gets to it.
+          if (e instanceof Unmergeable) continue
+          throw e
+        }
         if (w) ops.push(w.update ? { op: 'update', key, update: show(docVal(w.update)) } : { op: 'replace', key })
       }
     }
@@ -292,14 +338,18 @@ class Writer {
 const size = (w: Write): number => (w.op.op === 'insert' ? w.op.doc.length : w.op.q.length + (w.op.op === 'update' ? w.op.u.length : 0))
 
 export async function runSync(job: Job, st: CompareState, req: SyncRequest, result: SyncResult, recorders?: ChangeRecorders): Promise<void> {
-  const [f, i]: Side[] = req.direction === 'sourceToTarget' ? ['source', 'target'] : ['target', 'source']
+  const [f, i] = sidesOf(req)
+  const counts = await checkCounts(st, req)
+  job.check()
+  await checkSides(st, req, counts)
+  job.check()
+  st.summary.stale = true
   const into = st.collection(i, true)
   const here = `${st.side(i).db}.${st.side(i).coll}`
   const there = f === 'source' ? 'the source' : 'the target'
   const work = actions(req)
-  let total = 0
-  let left = 0
-  for (const { cat } of work) for await (const items of chosen(st, req, cat, () => left++)) total += items.length
+  const total = counts.inserts + counts.updates + counts.deletes
+  const left = counts.leftAlone
   let done = 0
   job.update({ total, done })
   const history = recorders?.forConn(st.side(i).connId)?.begin(st.side(i).db, st.side(i).coll, 'sync', `Sync from ${st.side(f).db}.${st.side(f).coll}`) ?? null
@@ -355,7 +405,14 @@ export async function runSync(job: Job, st: CompareState, req: SyncRequest, resu
               w.problem(item, action, 'changed', src)
               continue
             }
-            const o = overwrite(st, req, f === 'source' ? src : doc, f === 'source' ? doc : src)
+            let o: ReturnType<typeof overwrite>
+            try {
+              o = overwrite(st, req, f === 'source' ? src : doc, f === 'source' ? doc : src)
+            } catch (e) {
+              if (!(e instanceof Unmergeable)) throw e
+              w.problem(item, action, 'refused', e.message)
+              continue
+            }
             if (!o) continue
             ops.push({ item, cat, action, op: { op: 'update', q: unchanged(doc), u: o.update ?? o.doc }, before: doc, after: o.doc })
           }

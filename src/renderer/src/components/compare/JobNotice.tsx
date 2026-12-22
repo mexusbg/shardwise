@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { SyncResult } from '@shared/compareApi'
 import { useStore } from '../../state/store'
@@ -10,7 +10,11 @@ const SHOWN = 200
 
 /** State of a sync or an export, with the documents that were skipped or refused by name. */
 export function JobNotice({ jobId, sync, onEnd, onAgain, onClose }: { jobId: string; sync: boolean; onEnd?: () => void; onAgain?: () => void; onClose: () => void }): ReactElement | null {
-  const job = useStore((s) => s.jobs[jobId])
+  const live = useStore((s) => s.jobs[jobId])
+  // The status bar forgets finished jobs after a while; the result stays here until it is closed.
+  const last = useRef(live)
+  if (live) last.current = live
+  const job = live ?? last.current
   const [result, setResult] = useState<SyncResult | null>(null)
   const [open, setOpen] = useState(false)
   const state = job?.state

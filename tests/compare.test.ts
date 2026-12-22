@@ -7,9 +7,10 @@ import { join } from 'path'
 import { Decimal128, Double, EJSON, Int32, Long, ObjectId, Timestamp } from 'bson'
 import type { Doc, JobProgress } from '@shared/api'
 import type { CompareCategory, CompareEntry, CompareRequest, CompareSetRequest, CompareSetSummary, CompareSummary, SyncRequest, SyncResult } from '@shared/compareApi'
+import { confirmedOf } from '@shared/compareSync'
 import { parseUri } from '@shared/connection'
 import { ConnectionManager } from '../src/main/mongo/manager'
-import { Comparisons, IDENTICAL_CAP } from '../src/main/compare/compare'
+import { compareHandlers, Comparisons, IDENTICAL_CAP } from '../src/main/compare/compare'
 import { diffDocs } from '../src/main/compare/diff'
 import { docVal, document, element, valOf } from '../src/main/compare/raw'
 import type { Val } from '../src/main/compare/raw'
@@ -78,6 +79,7 @@ async function all(c: MongoClient, db: string, coll: string): Promise<Doc[]> {
 
 async function seed(c: MongoClient, db: string, coll: string, docs: Doc[]): Promise<void> {
   await c.db(db).collection(coll).drop().catch(() => {})
+  await c.db(db).createCollection(coll)
   if (docs.length) await c.db(db).collection(coll).insertMany(docs as never)
 }
 
@@ -226,11 +228,12 @@ describe('compare', () => {
     const again = await compare(req({ sc: 'many', tc: 'many' }))
     expect(again).toMatchObject({ identical: n, onlySource: 0 })
     expect((await cmp.result(again.jobId, 'identical', 0, 1)).matched).toBe(IDENTICAL_CAP)
+    await seed(a, 'src', 'none', [])
     const gone = await compare(req({ sc: 'none', tc: 'many' }))
     expect(await cmp.plan({ compareJobId: gone.jobId, direction: 'sourceToTarget', insertMissing: true, deleteExtra: true, overwrite: 'set' })).toMatchObject({ deletes: n, inserts: 0, updates: 0 })
-    expect((await synced(gone.jobId, { deleteExtra: true })).r.deleted).toBe(n)
+    expect((await synced(gone.jobId, { deleteExtra: true, emptySource: true })).r.deleted).toBe(n)
     expect(await a.db('dst').collection('many').countDocuments()).toBe(0)
-  })
+  }, 240_000)
 
   it('cancels a running comparison', async () => {
     await seed(a, 'src', 'big', Array.from({ length: 30000 }, (_, i) => ({ _id: new Int32(i), pad: 'x'.repeat(200) })))
@@ -320,7 +323,7 @@ const isVal = (v: unknown): v is Val => !!v && typeof v === 'object' && 'buf' in
 const raw = (...f: [string, unknown][]): Buffer => document(f.map(([n, v]) => element(n, isVal(v) ? v : valOf(v))))
 const sub = (...f: [string, unknown][]): Val => docVal(raw(...f))
 const seedRaw = async (db: string, coll: string, docs: Buffer[]): Promise<void> => {
-  await a.db(db).collection(coll).drop().catch(() => {})
+  await seed(a, db, coll, [])
   if (docs.length) await writeRaw(a.db(db).collection(coll), docs, { mode: 'insert', bypassDocumentValidation: false })
 }
 const readRaw = async (db: string, coll: string): Promise<Buffer[]> => (await rawFind(a.db(db).collection(coll), {}, { sort: { _id: 1 } }).toArray()).map((d) => Buffer.from(asRaw(d)))
@@ -360,8 +363,9 @@ describe('fidelity', () => {
     expect((await synced(s.jobId, { insertMissing: true })).r.inserted).toBe(docs.length)
     expect(same(await readRaw('dst', 'odd'), docs)).toBe(true)
     expect(await compare(req({ sc: 'odd', tc: 'odd', options: {} }))).toMatchObject({ identical: docs.length, different: 0 })
+    await seed(a, 'src', 'nothing', [])
     const del = await compare(req({ sc: 'nothing', tc: 'odd', options: {} }))
-    expect((await synced(del.jobId, { deleteExtra: true })).r).toMatchObject({ deleted: docs.length, changed: 0 })
+    expect((await synced(del.jobId, { deleteExtra: true, emptySource: true })).r).toMatchObject({ deleted: docs.length, changed: 0 })
   })
 
   it('counts the field order as a difference, except in requests saved before', async () => {
@@ -497,6 +501,7 @@ describe('changes and refusals during a sync', () => {
     expect(s.sameCollection).toBe(true)
     expect(() => cmp.startSync({ compareJobId: s.jobId, direction: 'sourceToTarget', insertMissing: false, deleteExtra: true, overwrite: 'none' })).toThrow(/same collection/)
     expect(await a.db('src').collection('self').countDocuments()).toBe(2)
+    await seed(b, 'src', 'items', [{ _id: 1 }])
     expect((await compare(req({ tConn: connB, tDb: 'src' }))).sameCollection).toBe(false)
   })
 
@@ -522,6 +527,198 @@ describe('changes and refusals during a sync', () => {
     expect((await entries(s.jobId, 'onlySource'))[0].outsideFilter).toBe(true)
     expect(await cmp.plan({ compareJobId: s.jobId, direction: 'sourceToTarget', insertMissing: true, deleteExtra: true, overwrite: 'none' })).toMatchObject({ inserts: 1, deletes: 1, leftAlone: 1 })
     expect((await synced(s.jobId, { insertMissing: true, deleteExtra: true })).r).toMatchObject({ inserted: 1, deleted: 1, changed: 0, refused: 0 })
+  })
+})
+
+describe('collections that are missing, replaced or empty', () => {
+  const rows = (n: number): Doc[] => Array.from({ length: n }, (_, i) => ({ _id: i + 1, v: i }))
+  const left = (coll: string): Promise<number> => a.db('dst').collection(coll).countDocuments()
+
+  it('does not take a missing collection for an empty one', async () => {
+    await a.db('src').collection('gone').drop().catch(() => {})
+    await seed(a, 'dst', 'gone', rows(3))
+    const id = cmp.start(req({ sc: 'gone', tc: 'gone' }))
+    expect(await wait(id)).toMatchObject({ state: 'error', error: 'The source collection src.gone does not exist' })
+    expect(() => cmp.startSync({ compareJobId: id, direction: 'sourceToTarget', insertMissing: false, deleteExtra: true, overwrite: 'none' })).toThrow(/not finished/)
+    const back = await wait(cmp.start(req({ source: { connId: connA, db: 'dst', coll: 'gone', filter: {} }, target: { connId: connA, db: 'src', coll: 'gone', filter: {} } })))
+    expect(back).toMatchObject({ state: 'error', error: 'The target collection src.gone does not exist' })
+    expect(await left('gone')).toBe(3)
+  })
+
+  it('refuses a sync when a collection was dropped, replaced or emptied after the comparison', async () => {
+    const change: [string, RegExp, () => Promise<unknown>][] = [
+      ['drop', /source collection src\.moved no longer exists/, () => a.db('src').collection('moved').drop()],
+      ['replace', /source collection src\.moved was replaced/, () => seed(a, 'src', 'moved', rows(1))],
+      ['empty', /src\.moved has no documents/, () => a.db('src').collection('moved').deleteMany({})],
+      ['target', /target collection dst\.moved was replaced/, () => seed(a, 'dst', 'moved', rows(5))]
+    ]
+    for (const [name, text, act] of change) {
+      await seed(a, 'src', 'moved', rows(2))
+      await seed(a, 'dst', 'moved', rows(5))
+      const s = await compare(req({ sc: 'moved', tc: 'moved' }))
+      await act()
+      const p = await sync(s.jobId, { deleteExtra: true, insertMissing: true })
+      expect(p.state, name).toBe('error')
+      expect(p.error, name).toMatch(text)
+      expect(await left('moved'), name).toBe(5)
+    }
+  })
+
+  it('empties the target from an empty source only when told so', async () => {
+    await seed(a, 'src', 'void', [])
+    await seed(a, 'dst', 'void', rows(4))
+    const s = await compare(req({ sc: 'void', tc: 'void' }))
+    const plan = await cmp.plan({ compareJobId: s.jobId, direction: 'sourceToTarget', insertMissing: true, deleteExtra: true, overwrite: 'set' })
+    expect(plan).toMatchObject({ deletes: 4, fromEmpty: true })
+    const p = await sync(s.jobId, { deleteExtra: true })
+    expect(p).toMatchObject({ state: 'error' })
+    expect(p.error).toMatch(/src\.void has no documents.*would delete all 4 documents.*Nothing was written/)
+    expect(await left('void')).toBe(4)
+    expect((await synced(s.jobId, { insertMissing: true })).r.deleted).toBe(0)
+    expect((await synced(s.jobId, { deleteExtra: true, emptySource: true })).r.deleted).toBe(4)
+    // A filter that finds nothing is no better than an empty collection.
+    await seed(a, 'src', 'void', rows(2))
+    await seed(a, 'dst', 'void', rows(4))
+    const f = await compare(req({ source: { connId: connA, db: 'src', coll: 'void', filter: { v: 'nothing' } }, target: { connId: connA, db: 'dst', coll: 'void', filter: {} } }))
+    expect((await sync(f.jobId, { deleteExtra: true })).error).toMatch(/no documents that match its filter/)
+  })
+
+  it('works for users who may not list collections', async () => {
+    const locked = await MongoMemoryServer.create({ auth: { enable: true, customRootName: 'root', customRootPwd: 'rootpw' } })
+    const admin = await MongoClient.connect(locked.getUri().replace('mongodb://', 'mongodb://root:rootpw@'))
+    try {
+      await admin.db('shop').collection<Row>('c').insertMany([{ _id: 1 }, { _id: 2 }])
+      await admin.db('admin').command({ createRole: 'one', privileges: [{ resource: { db: 'shop', collection: 'c' }, actions: ['find'] }, { resource: { db: 'shop', collection: 'lost' }, actions: ['find'] }], roles: [] })
+      await admin.db('admin').command({ createUser: 'narrow', pwd: 'pw', roles: ['one'] })
+      const cfg = parseUri(locked.getUri().replace('mongodb://', 'mongodb://narrow:pw@'))
+      const conn = (await mgr.connect({ ...cfg, auth: { ...cfg.auth, authSource: 'admin' } })).connId
+      await seed(a, 'dst', 'narrow', rows(3))
+      const from = (coll: string): CompareRequest => req({ source: { connId: conn, db: 'shop', coll, filter: {} }, target: { connId: connA, db: 'dst', coll: 'narrow', filter: {} } })
+      const s = await compare(from('c'))
+      expect((await synced(s.jobId, { deleteExtra: true })).r.deleted).toBe(1)
+      expect((await wait(cmp.start(from('lost')))).error).toMatch(/shop\.lost does not exist/)
+    } finally {
+      await admin.close()
+      await locked.stop()
+    }
+  })
+})
+
+describe('what was confirmed', () => {
+  const o = { direction: 'sourceToTarget' as const, insertMissing: true, deleteExtra: true, overwrite: 'set' as const }
+  const prepare = async (coll: string): Promise<string> => {
+    await seed(a, 'src', coll, [{ _id: 1, v: 1 }, { _id: 2, v: 1 }])
+    await seed(a, 'dst', coll, [{ _id: 1, v: 2 }, { _id: 3, v: 1 }, { _id: 4, v: 1 }])
+    return (await compare(req({ sc: coll, tc: coll }))).jobId
+  }
+  const state = async (coll: string): Promise<string> => canon([await all(a, 'src', coll), await all(a, 'dst', coll)])
+
+  it('is what runs, or nothing', async () => {
+    const id = await prepare('conf')
+    const before = await state('conf')
+    const plan = await cmp.plan({ ...o, compareJobId: id })
+    const confirmed = confirmedOf(o, plan)
+    expect(confirmed).toMatchObject({ direction: 'sourceToTarget', inserts: 1, updates: 1, deletes: 2 })
+    // Options changed behind the confirmation: other direction, other actions, other way to overwrite.
+    const other = { ...o, compareJobId: id, confirmed }
+    expect(() => cmp.startSync({ ...other, direction: 'targetToSource' })).toThrow(/not what was confirmed/)
+    expect(() => cmp.startSync({ ...other, overwrite: 'replace' })).toThrow(/not what was confirmed/)
+    expect(() => cmp.startSync({ ...other, bypassValidation: true })).toThrow(/not what was confirmed/)
+    expect(() => cmp.startSync({ ...other, confirmed: { ...confirmed, into: { ...confirmed.into, coll: 'else' } } })).toThrow(/not what was confirmed/)
+    expect(() => cmp.startSync({ ...other, confirmed: { ...confirmed, deleteExtra: false } })).toThrow(/not what was confirmed/)
+    const p = await wait(cmp.startSync({ ...other, confirmed: { ...confirmed, deletes: 1 } }))
+    expect(p.error).toMatch(/would delete 2 documents, 1 was confirmed.*Nothing was written/)
+    expect(await state('conf')).toBe(before)
+    expect((await wait(cmp.startSync(other))).state).toBe('done')
+  })
+
+  it('is asked for by every sync started in the window', async () => {
+    const id = await prepare('conf2')
+    const h = compareHandlers(cmp)
+    expect(() => h.compareSyncStart({ ...o, compareJobId: id })).toThrow(/confirm/i)
+    expect(() => h.compareSetSyncStart({ ...o, setJobId: 'x', jobIds: [id] })).toThrow(/confirm/i)
+  })
+
+  it('counts for every pair before the first one is written', async () => {
+    await a.db('cl').dropDatabase()
+    await b.db('cr').dropDatabase()
+    for (const c of ['one', 'two']) {
+      await seed(a, 'cl', c, [{ _id: 1 }])
+      await seed(b, 'cr', c, [{ _id: 2 }])
+    }
+    const id = cmp.startSet({ source: { connId: connA, db: 'cl' }, target: { connId: connB, db: 'cr' }, base: { key: '_id', fields: { mode: 'all', paths: [] }, ignore: [], sample: 0 } })
+    await wait(id)
+    const jobIds = cmp.setSummary(id).rows.map((r) => r.jobId!)
+    const r = { ...o, setJobId: id, jobIds }
+    const confirmed = (await cmp.setPlan(r)).map((p) => confirmedOf(o, p))
+    expect(() => cmp.startSetSync({ ...r, confirmed: confirmed.slice(1) })).toThrow(/not what was confirmed/)
+    expect(() => cmp.startSetSync({ ...r, direction: 'targetToSource', confirmed })).toThrow(/not what was confirmed/)
+    const p = await wait(cmp.startSetSync({ ...r, confirmed: [confirmed[0], { ...confirmed[1], inserts: 5 }] }))
+    expect(p.error).toMatch(/cr\.two.*would insert 1 document, 5 were confirmed.*Nothing was written/)
+    expect((await all(b, 'cr', 'one')).map((d) => Number(d._id))).toEqual([2])
+    expect((await wait(cmp.startSetSync({ ...r, confirmed }))).state).toBe('done')
+    expect((await all(b, 'cr', 'one')).map((d) => Number(d._id))).toEqual([1])
+  })
+})
+
+describe('closing a comparison that is in use', () => {
+  it('lets a running sync and a running export finish', async () => {
+    // Little memory: the records are in the temporary file that closing removes.
+    const small = new Comparisons(mgr, (p) => {
+      if (p.state === 'running') return void (p.done > 0 && running.get(p.jobId)?.())
+      finals.set(p.jobId, p)
+      waiters.get(p.jobId)?.(p)
+    }, undefined, 20_000)
+    const dir = await fs.mkdtemp(join(tmpdir(), 'cmp-close-'))
+    try {
+      const n = 20_000
+      await seed(a, 'src', 'busy', Array.from({ length: n }, (_, i) => ({ _id: i, pad: 'x'.repeat(100) })))
+      for (const kind of ['sync', 'set', 'export'] as const) {
+        await a.db('busy2').dropDatabase()
+        await seed(a, 'busy2', 'busy', [])
+        const single = kind === 'set' ? null : small.start(req({ sc: 'busy', tc: 'busy', tDb: 'busy2' }))
+        const id = single ?? small.startSet({ source: { connId: connA, db: 'src' }, target: { connId: connA, db: 'busy2' }, pairs: [{ source: 'busy', target: 'busy' }], base: { key: '_id', fields: { mode: 'all', paths: [] }, ignore: [], sample: 0 } })
+        expect((await wait(id)).state).toBe('done')
+        const act = { direction: 'sourceToTarget' as const, insertMissing: true, deleteExtra: false, overwrite: 'none' as const }
+        const path = join(dir, 'out.jsonl')
+        const job =
+          kind === 'sync'
+            ? small.startSync({ ...act, compareJobId: id })
+            : kind === 'set'
+              ? small.startSetSync({ ...act, setJobId: id, jobIds: small.setSummary(id).rows.map((r) => r.jobId!) })
+              : small.startExport({ jobId: id, path, format: 'jsonl', categories: ['onlySource'] })
+        small.dispose(id)
+        expect(() => (kind === 'set' ? small.setSummary(id) : small.summary(id))).toThrow(/no longer available/)
+        const p = await wait(job)
+        expect(p.state, `${kind}: ${p.error}`).toBe('done')
+        if (kind === 'export') expect((await fs.readFile(path, 'utf8')).trim().split('\n')).toHaveLength(n)
+        else expect(await a.db('busy2').collection('busy').countDocuments(), kind).toBe(n)
+      }
+    } finally {
+      small.cancelAll()
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('ignored parts in a sync', () => {
+  it('stay in the target, with renamed fields as well, and conflicts are named', async () => {
+    await seed(a, 'src', 'parts', [{ _id: 1, a: 2 }, { _id: 2, a: 1, meta: { note: 'S', x: 1 } }, { _id: 3, meta: 5 }, { _id: 4, a: 1 }])
+    await seed(a, 'dst', 'parts', [{ _id: 1, a: 1, meta: { note: 'K', y: 1 } }, { _id: 2, a: 1 }, { _id: 3, meta: { note: 'K' } }, { _id: 4, a: 1, meta: { note: 'K' } }])
+    for (const direction of ['sourceToTarget', 'targetToSource'] as const) {
+      const s = await compare(req({ sc: 'parts', tc: 'parts', ignore: ['meta.note'], rename: [{ source: 'meta.x', target: 'meta.y' }], options: {} }))
+      if (direction === 'sourceToTarget') {
+        expect(s).toMatchObject({ different: 3, identical: 1 })
+        const { r } = await synced(s.jobId, { direction, overwrite: 'set' })
+        expect(r).toMatchObject({ overwritten: 2, refused: 1 })
+        expect(r.problems[0].reason).toMatch(/"meta" holds fields that are not compared/)
+        expect((await all(a, 'dst', 'parts')).map((d) => canon(d.meta ?? null))).toEqual([canon({ note: 'K' }), canon({ y: new Int32(1) }), canon({ note: 'K' }), canon({ note: 'K' })])
+      } else {
+        expect(s.different).toBe(1)
+        expect((await synced(s.jobId, { direction, overwrite: 'set' })).r).toMatchObject({ overwritten: 1, refused: 0 })
+        expect(canon((await all(a, 'src', 'parts'))[2].meta)).toBe(canon({}))
+      }
+    }
   })
 })
 

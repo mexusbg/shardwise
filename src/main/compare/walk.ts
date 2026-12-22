@@ -87,6 +87,25 @@ const plain = (s: Scope): boolean => !s.inc && !s.exc
 /** With chosen fields inside a list, only its documents are compared. */
 const listItems = (v: Val, s: Scope): El[] => (s.inc ? fieldsOf(v).filter((e) => isContainer(e)) : fieldsOf(v))
 
+/*
+ * A value that exists on one side only can hold parts that are not compared (ignored, or not chosen). They are no
+ * difference, are never deleted, and are not brought along when the value is added.
+ */
+
+/** Holds something that is not compared, at any depth. */
+function partial(v: Val, s: Scope): boolean {
+  if (!isContainer(v) || plain(s)) return false
+  if (v.type === T.array) return fieldsOf(v).some((e) => (isContainer(e) ? partial(e, s) : !!s.inc))
+  return fieldsOf(v).some((e) => !compared(e, s) || partial(e, enter(s, e.name)))
+}
+
+/** Holds nothing that is compared: the same as not being there. */
+function silent(v: Val, s: Scope, r: Rules): boolean {
+  if (!isContainer(v) || plain(s) || (!s.inc && !partial(v, s))) return false
+  if (v.type === T.array) return listItems(v, s).every((e) => silent(e, s, r))
+  return fieldsOf(v).every((e) => !compared(e, s) || (r.missingIsNull && e.type === T.null) || silent(e, enter(s, e.name), r))
+}
+
 export interface RawDiff {
   segs: string[]
   /** The path with list positions as `[]`, for counting ("items[].price"). */
@@ -185,7 +204,7 @@ function walkDocs(a: Val, b: Val, s: Scope, r: Rules, segs: string[], pattern: s
     seen.set(e.name, n + 1)
     const at = rest.get(e.name)?.[n]
     if (at === undefined) {
-      if (!isNull(e)) push({ segs: [...segs, e.name], pattern: dotted(pattern, e.name), kind: 'removed', source: e, take: take(e, n) })
+      if (!isNull(e)) lone(e, s, r, segs, pattern, 'removed', take(e, n), push)
       continue
     }
     if (at < last) moved = true
@@ -196,9 +215,20 @@ function walkDocs(a: Val, b: Val, s: Scope, r: Rules, segs: string[], pattern: s
   for (const e of y) {
     const n = used.get(e.name) ?? 0
     used.set(e.name, n + 1)
-    if (n >= (seen.get(e.name) ?? 0) && !isNull(e)) push({ segs: [...segs, e.name], pattern: dotted(pattern, e.name), kind: 'added', target: e, take: take(e, n) })
+    if (n >= (seen.get(e.name) ?? 0) && !isNull(e)) lone(e, s, r, segs, pattern, 'added', take(e, n), push)
   }
   if (moved && !r.anyFieldOrder) push({ segs, pattern, kind: 'order', source: a, target: b, take: segs.length ? segs : undefined })
+}
+
+/** A field on one side only: its compared parts, when it holds others as well. */
+function lone(e: El, s: Scope, r: Rules, parents: string[], pattern: string, kind: 'added' | 'removed', take: string[] | undefined, push: Push): void {
+  const sub = enter(s, e.name)
+  if (silent(e, sub, r)) return
+  const segs = [...parents, e.name]
+  const p = dotted(pattern, e.name)
+  if (e.type !== T.doc || !partial(e, sub)) return push({ segs, pattern: p, kind, ...(kind === 'added' ? { target: e } : { source: e }), take })
+  const own = !!take && take.length === segs.length
+  for (const c of fieldsOf(e)) if (compared(c, sub) && !(r.missingIsNull && c.type === T.null)) lone(c, sub, r, segs, p, kind, own ? [...segs, c.name] : take, push)
 }
 
 function walkLists(a: Val, b: Val, s: Scope, r: Rules, segs: string[], pattern: string, push: Push): void {
@@ -215,8 +245,8 @@ function walkLists(a: Val, b: Val, s: Scope, r: Rules, segs: string[], pattern: 
   }
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const path = [...segs, String(i)]
-    if (i >= y.length) push({ segs: path, pattern: p, kind: 'removed', source: x[i], take: at(i) })
-    else if (i >= x.length) push({ segs: path, pattern: p, kind: 'added', target: y[i], take: at(i) })
+    if (i >= y.length) silent(x[i], s, r) || push({ segs: path, pattern: p, kind: 'removed', source: x[i], take: at(i) })
+    else if (i >= x.length) silent(y[i], s, r) || push({ segs: path, pattern: p, kind: 'added', target: y[i], take: at(i) })
     else walk(x[i], y[i], s, r, path, p, push)
   }
 }
@@ -226,6 +256,11 @@ const MAX_PAIRS = 40_000
 
 /** Items of two lists left without an equal partner, whatever the order. */
 function matchLists(x: El[], y: El[], s: Scope, r: Rules): { a: number[]; b: number[] } {
+  const m = unmatched(x, y, s, r)
+  return plain(s) ? m : { a: m.a.filter((i) => !silent(x[i], s, r)), b: m.b.filter((i) => !silent(y[i], s, r)) }
+}
+
+function unmatched(x: El[], y: El[], s: Scope, r: Rules): { a: number[]; b: number[] } {
   const spare = new Map<string, number[]>()
   y.forEach((e, i) => {
     const k = valueKey(e, s, r)
@@ -266,12 +301,14 @@ function matchLists(x: El[], y: El[], s: Scope, r: Rules): { a: number[]; b: num
 /** Values that are equal under the rules (tolerance aside) give the same text. */
 function valueKey(v: Val, s: Scope, r: Rules): string {
   if (v.type === T.array) {
-    const items = listItems(v, s).map((e) => valueKey(e, s, r))
+    const list = listItems(v, s)
+    while (list.length && silent(list[list.length - 1], s, r)) list.pop()
+    const items = (r.anyArrayOrder ? list.filter((e) => !silent(e, s, r)) : list).map((e) => valueKey(e, s, r))
     if (r.anyArrayOrder) items.sort()
     return `[${items.map((k) => `${k.length}:${k}`).join('')}]`
   }
   if (v.type === T.doc) {
-    let list = fieldsOf(v).filter((e) => compared(e, s))
+    let list = fieldsOf(v).filter((e) => compared(e, s) && !silent(e, enter(s, e.name), r))
     if (r.missingIsNull) list = list.filter((e) => e.type !== T.null)
     const parts = list.map((e) => `${JSON.stringify(e.name)}=${valueKey(e, enter(s, e.name), r)}`)
     if (r.anyFieldOrder) parts.sort()
@@ -298,6 +335,14 @@ interface Ops {
   unset: string[]
   replace: boolean
 }
+
+/** Taking the difference would delete or bring along something that is not compared. */
+export class Unmergeable extends Error {}
+const holdsMore = (path: string, name: string): Unmergeable =>
+  new Unmergeable(`"${join(path, name)}" holds fields that are not compared on one side and is something else on the other. Taking the difference would lose them; overwrite the whole document instead`)
+
+const NOTHING = docVal(document([]))
+const NO_ITEMS: Val = { ...NOTHING, type: T.array }
 
 /** Names that update operators cannot address. */
 const unsafe = (name: string): boolean => !name || name.includes('.') || name.startsWith('$') || name.includes('\\x')
@@ -330,6 +375,8 @@ function mergeDocs(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true, path: 
   if (ma.size < ca.length || mb.size < cb.length) {
     // A name used twice cannot be merged field by field: all compared fields come from `a`.
     if (!all) throw new Error('A field name occurs more than once in this document; take the whole document instead')
+    const mixed = [...ca, ...cb].find((e) => partial(e, enter(s, e.name)))
+    if (mixed) throw holdsMore(path, mixed.name)
     if (ops) ops.replace = true
     const kept = inB.filter((e) => isId(e) || !compared(e, s))
     return document([...kept.filter(isId), ...ca, ...kept.filter((e) => !isId(e))].map(elementBytes))
@@ -350,25 +397,29 @@ function mergeDocs(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true, path: 
     }
     const w = wanted(e.name)
     const f = ma.get(e.name)
-    if (w === undefined || (!f && r.missingIsNull && e.type === T.null) || (f && w === true && same(f, e, enter(s, e.name), r))) {
+    const sub = enter(s, e.name)
+    const isNull = r.missingIsNull && e.type === T.null
+    if (w === undefined || (!f && (isNull || silent(e, sub, r))) || (f && w === true && same(f, e, sub, r))) {
       out.set(e.name, elementBytes(e))
       order.push(e.name)
       continue
     }
-    if (!f) {
+    if (!f && !partial(e, sub)) {
       if (ops && unsafe(e.name)) ops.replace = true
       else ops?.unset.push(join(path, e.name))
       continue
     }
     order.push(e.name)
-    const sub = enter(s, e.name)
-    if (f.type === T.doc && e.type === T.doc) {
+    // Missing on the other side, but with parts that are not compared: only the rest is removed.
+    const g = f ?? (e.type === T.doc ? NOTHING : NO_ITEMS)
+    if (g.type === T.doc && e.type === T.doc) {
       const inner = ops && !unsafe(e.name) ? ops : null
       if (ops && !inner) ops.replace = true
-      const merged = mergeDocs(f, e, sub, r, w, join(path, e.name), inner)
+      const merged = mergeDocs(g, e, sub, r, w, join(path, e.name), inner)
       out.set(e.name, element(e.name, docVal(merged)))
     } else {
-      const val = f.type === T.array && e.type === T.array ? mergeLists(f, e, sub, r, w) : f
+      if (g.type !== e.type && partial(e, sub)) throw holdsMore(path, e.name)
+      const val = g.type === T.array && e.type === T.array ? mergeLists(g, e, sub, r, w) : chosen(g, sub, r, w)
       out.set(e.name, element(e.name, val))
       note(e, val)
     }
@@ -378,13 +429,18 @@ function mergeDocs(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true, path: 
   const added: string[] = []
   for (const f of ca) {
     if (!mb.has(f.name)) {
-      if (wanted(f.name) === undefined || (r.missingIsNull && f.type === T.null)) continue
-      out.set(f.name, elementBytes(f))
+      const w = wanted(f.name)
+      const sub = enter(s, f.name)
+      if (w === undefined || (r.missingIsNull && f.type === T.null) || silent(f, sub, r)) continue
+      // The place is taken by a value that is not compared.
+      if (s.inc && inB.some((e) => e.name === f.name)) throw holdsMore(path, f.name)
+      const val = chosen(f, sub, r, w)
+      out.set(f.name, element(f.name, val))
       const at: number = before === null ? order.findIndex((o) => typeof o === 'string') : order.indexOf(before) + 1
       // Ignored fields right behind stay with their neighbour only when something follows.
       order.splice(at < 0 ? order.length : at, 0, f.name)
       added.push(f.name)
-      note(f, f)
+      note(f, val)
     }
     if (out.has(f.name)) before = f.name
   }
@@ -409,29 +465,64 @@ function mergeDocs(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true, path: 
   return document(sequence.map((o) => (typeof o === 'string' ? out.get(o)! : other.get(o)!)))
 }
 
+/** The compared parts of a value that is added. */
+function chosen(v: Val, s: Scope, r: Rules, take: Tree | true): Val {
+  if (!isContainer(v) || plain(s)) return v
+  return v.type === T.doc ? docVal(mergeDocs(v, NOTHING, s, r, take, '', null)) : mergeLists(v, NO_ITEMS, s, r, true)
+}
+/** The parts of a removed value that are not compared. */
+const leftOver = (v: Val, s: Scope, r: Rules): Val => (v.type === T.doc ? docVal(mergeDocs(NOTHING, v, s, r, true, '', null)) : mergeLists(NO_ITEMS, v, s, r, true))
+
 function mergeLists(a: Val, b: Val, s: Scope, r: Rules, take: Tree | true): Val {
   const x = fieldsOf(a)
   const y = fieldsOf(b)
   const pair = (p: El, q: El, w: Tree | true): Val => {
     if (p.type === T.doc && q.type === T.doc) return docVal(mergeDocs(p, q, s, r, w, '', null))
     if (p.type === T.array && q.type === T.array) return mergeLists(p, q, s, r, w)
-    // Only documents are compared inside a list with chosen fields: other items stay.
-    return s.inc ? q : p
+    if (partial(q, s)) throw holdsMore('', `item ${q.name}`)
+    return chosen(p, s, r, w)
   }
-  const strict = plain(s) && !isLoose(r)
-  if (take === true) {
+  if (take !== true) {
+    const out: Val[] = []
+    y.forEach((q, i) => {
+      const w = take.get(String(i))
+      if (w === undefined) out.push(q)
+      else if (i < x.length) out.push(w === true && plain(s) ? x[i] : pair(x[i], q, w))
+      else if (partial(q, s)) out.push(leftOver(q, s, r))
+    })
+    for (let i = y.length; i < x.length; i++) if (take.has(String(i))) out.push(chosen(x[i], s, r, true))
+    return docAs(array(out))
+  }
+  if (plain(s)) {
     // Items without a fixed place cannot be merged one by one.
-    if (strict || r.anyArrayOrder) return a
+    if (!isLoose(r) || r.anyArrayOrder) return a
     return docAs(array(x.map((e, i) => (i < y.length ? (same(e, y[i], s, r) ? y[i] : pair(e, y[i], true)) : e))))
   }
-  const out: Val[] = []
-  for (let i = 0; i < y.length; i++) {
-    const w = take.get(String(i))
-    if (w === undefined) out.push(y[i])
-    else if (i < x.length) out.push(w === true && plain(s) ? x[i] : pair(x[i], y[i], w))
+  // Items that are not compared keep their place; what else is left of a removed item stays as well.
+  const from = listItems(a, s)
+  const mine = y.filter((q) => !s.inc || isContainer(q))
+  const partner = new Map<El, El | null>()
+  let rest: El[]
+  if (r.anyArrayOrder) {
+    const m = matchLists(from, mine, s, r)
+    rest = m.a.map((i) => from[i])
+    for (const i of m.b) {
+      const at = rest.findIndex((p) => p.type === mine[i].type || !partial(mine[i], s))
+      partner.set(mine[i], at < 0 ? null : rest.splice(at, 1)[0])
+    }
+  } else {
+    mine.forEach((q, i) => partner.set(q, from[i] ?? null))
+    rest = from.slice(mine.length)
+    while (rest.length && silent(rest[rest.length - 1], s, r)) rest.pop()
   }
-  for (let i = y.length; i < x.length; i++) if (take.has(String(i))) out.push(x[i])
-  return docAs(array(out))
+  const out: Val[] = []
+  for (const q of y) {
+    const p = partner.get(q)
+    if (p === undefined || (p && same(p, q, s, r)) || (!p && silent(q, s, r))) out.push(q)
+    else if (p) out.push(pair(p, q, true))
+    else if (partial(q, s)) out.push(leftOver(q, s, r))
+  }
+  return docAs(array([...out, ...rest.map((p) => chosen(p, s, r, true))]))
 }
 const docAs = (buf: Buffer): Val => ({ type: T.array, buf, at: 0, end: buf.length })
 

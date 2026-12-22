@@ -5,7 +5,7 @@ import type { Relation } from '../copy/sameDeployment'
 import { Job, plural } from '../sql/job'
 import type { CompareConnections, CompareState, Side } from './state'
 import { compareStructure } from './structure'
-import { emptyResult, resultText } from './sync'
+import { checkCounts, emptyResult, resultText } from './sync'
 
 /** Several pairs of collections, or a database against another: one comparison after the other in one job. */
 
@@ -108,6 +108,8 @@ export class SetRunner {
   private async plan(set: CompareSet): Promise<void> {
     const { req } = set
     const [a, b] = await Promise.all([this.collections(req.source), this.collections(req.target)])
+    if (!req.pairs && !a.size) throw new Error(`The source database ${req.source.db} has no collections`)
+    if (!req.pairs && !b.size) throw new Error(`The target database ${req.target.db} has no collections`)
     const pairs: { source: string | null; target: string | null }[] =
       req.pairs ?? [...new Set([...a.keys(), ...b.keys()])].sort((x, y) => x.localeCompare(y, 'en')).map((n) => ({ source: a.has(n) ? n : null, target: b.has(n) ? n : null }))
     set.rows = await Promise.all(
@@ -197,16 +199,21 @@ export class SetRunner {
     return `Sync ${from.db} → ${into.db} (${plural(pairs, 'collection')})`
   }
 
-  async sync(job: Job, states: CompareState[], o: SyncOptions, total: SyncResult): Promise<string> {
+  async sync(job: Job, parts: { st: CompareState; req: SyncRequest }[], o: SyncOptions, total: SyncResult): Promise<string> {
+    // Everything must be as confirmed before the first pair is written.
+    for (const p of parts) {
+      job.check()
+      await checkCounts(p.st, p.req)
+    }
     const failed: string[] = []
     let done = 0
-    for (const st of states) {
+    for (const { st, req } of parts) {
       job.check()
-      job.update({ total: states.length, done })
+      job.update({ total: parts.length, done })
       const name = pairName({ source: st.request.source.coll, target: st.request.target.coll })
       const result = emptyResult()
       try {
-        await part(job, name, (child) => this.hooks.sync(child, st, { ...o, compareJobId: st.summary.jobId }, result))
+        await part(job, name, (child) => this.hooks.sync(child, st, req, result))
       } catch (e) {
         job.check()
         const message = (e as Error)?.message || String(e)
@@ -219,9 +226,9 @@ export class SetRunner {
       }
       done++
     }
-    job.update({ total: states.length, done })
+    job.update({ total: parts.length, done })
     const text = resultText(o, total)
-    if (failed.length) throw new Error(`${failed.length} of ${plural(states.length, 'collection')} failed. ${failed[0]}${failed.length > 1 ? ' (see the log for the others)' : ''} — in total ${text}`)
-    return `Synced ${plural(states.length, 'collection')}: ${text}`
+    if (failed.length) throw new Error(`${failed.length} of ${plural(parts.length, 'collection')} failed. ${failed[0]}${failed.length > 1 ? ' (see the log for the others)' : ''} — in total ${text}`)
+    return `Synced ${plural(parts.length, 'collection')}: ${text}`
   }
 }

@@ -24,6 +24,7 @@ export function useCompareJob<T extends Watched>(read: (jobId: string) => Promis
   const [starting, setStarting] = useState(false)
   const current = useRef<string | null>(null)
   const reader = useRef(read)
+  const open = useRef(true)
   const jobState = useStore((s) => (id ? s.jobs[id]?.state : undefined))
 
   const refresh = useCallback((): void => {
@@ -35,13 +36,14 @@ export function useCompareJob<T extends Watched>(read: (jobId: string) => Promis
     )
   }, [])
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
       if (current.current) void compareApi.compareDispose(current.current).catch(() => {})
       current.current = null
-    },
-    []
-  )
+    }
+  }, [])
   const running = !!id && (!data || data.jobId !== id || data.state === 'running')
   useEffect(() => {
     if (!running) return
@@ -57,6 +59,11 @@ export function useCompareJob<T extends Watched>(read: (jobId: string) => Promis
     try {
       const prev = current.current
       const next = await begin()
+      // The tab was closed meanwhile: nobody would ever free these results.
+      if (!open.current) {
+        void compareApi.compareDispose(next).catch(() => {})
+        return false
+      }
       if (prev) void compareApi.compareDispose(prev).catch(() => {})
       current.current = next
       setId(next)

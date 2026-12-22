@@ -4,11 +4,13 @@ import type { CollectionInfo, DatabaseInfo, Doc } from '@shared/api'
 import type { CompareSetSummary, CompareSummary } from '@shared/compareApi'
 import { baseOf, chosenPairs, NEW_SETUP, setupProblem, suggestPairs } from '@shared/compareSetup'
 import type { CompareSetup, PairChoice } from '@shared/compareSetup'
+import { workOfTabs } from '@shared/tabWork'
 import { api } from '../../lib/api'
 import { tryParse } from '../../lib/queryText'
 import { connName, useStore } from '../../state/store'
 import { TOOL_NAMES } from '@shared/toolNames'
 import type { ToolTab } from '../../state/store'
+import { noteWork, useTabWork } from '../../state/tabWork'
 import { Icon } from '../Icon'
 import { compareApi } from './compareClient'
 import { Choice, FilterInput, useList } from './parts'
@@ -37,6 +39,12 @@ export function CompareView({ tab }: { tab: ToolTab }): ReactElement {
   const one = useCompareJob<CompareSummary>((x) => compareApi.compareSummary(x))
   const several = useCompareJob<CompareSetSummary>((x) => compareApi.compareSetSummary(x))
   const run = mode === 'one' ? one : several
+  const work = useTabWork((s) => s.work)
+  const syncing = useStore((s) => workOfTabs(work, s.jobs, [tab.id]).length > 0)
+  const onSync = (jobId: string): void => {
+    const r = run.data?.request
+    if (r) noteWork({ tabId: tab.id, jobId, connIds: [r.source.connId, r.target.connId] })
+  }
 
   // The target connection may go away: fall back to the source connection.
   useEffect(() => {
@@ -88,7 +96,7 @@ export function CompareView({ tab }: { tab: ToolTab }): ReactElement {
           : (!whole && choice.error) || setupProblem(setup)
 
   const start = async (): Promise<void> => {
-    if (problem || run.running || run.starting) return
+    if (problem || syncing || run.running || run.starting) return
     const base = baseOf(setup)
     const ok =
       mode === 'one'
@@ -138,7 +146,7 @@ export function CompareView({ tab }: { tab: ToolTab }): ReactElement {
             Cancel
           </button>
         ) : (
-          <button className="btn small primary" onClick={() => void start()} disabled={!!problem || run.starting} title={problem ?? undefined}>
+          <button className="btn small primary" onClick={() => void start()} disabled={!!problem || syncing || run.starting} title={syncing ? 'A sync of this tab is still running' : (problem ?? undefined)}>
             <Icon name="play" size={13} /> {run.data ? 'Compare again' : 'Compare'}
           </button>
         )}
@@ -258,8 +266,8 @@ export function CompareView({ tab }: { tab: ToolTab }): ReactElement {
           </p>
         </div>
       )}
-      {mode === 'one' && one.data && one.data.state !== 'running' && <Results key={one.data.jobId} summary={one.data} onChanged={one.refresh} onAgain={() => void start()} />}
-      {mode === 'several' && several.data && <SetView key={several.data.jobId} set={several.data} onChanged={several.refresh} onAgain={() => void start()} />}
+      {mode === 'one' && one.data && one.data.state !== 'running' && <Results key={one.data.jobId} summary={one.data} onChanged={one.refresh} onSync={onSync} onAgain={() => void start()} />}
+      {mode === 'several' && several.data && <SetView key={several.data.jobId} set={several.data} onChanged={several.refresh} onSync={onSync} onAgain={() => void start()} />}
     </div>
   )
 }

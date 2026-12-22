@@ -207,12 +207,44 @@ export interface SyncOptions {
   overwrite: 'none' | 'replace' | 'set'
   /** Also write documents that the validation rules of the receiving collection refuse (needs that right). */
   bypassValidation?: boolean
+  /**
+   * For saved tasks: delete extra documents also when the giving side has none, which empties the receiving side.
+   * Without it such a sync is refused: an empty source is more often an accident than an order.
+   */
+  emptySource?: boolean
+}
+
+/** Does this comparison delete documents of the receiving side? Saved tasks need an agreement for that. */
+export const syncDeletesData = (r: { sync: Pick<SyncOptions, 'deleteExtra'>; dryRun?: boolean }): boolean => r.sync.deleteExtra && !r.dryRun
+
+export interface SyncPlace {
+  connId: string
+  db: string
+  coll: string
+}
+
+/** What the user agreed to. A sync that would do something else is refused before it writes. */
+export interface SyncConfirmed {
+  direction: SyncDirection
+  from: SyncPlace
+  into: SyncPlace
+  /** The user was told that the giving side is empty, and what deleting then means. */
+  fromEmpty: boolean
+  insertMissing: boolean
+  deleteExtra: boolean
+  overwrite: SyncOptions['overwrite']
+  bypassValidation: boolean
+  inserts: number
+  updates: number
+  deletes: number
 }
 
 export interface SyncRequest extends SyncOptions {
   compareJobId: string
   /** Only chosen entries; categories not named take part with none. Missing = everything. */
   pick?: Partial<Record<SyncCategory, SyncPick>>
+  /** Required from the window; saved tasks run without. */
+  confirmed?: SyncConfirmed
 }
 
 export interface SyncOperation {
@@ -225,8 +257,10 @@ export interface SyncOperation {
 /** Dry run: exactly the documents a sync would write; those that change before it runs are skipped and reported. */
 export interface SyncPlan {
   /** Namespace written to. */
-  into: { connId: string; db: string; coll: string }
-  from: { connId: string; db: string; coll: string }
+  into: SyncPlace
+  from: SyncPlace
+  /** The giving side has no documents (that match its filter). */
+  fromEmpty: boolean
   inserts: number
   deletes: number
   updates: number
@@ -316,6 +350,8 @@ export interface SetSyncRequest extends SyncOptions {
   setJobId: string
   /** Comparisons of the chosen pairs. */
   jobIds: string[]
+  /** One per entry of `jobIds`, in the same order. */
+  confirmed?: SyncConfirmed[]
 }
 
 export interface IndexDiff {
@@ -368,5 +404,6 @@ export interface CompareApi {
   compareSetPlan(req: SetSyncRequest): SyncPlan[]
   compareSetSyncStart(req: SetSyncRequest): string
   compareCancel(jobId: string): void
+  /** Frees the results. A sync or an export that uses them goes on and frees them at its end. */
   compareDispose(jobId: string): void
 }

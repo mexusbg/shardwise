@@ -704,4 +704,37 @@ describe('task service (MongoDB)', () => {
     expect(await client.db('shop2').collection('one').countDocuments()).toBe(2)
     expect((await client.db('shop2').listCollections().toArray()).map((c) => c.name).sort()).toEqual(['one', 'two'])
   })
+
+  it('compare & sync that deletes: a missing or empty source never empties the target', async () => {
+    const { connId } = await mgr.connect(cfg)
+    const target = client.db('keep').collection('t')
+    const job = (coll: string, emptySource?: boolean, pairs?: { source: string; target: string }[]): TaskJobInput => ({
+      kind: 'compareSync',
+      request: {
+        compare: { source: { connId, db: 'gone', coll: pairs ? '' : coll, filter: {} }, target: { connId, db: 'keep', coll: pairs ? '' : 't', filter: {} }, key: '_id', fields: { mode: 'all', paths: [] }, ignore: [], sample: 0 },
+        sync: { direction: 'sourceToTarget', insertMissing: true, deleteExtra: true, overwrite: 'set', ...(emptySource && { emptySource }) },
+        dryRun: false,
+        ...(pairs && { set: { pairs } })
+      }
+    })
+    const run = async (j: TaskJobInput): Promise<{ status: string; summary: string; left: number }> => {
+      await target.deleteMany({})
+      await target.insertMany(Array.from({ length: 30 }, (_, n) => ({ n })))
+      const t = await svc.create({ schedule: { kind: 'none' }, enabled: true, catchUp: 'skip', notify: { success: false, failure: false }, name: 'del', job: j })
+      await svc.runNow(t.id)
+      await svc.idle()
+      const [r] = await svc.runsOf(t.id)
+      return { status: r.status, summary: r.summary, left: await target.countDocuments() }
+    }
+    expect(await run(job('nothing'))).toEqual({ status: 'error', summary: expect.stringMatching(/gone\.nothing does not exist/), left: 30 })
+    expect(await run(job('nothing', true))).toMatchObject({ status: 'error', left: 30 })
+    await client.db('gone').createCollection('void')
+    expect(await run(job('void'))).toEqual({ status: 'error', summary: expect.stringMatching(/gone\.void has no documents/), left: 30 })
+    expect(await run(job('', false, [{ source: 'void', target: 't' }]))).toMatchObject({ status: 'error', summary: expect.stringMatching(/has no documents/), left: 30 })
+    // A chosen pair that is not there any more is a failure, not "in sync".
+    expect(await run(job('', false, [{ source: 'nothing', target: 't' }]))).toEqual({ status: 'error', summary: expect.stringMatching(/nothing/), left: 30 })
+    expect(await run({ ...job('', false, []), request: { ...(job('').request as object), compare: { ...(job('').request as { compare: object }).compare, source: { connId, db: 'no-such-db', coll: '', filter: {} }, target: { connId, db: 'keep', coll: '', filter: {} } }, set: {} } } as TaskJobInput)).toMatchObject({ status: 'error', summary: expect.stringMatching(/no-such-db/), left: 30 })
+    // Agreed to when it was saved.
+    expect(await run(job('void', true))).toMatchObject({ status: 'success', left: 0 })
+  })
 })

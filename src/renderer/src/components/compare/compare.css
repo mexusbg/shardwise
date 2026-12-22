@@ -35,6 +35,7 @@
   flex: none;
 }
 .cmp fieldset,
+fieldset.cmp-sync,
 .cmp-export fieldset {
   border: 0;
   margin: 0;

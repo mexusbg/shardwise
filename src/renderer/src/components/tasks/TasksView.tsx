@@ -62,7 +62,7 @@ function describe(t: TaskInfo): string {
       const { compare: c, sync, dryRun, set } = t.request
       const name = (s: { db: string; coll: string }): string => (set ? `${s.db} (${set.pairs ? `${set.pairs.length} collection${set.pairs.length === 1 ? '' : 's'}` : 'all collections'})` : `${s.db}.${s.coll}`)
       const s2t = sync.direction === 'sourceToTarget'
-      const actions = [sync.insertMissing && 'insert', sync.overwrite !== 'none' && 'overwrite', sync.deleteExtra && 'delete'].filter(Boolean).join(' + ')
+      const actions = [sync.insertMissing && 'insert', sync.overwrite !== 'none' && 'overwrite', sync.deleteExtra && (sync.emptySource ? 'delete, also from an empty source' : 'delete')].filter(Boolean).join(' + ')
       return `${name(c.source)} ${s2t ? '→' : '←'} ${name(c.target)} · ${dryRun ? 'dry run' : actions || 'compare only'}`
     }
     case 'sqlExport': {

@@ -465,10 +465,12 @@ export class TaskService {
           const counts = `${fmt(s.different)} different, ${fmt(s.onlySource)} only in source, ${fmt(s.onlyTarget)} only in target, ${fmt(s.identical)} identical${s.unpaired ? `, ${fmt(s.unpaired)} groups not paired` : ''}`
           a.log.push(`Compared: ${counts}`)
           for (const x of rows) if (x.state === 'source' || x.state === 'target') a.log.push(`Only in the ${x.state}: ${x.source ?? x.target} (not synced; use Copy for whole collections)`)
-          const failed = rows.filter((x) => x.state === 'error')
+          // A chosen pair with one side missing is a failure; without a choice, such collections are left out.
+          const failed = rows.filter((x) => x.state === 'error' || (r.set?.pairs && (x.state === 'source' || x.state === 'target')))
+          if (r.set && !done.length && !failed.length) throw new Error(`No collection exists in both ${source.db} and ${target.db}`)
           // The pairs that could be compared are still synced; the run counts as failed.
           const finish = (text: string, problems?: number): string => {
-            if (failed.length) throw new Error(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error}). ${text}`)
+            if (failed.length) throw new Error(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error ?? failed[0].note}). ${text}`)
             if (problems) throw new Error(text)
             return text
           }
