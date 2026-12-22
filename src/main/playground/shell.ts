@@ -1,4 +1,5 @@
 import type { AggregateOptions, AggregationCursor, Collection, Db, Document, FindCursor, FindOptions, IndexDescription, MongoClient } from 'mongodb'
+import type { ShellSource } from '@shared/shell'
 import type { ShellOp } from '@shared/shellOptions'
 
 /** Keep BSON number wrappers (Int32, Double, Long) intact like the query tabs do. */
@@ -29,14 +30,44 @@ function requireArg(v: unknown, method: string): void {
   if (v === undefined) throw new Error(`${method}() requires a filter; pass {} to match every document`)
 }
 
+/** Options that change only how the server runs a query, not what it returns. */
+const NEUTRAL = new Set(['promoteValues', 'promoteLongs', 'batchSize', 'comment', 'noCursorTimeout'])
+
+/** What a find reads, or undefined when an export could not ask for exactly the same. */
+function findSource(db: string, coll: string, filter: Document, o: FindOptions): ShellSource | undefined {
+  const { projection, sort, skip, limit, collation, maxTimeMS: _ms, allowDiskUse: _disk, ...rest } = o
+  if (Object.keys(rest).some((k) => !NEUTRAL.has(k)) || (sort !== undefined && !isSortDoc(sort))) return undefined
+  return {
+    db,
+    coll,
+    query: { filter, ...(projection ? { projection } : {}), ...(sort ? { sort: sort as Document } : {}), ...(skip ? { skip } : {}), ...(limit ? { limit: Math.abs(limit) } : {}), ...(collation ? { collation: { ...collation } } : {}) }
+  }
+}
+
+function aggregateSource(db: string, coll: string, pipeline: Document[], o: AggregateOptions): ShellSource | undefined {
+  const { allowDiskUse, maxTimeMS, collation, ...rest } = o
+  if (Object.keys(rest).some((k) => !NEUTRAL.has(k)) || pipeline.some((s) => '$out' in s || '$merge' in s || '$changeStream' in s)) return undefined
+  return { db, coll, pipeline: { stages: [...pipeline], ...(allowDiskUse ? { allowDiskUse } : {}), ...(maxTimeMS ? { maxTimeMS } : {}), ...(collation ? { collation: { ...collation } } : {}) } }
+}
+
+const isSortDoc = (v: unknown): boolean => isDoc(v) && Object.prototype.toString.call(v) === '[object Object]'
+
 /** mongosh-style cursor: chainable, and thenable so `await`/last-expression resolves to the documents. */
 export class ShellCursor {
   constructor(
     public _cursor: FindCursor | AggregationCursor,
     private _count: () => Promise<number>,
     private _explain?: Verbosity,
-    private _label = 'Cursor'
+    private _label = 'Cursor',
+    public _source?: ShellSource
   ) {}
+
+  /** Keeps the source in step with a cursor method. */
+  private _track(query: Partial<NonNullable<ShellSource['query']>>, stage?: Document): void {
+    const s = this._source
+    if (s?.query) this._source = { ...s, query: { ...s.query, ...query } }
+    else if (s?.pipeline) this._source = stage && { ...s, pipeline: { ...s.pipeline, stages: [...s.pipeline.stages, stage] } }
+  }
 
   private _find(method: string): FindCursor {
     if (!('hint' in this._cursor)) throw new Error(`cursor.${method}() is not supported on aggregation cursors`)
@@ -45,19 +76,24 @@ export class ShellCursor {
 
   limit(n: number): this {
     this._cursor.limit(Number(n))
+    this._track({ limit: Math.abs(Number(n)) }, { $limit: Number(n) })
     return this
   }
   skip(n: number): this {
     this._cursor.skip(Number(n))
+    this._track({ skip: Number(n) }, { $skip: Number(n) })
     return this
   }
   sort(spec: Document): this {
     if ('hint' in this._cursor) (this._cursor as FindCursor).sort(spec)
     else (this._cursor as AggregationCursor).sort(spec)
+    if (isSortDoc(spec)) this._track({ sort: spec }, { $sort: spec })
+    else this._source = undefined
     return this
   }
   project(spec: Document): this {
     this._cursor.project(spec)
+    this._track({ projection: spec }, { $project: spec })
     return this
   }
   projection(spec: Document): this {
@@ -65,6 +101,7 @@ export class ShellCursor {
   }
   hint(h: string | Document): this {
     this._find('hint').hint(h)
+    this._source = undefined
     return this
   }
   maxTimeMS(ms: number): this {
@@ -81,6 +118,7 @@ export class ShellCursor {
   }
   collation(c: Document): this {
     this._find('collation').collation(c as never)
+    this._track({ collation: c })
     return this
   }
   allowDiskUse(allow = true): this {
@@ -89,18 +127,22 @@ export class ShellCursor {
   }
   min(spec: Document): this {
     this._find('min').min(spec)
+    this._source = undefined
     return this
   }
   max(spec: Document): this {
     this._find('max').max(spec)
+    this._source = undefined
     return this
   }
   returnKey(v = true): this {
     this._find('returnKey').returnKey(v)
+    this._source = undefined
     return this
   }
   showRecordId(v = true): this {
     this._find('showRecordId').showRecordId(v)
+    this._source = undefined
     return this
   }
   noCursorTimeout(): this {
@@ -109,6 +151,7 @@ export class ShellCursor {
   }
   map(fn: (d: Document) => unknown): this {
     this._cursor = this._cursor.map(fn) as FindCursor
+    this._source = undefined
     return this
   }
   pretty(): this {
@@ -225,7 +268,7 @@ export class ShellCollection {
 
   find(filter: Document = {}, projection?: Document, options: FindOptions = {}): ShellCursor {
     const opts: FindOptions = { ...RAW, ...(projection ? { projection } : {}), ...options }
-    return new ShellCursor(this._coll.find(filter, opts), () => this._coll.countDocuments(filter), undefined, `Cursor(${this.getFullName()})`)
+    return new ShellCursor(this._coll.find(filter, opts), () => this._coll.countDocuments(filter), undefined, `Cursor(${this.getFullName()})`, findSource(this._dbName, this._name, filter, opts))
   }
   findOne(filter: Document = {}, projection?: Document, options: FindOptions = {}): Promise<Document | null> {
     return this._coll.findOne(filter, { ...RAW, ...(projection ? { projection } : {}), ...options })
@@ -236,7 +279,8 @@ export class ShellCollection {
       this._coll.aggregate(pipeline, { ...RAW, ...options }),
       async () => ((await this._coll.aggregate([...pipeline, { $count: 'n' }]).next())?.n as number) ?? 0,
       undefined,
-      `AggregationCursor(${this.getFullName()})`
+      `AggregationCursor(${this.getFullName()})`,
+      aggregateSource(this._dbName, this._name, pipeline, options)
     )
   }
   countDocuments(filter: Document = {}, options: Document = {}): Promise<number> {
@@ -432,7 +476,8 @@ export class ShellDb {
       this._db.aggregate(pipeline, { ...RAW, ...options }),
       async () => ((await this._db.aggregate([...pipeline, { $count: 'n' }]).next())?.n as number) ?? 0,
       undefined,
-      `AggregationCursor(${this._name})`
+      `AggregationCursor(${this._name})`,
+      aggregateSource(this._name, '', pipeline, options)
     )
   }
   stats(scale?: number): Promise<Document> {

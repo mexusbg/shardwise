@@ -1,5 +1,13 @@
-import type { PlaygroundResult } from './api'
+import type { ExportPipeline, ExportRequest, PlaygroundResult } from './api'
 import type { ShellStartupReport } from './shellOptions'
+
+/** What a cursor reads, so its result can be exported without the limit of the output. */
+export interface ShellSource {
+  db: string
+  coll: string
+  query?: ExportRequest['query']
+  pipeline?: ExportPipeline
+}
 
 /** What `shellEval` returns: a playground result plus shell session state. */
 export type ShellResult = PlaygroundResult & {
@@ -7,6 +15,8 @@ export type ShellResult = PlaygroundResult & {
   db?: string
   /** The last cursor has more documents: type `it`. */
   more?: boolean
+  /** The query behind the documents, when they came from a cursor that can be read again. */
+  source?: ShellSource
   /** The session was restarted (interrupt, timeout, crash): variables are gone. */
   reset?: boolean
   /** The session could not reach the server: offer to reconnect. */

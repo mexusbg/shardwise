@@ -1,5 +1,6 @@
 import type { MongoClientOptions } from 'mongodb'
 import type { PlaygroundLanguage, PlaygroundLog, PlaygroundResult } from '@shared/api'
+import type { ShellSource } from '@shared/shell'
 import type { ShellEvalOptions, ShellOpLevel, ShellStartupReport } from '@shared/shellOptions'
 import type { StartupScript } from './core'
 
@@ -60,4 +61,4 @@ export type SessionMessage =
   | { t: 'confirm'; id: number; ask: ConfirmAsk }
 
 /** Result of one shell evaluation: the current database and whether `it` has more documents. */
-export type ShellExecResult = ExecResult & { db: string; more?: boolean }
+export type ShellExecResult = ExecResult & { db: string; more?: boolean; source?: ShellSource }

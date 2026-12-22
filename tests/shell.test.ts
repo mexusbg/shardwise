@@ -157,6 +157,41 @@ describe('shell repl', () => {
     expect(all.more).toBeUndefined()
     await r.close()
   })
+
+  it('names the query behind a cursor, so its whole result can be exported', async () => {
+    const r = newRepl()
+    const find = await r.evaluate('db.items.find({ n: { $gte: 1 } }, { _id: 0 }).sort({ n: -1 }).skip(2).limit(30)')
+    expect(find.source).toEqual({ db: DB, coll: 'items', query: { filter: { n: { $gte: 1 } }, projection: { _id: 0 }, sort: { n: -1 }, skip: 2, limit: 30 } })
+    // `it` shows more of the same query.
+    expect((await r.evaluate('it')).source).toEqual(find.source)
+    const agg = await r.evaluate('db.getSiblingDB("other").people.aggregate([{ $match: { name: /z/i } }], { allowDiskUse: true }).limit(3)')
+    expect(agg.source).toEqual({ db: 'other', coll: 'people', pipeline: { stages: [{ $match: { name: /z/i } }, { $limit: 3 }], allowDiskUse: true } })
+    // Later changes of the variable do not change what was shown.
+    await r.evaluate('const f = { n: 3 }')
+    const kept = await r.evaluate('db.items.find(f)')
+    await r.evaluate('f.n = 4')
+    expect(kept.source?.query?.filter).toEqual({ n: 3 })
+    await r.close()
+  })
+
+  it('names no query for results an export could not repeat', async () => {
+    const r = newRepl()
+    for (const code of [
+      'db.items.find().map((d) => ({ n: d.n }))',
+      'db.items.find().hint({ _id: 1 })',
+      'db.items.find({}, {}, { hint: "_id_" })',
+      'db.items.find({ $where: function () { return true } })',
+      'db.items.find().toArray()',
+      'db.items.find().explain()',
+      '[{ a: 1 }]',
+      'db.items.aggregate([{ $out: "copyOfItems" }])'
+    ]) {
+      expect((await r.evaluate(code)).source, code).toBeUndefined()
+    }
+    await r.evaluate('db.items.find()')
+    expect((await r.evaluate('1 + 1')).source).toBeUndefined()
+    await r.close()
+  })
 })
 
 describe('shell sessions (worker)', () => {
