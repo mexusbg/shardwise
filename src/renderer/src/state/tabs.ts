@@ -9,6 +9,7 @@ import { compareApi } from '../components/compare/compareClient'
 import { askRunningWork } from '../components/RunningWork'
 import { askUnsavedScripts } from '../components/UnsavedScripts'
 import { forgetDraft, saveScript } from '../components/playground/saveScript'
+import { flushPending } from './pendingInit'
 import { runQuery, syncTextToVqb } from './queryActions'
 import {
   closeTabs,
@@ -142,7 +143,8 @@ function openSaved(t: SavedTab, connId: string): string {
       ...collation,
       hintText: t.query.hint ?? '',
       view: (t.view as string) === 'tree' ? 'list' : t.view,
-      pageSize: t.pageSize
+      pageSize: t.pageSize,
+      ...(t.readOnly ? { readOnly: true } : {})
     })
     // Show the restored query in the Filter Builder too, so editing there does not replace it.
     syncTextToVqb(id, 'query')
@@ -207,7 +209,9 @@ export async function reopenClosedTabs(waiting = false): Promise<void> {
 }
 
 /** Open the same collection, script or tool again in a new tab. */
-export function duplicateTab(t: AnyTab): void {
+export function duplicateTab(tab: AnyTab): void {
+  flushPending([tab.id])
+  const t = get().tabs.find((x) => x.id === tab.id) ?? tab
   if (t.kind === 'query') {
     const id = openCollectionTab(t.connId, t.db, t.coll, t.isView)
     // `noAutoLoad` keeps the new tab's default-query loader from replacing the copied text.

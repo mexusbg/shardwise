@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { addPending } from './pendingInit'
 import { isToolTab, patchToolTab, useStore } from './store'
 
 /**
@@ -9,12 +10,20 @@ export function useKeepInit(tabId: string, parts: Record<string, unknown> | null
   const json = parts && JSON.stringify(parts)
   useEffect(() => {
     if (!json) return
-    const t = setTimeout(() => {
+    const write = (): void => {
       const tab = useStore.getState().tabs.find((x) => x.id === tabId)
       if (!tab || !isToolTab(tab)) return
       const init = { ...(tab.init as object | undefined), ...(JSON.parse(json) as object) }
       if (JSON.stringify(init) !== JSON.stringify(tab.init)) patchToolTab(tabId, { init })
+    }
+    const drop = addPending(tabId, write)
+    const t = setTimeout(() => {
+      drop()
+      write()
     }, 300)
-    return () => clearTimeout(t)
+    return () => {
+      clearTimeout(t)
+      drop()
+    }
   }, [tabId, json])
 }

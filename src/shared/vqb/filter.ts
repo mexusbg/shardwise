@@ -345,6 +345,13 @@ function textRule(v: unknown): Rule | null {
   }
 }
 
+/** One type by name or number; a list of types cannot be shown. */
+function typeRule(field: string, op: 'type' | 'notType', v: unknown): Rule | null {
+  const n = typeof v === 'string' ? v : num(v)
+  if (typeof n === 'number' && Number.isNaN(n)) return null
+  return typeAlias(String(n)) === n ? { ...newRule(field), op, value: String(n) } : null
+}
+
 function parseNot(field: string, v: unknown): Node | null {
   const rp = regexParts(v)
   if (rp) return regexRule(field, rp[0], rp[1], true)
@@ -357,7 +364,7 @@ function parseNot(field: string, v: unknown): Node | null {
     const options = String(v.$options ?? (inner ? inner[1] : ''))
     return regexRule(field, pattern, options, true)
   }
-  if (keys.length === 1 && keys[0] === '$type') return { ...newRule(field), op: 'notType', value: String(v.$type) }
+  if (keys.length === 1 && keys[0] === '$type') return typeRule(field, 'notType', v.$type)
   if (keys.length === 1 && keys[0] === '$elemMatch' && isPlainDoc(v.$elemMatch)) {
     const children = parseDoc(v.$elemMatch, true)
     return children && { ...newGroup('notElemMatch', field), children }
@@ -461,7 +468,7 @@ function parseOps(field: string, ops: Doc): Node[] | null {
         n = { ...newRule(field), op: v && v.valueOf() ? 'exists' : 'notExists' }
         break
       case '$type':
-        if (typeof v === 'string' || typeof v === 'number') n = { ...newRule(field), op: 'type', value: String(v) }
+        n = typeRule(field, 'type', v)
         break
       case '$size':
         if (Number.isInteger(num(v)) && num(v) >= 0) n = { ...newRule(field), op: 'size', value: String(num(v)) }

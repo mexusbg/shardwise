@@ -15,6 +15,8 @@ import type { Code, EditableType } from '@shared/bsonValue'
 import { getPath, hasPath, joinPath, lastSegment, parentPath, setPath } from '@shared/docPaths'
 import type { Doc, DocScope, FieldOp, OpenedDocument, SaveDocumentResult } from '@shared/api'
 import { assertWritable, editBase, readEdited, sameValue } from '@shared/docEdit'
+import { mergeEdit } from '@shared/docMerge'
+import { addedBefore } from '@shared/insertErrors'
 import { isLegacyUuid } from '@shared/uuid'
 import { issueHit, issueText, visibleIssues } from '@shared/docIssues'
 import type { DocIssue } from '@shared/docIssues'
@@ -178,6 +180,13 @@ async function countScope(tab: QueryTab, scope: DocScope): Promise<number | null
   }
 }
 
+/** Reads one document again, wherever it is on the page now. */
+async function reloadById(tabId: string, id: unknown): Promise<void> {
+  const now = getTab(tabId)
+  const index = now ? indexOfId(now, id) : -1
+  if (index >= 0) await reloadDoc(tabId, index)
+}
+
 async function applyFieldOp(tab: QueryTab, scope: DocScope, op: FieldOp, docIndex?: number): Promise<boolean> {
   const one = scope.kind === 'ids' && scope.ids.length === 1
   if (!one) {
@@ -203,7 +212,7 @@ async function applyFieldOp(tab: QueryTab, scope: DocScope, op: FieldOp, docInde
   try {
     const r = await withHistoryFallback((o) => historyWrites.updateField(tab.connId, tab.db, tab.coll, scope, op, o))
     if (!r) return false
-    if (one && docIndex !== undefined) await reloadDoc(tab.id, docIndex)
+    if (one && docIndex !== undefined) await reloadById(tab.id, tab.docs![docIndex]._id)
     else await refreshPage(tab.id)
     if (one && !r.matched) toast('Document not found (it may have been deleted)', 'error')
     else doneToast(tab, one && r.modified ? `Field ${op.path} ${op.kind === 'unset' ? 'removed' : op.kind === 'rename' ? 'renamed' : 'set'}` : `${plural(r.modified, 'document')} modified`, r.undo, r.modified)
@@ -235,12 +244,23 @@ function reshapesArrays(tab: QueryTab): boolean {
   return Object.entries(p).some(([k, v]) => k.includes('.$') || (v !== null && typeof v === 'object' && ('$slice' in v || '$elemMatch' in v)))
 }
 
-/** Reason a per-field edit at `path` would hit the wrong field, or null when it is safe. */
-export function pathEditBlocked(tab: QueryTab, docIndex: number | undefined, path: string): string | null {
-  if (docIndex !== undefined && tab.docs?.[docIndex] && dottedKeyOnPath(tab.docs[docIndex], path)) {
+/** The document an edit belongs to, as it was shown when the edit began; the page may have been read again since. */
+export interface EditTarget {
+  doc: Doc
+  issues?: DocIssue[]
+}
+
+export const editTarget = (tab: QueryTab, docIndex: number): EditTarget => ({ doc: tab.docs![docIndex], issues: tab.issues?.[docIndex] })
+
+/** Reason a per-field edit at `path` would hit the wrong field, or null when it is safe. Without a target: of several documents. */
+export function pathEditBlocked(tab: QueryTab, target: EditTarget | undefined, path: string): string | null {
+  if (target && dottedKeyOnPath(target.doc, path)) {
     return 'This field name contains a dot, which field updates cannot address. Use Edit Document (JSON) instead.'
   }
-  const twice = docIndex !== undefined && tab.issues?.[docIndex]?.find((i) => i.kind === 'duplicate' && issueHit([i], path.split('.')))
+  if (!target && tab.docs?.some((d) => dottedKeyOnPath(d, path))) {
+    return `Some of the documents have a field whose name contains a dot, so “${path}” would reach another field than the one with this name. Use Edit Document (JSON) for them.`
+  }
+  const twice = target?.issues?.find((i) => i.kind === 'duplicate' && issueHit([i], path.split('.')))
   if (twice) return `${issueText(twice)} An edit could reach the wrong one.`
   if (/(^|\.)\d+(\.|$)/.test(path) && reshapesArrays(tab)) {
     return 'The projection reshapes arrays ($slice / $elemMatch / $), so element positions differ from the stored document. Remove it to edit array elements.'
@@ -248,8 +268,8 @@ export function pathEditBlocked(tab: QueryTab, docIndex: number | undefined, pat
   return null
 }
 
-function guardPath(tab: QueryTab, docIndex: number | undefined, path: string): boolean {
-  const reason = pathEditBlocked(tab, docIndex, path)
+function guardPath(tab: QueryTab, target: EditTarget | undefined, path: string): boolean {
+  const reason = pathEditBlocked(tab, target, path)
   if (reason) toast(reason, 'error')
   return !reason
 }
@@ -268,21 +288,23 @@ async function showSaved(tab: QueryTab, id: unknown, r: Extract<SaveDocumentResu
   else await refreshPage(tab.id)
 }
 
+/** `gone`: the document does not exist any more. */
+export type ValueSaved = 'saved' | 'not saved' | 'gone'
+export const GONE = 'Not saved: the document was deleted meanwhile.'
+
 /**
  * Writes one value of one document. The document must still hold the value shown here; when somebody else changed it
  * meanwhile, the user sees the current value and decides.
  */
-async function saveValue(tab: QueryTab, docIndex: number, path: string, value: unknown): Promise<boolean> {
-  const doc = tab.docs![docIndex]
-  const old = getPath(doc, path)
-  const save = (force: boolean): Promise<SaveDocumentResult> => api.saveDocument(tab.connId, tab.db, tab.coll, doc._id, { path, base: { v: old }, next: { v: value }, force })
+async function saveValue(tab: QueryTab, target: EditTarget, path: string, value: unknown): Promise<ValueSaved> {
+  const { doc } = target
+  // What the user knows to be there: the value shown, then the one named in the question.
+  let known = getPath(doc, path)
+  const save = (): Promise<SaveDocumentResult> => api.saveDocument(tab.connId, tab.db, tab.coll, doc._id, { path, base: { v: known }, next: { v: value } })
   try {
-    let r = await save(false)
-    if (r.state === 'conflict') {
-      if (!r.current) {
-        toast('Not saved: the document was deleted meanwhile', 'error')
-        return false
-      }
+    let r = await save()
+    while (r.state === 'conflict') {
+      if (!r.current) return 'gone'
       const now = hasPath(r.current, path) ? shellText(getPath(r.current, path)) : null
       const ok = await confirmDialog({
         title: 'Changed by someone else',
@@ -295,49 +317,46 @@ async function saveValue(tab: QueryTab, docIndex: number, path: string, value: u
         danger: true
       })
       if (!ok) {
-        await reloadDoc(tab.id, docIndex)
-        return false
+        await reloadById(tab.id, doc._id)
+        return 'not saved'
       }
-      r = await save(true)
-    }
-    if (r.state === 'conflict') {
-      toast('Not saved: the document was deleted meanwhile', 'error')
-      return false
+      known = getPath(r.current, path)
+      r = await save()
     }
     if (r.state === 'saved') {
       await showSaved(tab, doc._id, r, path, value)
       // Without Undo there is nothing to say: the new value is on the screen.
       if (r.undo.batchId) doneToast(tab, `Field ${path} updated`, r.undo)
     }
-    return true
+    return 'saved'
   } catch (e) {
     toast(errorText(e), 'error')
-    return false
+    return 'not saved'
   }
 }
 
 const cut = (s: string): string => (s.length > 120 ? `${s.slice(0, 120)}…` : s)
 
-/** Save a value typed into an in-place editor, keeping the original type. */
-export async function saveInPlace(tabId: string, docIndex: number, path: string, text: string): Promise<boolean> {
+/** Save a value typed into an in-place editor, keeping the original type. `target`: from when the editor was opened. */
+export async function saveInPlace(tabId: string, target: EditTarget, path: string, text: string): Promise<ValueSaved> {
   const tab = getTab(tabId)
-  if (!tab?.docs?.[docIndex] || !guardPath(tab, docIndex, path)) return false
-  const old = getPath(tab.docs[docIndex], path)
+  if (!tab || !guardPath(tab, target, path)) return 'not saved'
+  const old = getPath(target.doc, path)
   const t = bsonTypeOf(old)
   const type: EditableType = isEditableType(t) ? t : 'string'
-  if (type === 'array' || type === 'object') return false
+  if (type === 'array' || type === 'object') return 'not saved'
   const uuids = uuidOrderOf(tab.connId)
   // Nothing typed: nothing to write, also for values whose text is not exact.
-  if (text === editText(old, uuids)) return true
+  if (text === editText(old, uuids)) return 'saved'
   let value: unknown
   try {
     value = parseLike(text, type, old, uuids)
   } catch (e) {
     toast(errorText(e), 'error')
-    return false
+    return 'not saved'
   }
-  if (sameValue(old, value)) return true
-  return saveValue(tab, docIndex, path, value)
+  if (sameValue(old, value)) return 'saved'
+  return saveValue(tab, target, path, value)
 }
 
 // ---------------------------------------------------------------------------
@@ -359,10 +378,10 @@ function EditValueBody({ tab, docIndex, path, onDone }: { tab: QueryTab; docInde
   const [mode, setMode] = useState<'force' | 'convert'>('force')
   const [err, setErr] = useState<string | null>(null)
 
-  const changeType = (t: EditableType): void => {
+  const changeType = (t: EditableType, how = mode): void => {
     setType(t)
     try {
-      const conv = t === oldType ? old : mode === 'convert' ? convertValue(old, t) : defaultValue(t)
+      const conv = t === oldType ? old : how === 'convert' ? convertValue(old, t, uuids) : defaultValue(t)
       setText(t === 'null' ? '' : editText(conv, uuids))
       setErr(null)
     } catch {
@@ -380,7 +399,9 @@ function EditValueBody({ tab, docIndex, path, onDone }: { tab: QueryTab; docInde
       setErr(errorText(e))
       return
     }
-    if (await saveValue(tab, docIndex, path, value)) onDone()
+    const done = await saveValue(tab, editTarget(tab, docIndex), path, value)
+    if (done === 'saved') onDone()
+    else if (done === 'gone') setErr(`${GONE} Copy the text if you need it.`)
   }
 
   return (
@@ -411,7 +432,11 @@ function EditValueBody({ tab, docIndex, path, onDone }: { tab: QueryTab; docInde
           <button className={mode === 'force' ? 'on' : ''} aria-pressed={mode === 'force'} onClick={() => setMode('force')} title="Replace the value with what you type">
             Always change value (Force)
           </button>
-          <button className={mode === 'convert' ? 'on' : ''} aria-pressed={mode === 'convert'} onClick={() => setMode('convert')} title="Convert the current value to the new type">
+          <button className={mode === 'convert' ? 'on' : ''} aria-pressed={mode === 'convert'} onClick={() => {
+              setMode('convert')
+              // The type may have been chosen first: the value shown is an empty one then.
+              if (type !== oldType) changeType(type, 'convert')
+            }} title="Convert the current value to the new type">
             Only change type (Convert)
           </button>
         </div>
@@ -455,7 +480,7 @@ function EditValueBody({ tab, docIndex, path, onDone }: { tab: QueryTab; docInde
 }
 
 export function editValueDialog(tab: QueryTab, docIndex: number, path: string): void {
-  if (!canWrite(tab) || !guardPath(tab, docIndex, path)) return
+  if (!canWrite(tab) || !guardPath(tab, editTarget(tab, docIndex), path)) return
   void openModal<void>((close) => <EditValueBody tab={tab} docIndex={docIndex} path={path} onDone={() => close()} />)
 }
 
@@ -495,9 +520,14 @@ function FieldOpBody({ tab, kind, path, docIndex, onDone }: { tab: QueryTab; kin
     }
     if (kind === 'add' && hasDoc && scope === 'doc' && hasPath(tab.docs![docIndex!], p)) return setErr(`The document already has a field "${p}". Edit it instead, or choose another name.`)
     // One document: checked against what is shown here, like any other edit of a value.
-    const single = scope === 'doc' && op.kind === 'set'
-    if (single && !guardPath(tab, docIndex, p)) return
-    if (single ? await saveValue(tab, docIndex!, p, (op as { value: unknown }).value) : await applyFieldOp(tab, scopeOf(tab, scope, docIndex), op, docIndex)) onDone()
+    const target = scope === 'doc' ? editTarget(tab, docIndex!) : undefined
+    if (!guardPath(tab, target, p)) return
+    if (target && op.kind === 'set') {
+      const done = await saveValue(tab, target, p, op.value)
+      if (done === 'gone') setErr(GONE)
+      if (done !== 'saved') return
+    } else if (!(await applyFieldOp(tab, scopeOf(tab, scope, docIndex), op, docIndex))) return
+    onDone()
   }
 
   return (
@@ -564,7 +594,7 @@ function FieldOpBody({ tab, kind, path, docIndex, onDone }: { tab: QueryTab; kin
 }
 
 export function fieldOpDialog(tab: QueryTab, kind: 'set' | 'add' | 'rename' | 'remove', path: string, docIndex?: number): void {
-  if (!canWrite(tab) || (kind !== 'add' && path && !guardPath(tab, docIndex, path))) return
+  if (!canWrite(tab) || (kind !== 'add' && path && !guardPath(tab, docIndex === undefined ? undefined : editTarget(tab, docIndex), path))) return
   if ((kind === 'rename' || kind === 'remove' || kind === 'set') && (path === '_id' || path.startsWith('_id.'))) {
     toast('_id field cannot be changed', 'error')
     return
@@ -573,8 +603,9 @@ export function fieldOpDialog(tab: QueryTab, kind: 'set' | 'add' | 'rename' | 'r
 }
 
 export async function setNullInPlace(tab: QueryTab, docIndex: number, path: string): Promise<void> {
-  if (!canWrite(tab) || !guardPath(tab, docIndex, path)) return
-  await saveValue(tab, docIndex, path, null)
+  const target = editTarget(tab, docIndex)
+  if (!canWrite(tab) || !guardPath(tab, target, path)) return
+  if ((await saveValue(tab, target, path, null)) === 'gone') toast(GONE, 'error')
 }
 
 // ---------------------------------------------------------------------------
@@ -621,7 +652,8 @@ function DocEditorBody({ place, opened, onSaved, onDone, readOnly }: { place: Do
   const id = at.o.doc._id
   const scope = useDialogScope(place.scope ?? place.id)
 
-  const save = async (force = false): Promise<void> => {
+  /** `merge`: my change goes on top of what is stored now. `overwrite`: all of my document replaces the one in `conflict`. */
+  const save = async (how: 'normal' | 'merge' | 'overwrite' = 'normal'): Promise<void> => {
     if (busy) return
     let next: Doc
     try {
@@ -631,8 +663,19 @@ function DocEditorBody({ place, opened, onSaved, onDone, readOnly }: { place: Do
     }
     setBusy(true)
     try {
-      const r = await api.saveDocument(place.connId, place.db, place.coll, id, { base: { v: at.base.value }, next: { v: next }, version: at.o.version, force })
-      if (r.state === 'conflict') return setConflict(r)
+      const over = how === 'overwrite' && conflict?.current ? conflict : null
+      const r = await api.saveDocument(
+        place.connId,
+        place.db,
+        place.coll,
+        id,
+        over
+          ? // My edit of the stored values: the text may not express all of them exactly.
+            { base: { v: over.current }, next: { v: mergeEdit(at.base.value, next, at.o.doc).doc ?? next }, version: over.version }
+          : { base: { v: at.base.value }, next: { v: next }, version: at.o.version, force: how === 'merge' }
+      )
+      // Changed once more: what was named before would be lost as well.
+      if (r.state === 'conflict') return setConflict(over ? { ...r, lost: over.lost, changed: [...new Set([...over.changed, ...r.changed])] } : r)
       onDone(r.state === 'saved')
       if (r.state === 'unchanged') return toast('Nothing changed', 'info')
       await onSaved?.(id, r)
@@ -696,15 +739,25 @@ function DocEditorBody({ place, opened, onSaved, onDone, readOnly }: { place: Do
           {conflict.current ? (
             <>
               <span>
-                Someone else changed this document since you opened it{conflict.changed.length ? <> (<span className="mono">{cut(conflict.changed.join(', '))}</span>)</> : ''}. Your changes are not saved yet.
+                Someone else changed this document since you opened it{conflict.changed.length ? <> (<span className="mono">{conflict.lost ? conflict.changed.join(', ') : cut(conflict.changed.join(', '))}</span>)</> : ''}. Your changes are not saved yet.
               </span>
+              {conflict.lost && (
+                <span>
+                  Both of you changed <b className="mono">{conflict.lost.join(', ')}</b>, so saving your changes too would lose the other change there. You can take your change of it back and save again, or overwrite the whole document: then every change named above is lost.
+                </span>
+              )}
               <div className="edit-row">
                 <button className="btn small" onClick={() => void loadCurrent()} title="Drops what you typed">
                   Load the current version
                 </button>
-                <button className="btn small" disabled={busy} onClick={() => void save(true)} title="Writes only the fields you changed; the other changes stay">
+                <button className="btn small" disabled={busy} onClick={() => void save('merge')} title="Writes only what you changed; the other changes stay">
                   Save my changes too
                 </button>
+                {conflict.lost && (
+                  <button className="btn small danger" disabled={busy} onClick={() => void save('overwrite')} title="Writes the document as you see it here; the changes named above are lost">
+                    Overwrite the whole document
+                  </button>
+                )}
               </div>
             </>
           ) : (
@@ -839,7 +892,17 @@ function InsertBody({ tab, initial, typesFrom, issues = [], onDone }: { tab: Que
       }
       void refreshPage(tab.id)
     } catch (e) {
-      setMsg({ kind: 'error', text: errorText(e) })
+      const n = addedBefore(e)
+      if (n) {
+        // Only what is not stored yet stays in the text, so that the next try does not add the others twice.
+        const rest = docs.slice(n)
+        setAdded((a) => a + n)
+        setTypes(rest)
+        setText(rest.length ? editorDocText(rest.length === 1 ? rest[0] : rest) : EMPTY_DOC)
+        if (!rest.length) setClean(EMPTY_DOC)
+      }
+      setMsg({ kind: 'error', text: `${errorText(e)}${n && n < docs.length ? ` The text now has only the ${plural(docs.length - n, 'document')} not added yet.` : ''}` })
+      void refreshPage(tab.id)
     } finally {
       setBusy(false)
     }
@@ -890,7 +953,7 @@ function InsertBody({ tab, initial, typesFrom, issues = [], onDone }: { tab: Que
         Enter one document or an array of documents. Shell syntax such as <span className="mono">ObjectId("…")</span>, <span className="mono">ISODate("…")</span> and <span className="mono">NumberLong(…)</span> works, and so does Extended JSON.
       </div>
       {issues.length > 0 && <div className="notice" style={{ marginBottom: 8 }}>The copy will not be exact. {issueText(issues[0])}</div>}
-      <CodeEditor label="New document" value={text} onChange={(v) => (setText(v), setMsg(null))} full minHeight={320} maxHeight={520} onSubmit={() => add(false)} autoFocus />
+      <CodeEditor label="New document" value={text} onChange={(v) => v !== text && (setText(v), setMsg(null))} full minHeight={320} maxHeight={520} onSubmit={() => add(false)} autoFocus />
       {msg && (
         <div className={`notice ${msg.kind === 'error' ? 'error' : ''} selectable`} style={{ marginTop: 8, background: msg.kind === 'ok' ? 'var(--bg-2)' : undefined }}>
           {msg.text}

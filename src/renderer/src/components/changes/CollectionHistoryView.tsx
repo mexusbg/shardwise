@@ -224,7 +224,8 @@ function confirmRestore(plan: RestorePlan, what: string, tab: ToolTab): Promise<
         </div>
         {conflicts + plan.skipped.length > 0 && (
           <SensitiveCover connId={tab.connId} scope={tab.id}>
-            <IssueList title="Changed since — restoring overwrites newer edits" items={plan.conflicts} tone="warn" />
+            <IssueList title="Changed since — restoring overwrites newer edits" items={plan.conflicts.filter((c) => !c.unchecked)} tone="warn" />
+            <IssueList title="Cannot be checked — newer edits would be overwritten" items={plan.conflicts.filter((c) => c.unchecked)} tone="warn" />
             <IssueList title="Skipped" items={plan.skipped} tone="muted" />
           </SensitiveCover>
         )}
@@ -403,7 +404,7 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
       setBusy(true)
       const r = await changesApi.changesRestore(tab.connId, sel, choice === 'force')
       const parts = [`${plural(r.restored, 'document')} restored`]
-      if (r.conflicts.length) parts.push(`${num(r.conflicts.length)} left (changed since)`)
+      if (r.conflicts.length) parts.push(`${num(r.conflicts.length)} left (${r.conflicts.every((c) => c.unchecked) ? 'could not be checked' : 'changed since'})`)
       if (r.failed.length) parts.push(`${num(r.failed.length)} failed: ${r.failed[0].reason}`)
       toast(parts.join(', '), r.failed.length ? 'error' : 'success')
       clearSelection()
@@ -543,7 +544,7 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
     const beforeMarks = pick(d.changed, ['removed', 'changed'])
     const afterMarks = pick(d.changed, ['added', 'changed'])
     const currentMarks = d.since.map((x) => ({ path: x.path, mark: 'since' as Mark }))
-    const currentHint = d.currentError ? 'could not be read' : d.current === null ? 'missing' : d.since.length ? `${plural(d.since.length, 'field')} changed since` : r.hasAfter ? 'unchanged since' : undefined
+    const currentHint = d.currentError ? 'could not be read' : d.current === null ? 'missing' : d.since.length ? `${plural(d.since.length, 'field')} changed since` : d.unchecked || r.op === 'delete' ? undefined : d.conflict ? 'changed since' : 'unchanged since'
     return (
       <div className="chv-detail">
         <div className="chv-detail-head">
@@ -574,7 +575,7 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
         </div>
         {d.conflict && (
           <div className="notice chv-conflict">
-            <Icon name="warn" size={13} /> {d.conflict}. Restoring overwrites the newer edits highlighted in <b>Current</b>.
+            <Icon name="warn" size={13} /> {d.conflict}. {d.since.length ? <>Restoring overwrites the newer edits highlighted in <b>Current</b>.</> : 'Restoring overwrites whatever was changed since.'}
           </div>
         )}
         {d.currentError && <div className="notice error chv-conflict">Current document: {shownError(d.currentError)}</div>}

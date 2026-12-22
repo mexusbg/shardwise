@@ -3,7 +3,7 @@ import type { MouseEvent, ReactElement } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { bsonTypeOf, cellText, editText, isInlineType, shellText } from '@shared/bsonValue'
 import { HIDDEN_VALUE } from '@shared/sensitive'
-import { joinPath } from '@shared/docPaths'
+import { hasPath, joinPath } from '@shared/docPaths'
 import { findInDocs, matchPath } from '@shared/findInDocs'
 import type { Doc } from '@shared/api'
 import { useDateSettingsKey } from '../../lib/datetime'
@@ -11,8 +11,9 @@ import type { QueryTab } from '../../state/store'
 import { showMenu } from '../ContextMenu'
 import type { MenuItem } from '../ContextMenu'
 import { Icon } from '../Icon'
-import { canWrite, copyDocs, deleteSelected, duplicateDocument, editDocumentDialog, editValueDialog, saveInPlace } from '../editing/dialogs'
+import { canWrite, copyDocs, deleteSelected, duplicateDocument, editDocumentDialog, editValueDialog } from '../editing/dialogs'
 import { canEditDoc, docMenu, FieldValue, isContainer, isLocked, sameResultTab, selectRow, startFieldDrag, typeLabel } from './common'
+import { useCellEdit } from './cellEdit'
 import { CellEditor } from './CellEditor'
 import { NestedBar, useNestedCollapsed } from './NestedBar'
 import { FindBar } from './FindBar'
@@ -23,13 +24,6 @@ import './views.css'
 
 /** Fields shown per document or sub-document before "Show N more fields". */
 const FIRST_FIELDS = 25
-
-interface EditState {
-  key: string
-  docIndex: number
-  path: string
-  text: string
-}
 
 const docKey = (d: Doc, i: number): string => {
   const id = d._id === undefined ? HIDDEN_VALUE : shellText(d._id)
@@ -70,9 +64,7 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
     setFlipped(new Set())
   }
   const [showAll, setShowAll] = useState<Set<string>>(() => new Set())
-  const [edit, setEdit] = useState<EditState | null>(null)
-  const editRef = useRef<EditState | null>(null)
-  editRef.current = edit
+  const edited = useCellEdit(tab, (row, p) => hasPath(docs[row], p))
 
   const virt = useVirtualizer({
     count: docs.length,
@@ -100,19 +92,11 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
       return next
     })
 
-  const startEdit = (docIndex: number, key: string, path: string, v: unknown): void => {
+  const startEdit = (docIndex: number, path: string, v: unknown): void => {
     if (isContainer(v) || path === '_id' || path.startsWith('_id.')) return
     if (!canWrite(tab)) return
     if (!isInlineType(bsonTypeOf(v))) return editValueDialog(tab, docIndex, path)
-    setEdit({ key, docIndex, path, text: editText(v, uuids) })
-  }
-
-  const finishEdit = (text: string | null): void => {
-    const e = editRef.current
-    if (!e) return
-    editRef.current = null
-    setEdit(null)
-    if (text !== null) void saveInPlace(tab.id, e.docIndex, e.path, text)
+    edited.start(docIndex, path, editText(v, uuids), bsonTypeOf(v) === 'string')
   }
 
   /** The tab with only this document selected (card buttons act on that one). */
@@ -203,7 +187,7 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
           const key = `${base}|${p}`
           const container = isContainer(x) && entries(x).length > 0
           const open = container && isOpen(key)
-          const editing = edit && edit.key === key ? edit : null
+          const editing = edited.row === docIndex && edited.edit?.path === p ? edited.edit : null
           return (
             <div key={label}>
               <div
@@ -214,7 +198,7 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
                 onDoubleClick={(e) => {
                   e.stopPropagation()
                   if (container) toggleIn(setFlipped, key)
-                  else startEdit(docIndex, key, p, x)
+                  else startEdit(docIndex, p, x)
                 }}
                 onContextMenu={(e) => onContext(e, docIndex, base, p, x)}
               >
@@ -229,7 +213,7 @@ export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }
                   {label}:
                 </span>
                 <span className="lv-value" title={editing || isContainer(x) ? undefined : cellText(x, uuids)}>
-                  {editing ? <CellEditor initial={editing.text} path={p} text={bsonTypeOf(x) === 'string'} onDone={finishEdit} /> : <FieldValue v={x} />}
+                  {editing ? <CellEditor edit={editing} onDone={edited.finish} onExpand={edited.expand} /> : <FieldValue v={x} />}
                 </span>
                 <span className="lv-type">{typeLabel(x)}</span>
               </div>

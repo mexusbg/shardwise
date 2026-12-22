@@ -114,6 +114,7 @@ describe('sensitive data: no view is forgotten', () => {
       'components/users/RoleDialog.tsx': 'privileges',
       'components/views/ListView.tsx': IN_TAB,
       'components/views/TableView.tsx': IN_TAB,
+      'components/views/cellEdit.tsx': 'editing is off while values are hidden',
       'components/views/common.tsx': IN_TAB
     })
   })

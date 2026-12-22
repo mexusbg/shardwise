@@ -39,6 +39,8 @@ export interface ChangeRow extends ChangeRecordInfo {
   docIdText: string
   before: Doc | null
   after: Doc | null
+  /** Of the state after the change when `after` was not kept; missing in older histories. */
+  afterHash?: string
 }
 
 export const ownerOf = (cfg: Pick<ConnectionConfig, 'id' | 'name' | 'overrides'>): Owner => ({ configId: cfg.id, connName: cfg.name, history: cfg.overrides?.changeHistory })
@@ -64,7 +66,8 @@ CREATE TABLE IF NOT EXISTS changes (
   label TEXT,
   before BLOB,
   after BLOB,
-  size INTEGER NOT NULL
+  size INTEGER NOT NULL,
+  afterHash TEXT
 );
 CREATE INDEX IF NOT EXISTS changes_ns ON changes (configId, db, coll, at);
 CREATE INDEX IF NOT EXISTS changes_batch ON changes (batchId);
@@ -131,7 +134,7 @@ export class ChangeHistory implements ChangeRecorders {
     this.cfg = this.loadSettings()
     this.db = this.open()
     this.insertStmt = this.db.prepare(
-      'INSERT INTO changes (at, configId, connName, db, coll, op, source, batchId, docId, label, before, after, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO changes (at, configId, connName, db, coll, op, source, batchId, docId, label, before, after, size, afterHash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )
     this.recount()
     this.prune()
@@ -148,6 +151,8 @@ export class ChangeHistory implements ChangeRecorders {
       try {
         db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
         db.exec(SCHEMA)
+        // Files of older versions do not have it.
+        if (!(db.prepare('PRAGMA table_info(changes)').all() as Row[]).some((c) => c.name === 'afterHash')) db.exec('ALTER TABLE changes ADD COLUMN afterHash TEXT')
         return db
       } catch (e) {
         db.close()
@@ -261,15 +266,15 @@ export class ChangeHistory implements ChangeRecorders {
     let used = 0
     let recorded = 0
     let truncated = false
-    const write = (rows: { op: ChangeOp; docId: string; before: Uint8Array | null; after: Uint8Array | null; label?: string }[]): void => {
+    const write = (rows: { op: ChangeOp; docId: string; before: Uint8Array | null; after: Uint8Array | null; afterHash?: string; label?: string }[]): void => {
       if (!rows.length) return
       const at = this.now()
       let added = 0
       this.db.exec('BEGIN')
       try {
         for (const r of rows) {
-          const size = (r.before?.length ?? 0) + (r.after?.length ?? 0) + r.docId.length + ROW_OVERHEAD
-          this.insertStmt.run(at, owner.configId, owner.connName, db, coll, r.op, source, id, r.docId, r.label ?? label ?? null, r.before, r.after, size)
+          const size = (r.before?.length ?? 0) + (r.after?.length ?? 0) + (r.afterHash?.length ?? 0) + r.docId.length + ROW_OVERHEAD
+          this.insertStmt.run(at, owner.configId, owner.connName, db, coll, r.op, source, id, r.docId, r.label ?? label ?? null, r.before, r.after, size, r.afterHash ?? null)
           added += size
         }
         this.db.exec('COMMIT')
@@ -310,7 +315,8 @@ export class ChangeHistory implements ChangeRecorders {
               op: e.op,
               docId: docIdText(e.docId !== undefined ? e.docId : (e.before?._id ?? e.after?._id)),
               before: e.op === 'insert' ? null : toBlob(e.before),
-              after: toBlob(e.after)
+              after: toBlob(e.after),
+              afterHash: e.after ? undefined : e.afterHash
             }))
           )
           recorded += entries.length
@@ -444,18 +450,18 @@ export class ChangeHistory implements ChangeRecorders {
   }
 
   private full(r: Row): ChangeRow {
-    return { ...info(r), configId: String(r.configId), docIdText: String(r.docId), before: fromBlob(r.before), after: fromBlob(r.after) }
+    return { ...info(r), configId: String(r.configId), docIdText: String(r.docId), before: fromBlob(r.before), after: fromBlob(r.after), afterHash: r.afterHash == null ? undefined : String(r.afterHash) }
   }
 
   get(id: number): ChangeRow | null {
-    const r = this.db.prepare(`SELECT ${INFO_COLUMNS}, configId, before, after FROM changes WHERE id = ?`).get(id) as Row | undefined
+    const r = this.db.prepare(`SELECT ${INFO_COLUMNS}, configId, before, after, afterHash FROM changes WHERE id = ?`).get(id) as Row | undefined
     return r ? this.full(r) : null
   }
 
   /** Full rows (newest first) of the given ids and batches. */
   select(ids: number[] = [], batchIds: string[] = []): ChangeRow[] {
     const out = new Map<number, ChangeRow>()
-    const cols = `${INFO_COLUMNS}, configId, before, after`
+    const cols = `${INFO_COLUMNS}, configId, before, after, afterHash`
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500)
       for (const r of this.db.prepare(`SELECT ${cols} FROM changes WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as Row[]) out.set(Number(r.id), this.full(r))

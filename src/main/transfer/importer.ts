@@ -7,7 +7,8 @@ import { toPlainDoc } from '@shared/orderedDoc'
 import type { ODoc } from '@shared/orderedDoc'
 import type { ChangeBatch, ChangeEntry } from '../changes/recorder'
 import { isDuplicateId } from '../copy/copy'
-import { asBuffer, idElement, MAX_RAW_BATCH_BYTES, writeRaw } from '../mongo/rawBson'
+import { asBuffer, idElement, idFirst, MAX_RAW_BATCH_BYTES, writeRaw } from '../mongo/rawBson'
+import { docVersion } from '../mongo/rawDoc'
 import { decodeBson, decodeId, encodeBson, idText } from './bsonCodec'
 import { idKey } from './idKey'
 import type { ImportItem } from './io'
@@ -237,7 +238,7 @@ export class DocWriter {
       const id = decodeId(d.bytes)
       if (id === undefined) return
       const old = existing.get(idKey(id))
-      entries.push(old ? { op: 'replace', before: old, after: toPlainDoc(decodeBson(d.bytes)) } : { op: 'insert', docId: id })
+      entries.push(old ? { op: 'replace', before: old, after: toPlainDoc(decodeBson(d.bytes)) } : { op: 'insert', docId: id, afterHash: docVersion(idFirst(d.bytes)) })
     })
     const wasTruncated = this.history.truncated
     this.history.add(entries)

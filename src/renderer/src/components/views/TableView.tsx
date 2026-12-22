@@ -11,9 +11,10 @@ import { runQuery, syncTextToVqb, toggleSort } from '../../state/queryActions'
 import { formatQuery } from '../../lib/queryText'
 import { showMenu } from '../ContextMenu'
 import type { MenuItem } from '../ContextMenu'
-import { canWrite, copyPath, copyValue, deleteSelected, editValueDialog, fieldOpDialog, saveInPlace } from '../editing/dialogs'
+import { canWrite, copyPath, copyValue, deleteSelected, editValueDialog, fieldOpDialog } from '../editing/dialogs'
 import { addFieldToBuilder } from '../vqb/vqbActions'
 import { docMenu, isContainer, isLocked, sameResultTab, selectRow, startFieldDrag, ValueText } from './common'
+import { useCellEdit } from './cellEdit'
 import { CellEditor } from './CellEditor'
 import { ColumnsPanel, useColumns } from './ColumnsPanel'
 import { copyCells, copyFormatMenu } from './copyCells'
@@ -63,7 +64,6 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
   const { columns } = arranged
   const [resize, setResize] = useState<{ c: string; w: number } | null>(null)
   const [focus, setFocus] = useState<{ row: number; col: number } | null>(null)
-  const [editing, setEditing] = useState<{ row: number; col: string } | null>(null)
   const [panel, setPanel] = useState<{ x: number; y: number } | null>(null)
   const [drop, setDrop] = useState<{ c: string; after: boolean } | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -85,7 +85,6 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
 
   useEffect(() => {
     setFocus(null)
-    setEditing(null)
   }, [tab.applied, tab.page, base])
 
   useEffect(() => {
@@ -96,11 +95,13 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
   const appliedSort = (tab.applied?.sort ?? {}) as Record<string, { valueOf(): unknown } | number>
   const sortKeys = Object.keys(appliedSort)
   const sortDir = (c: string): number => {
-    const v = appliedSort[fullPath(c)]
+    const p = fullPath(c)
+    const v = Object.hasOwn(appliedSort, p) ? appliedSort[p] : undefined
     return v === undefined ? 0 : Number(v.valueOf()) < 0 ? -1 : 1
   }
 
-  const width = (c: string): number => (resize?.c === c ? resize.w : (layout.widths?.[fullPath(c)] ?? (c === '_id' ? 230 : c === SCALAR_COL ? 220 : 170)))
+  const ownWidth = (p: string): number | undefined => (layout.widths && Object.hasOwn(layout.widths, p) ? layout.widths[p] : undefined)
+  const width = (c: string): number => (resize?.c === c ? resize.w : (ownWidth(fullPath(c)) ?? (c === '_id' ? 230 : c === SCALAR_COL ? 220 : 170)))
   /** Left edge of every column, from the first one. */
   const lefts: number[] = [0]
   for (const c of columns) lefts.push(lefts[lefts.length - 1] + width(c))
@@ -124,6 +125,15 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout.widths, resize, colKey, stuck, virtualCols])
   const cellValue = (row: number, c: string): { v: unknown; missing: boolean } => columnValue(values[row], c)
+  const editing = useCellEdit(
+    tab,
+    (row, p) => columns.some((c) => fullPath(c) === p && !cellValue(row, c).missing),
+    () => scroller.current?.focus()
+  )
+  // The document moved to another row while its value is edited.
+  useEffect(() => {
+    if (editing.row >= 0) rowVirtualizer.scrollToIndex(editing.row)
+  }, [rowVirtualizer, editing.row])
   const holdsContainers = (c: string): boolean => values.some((_, i) => isContainer(cellValue(i, c).v))
 
   /** Scrolls a column out from under the pinned ones or the right edge. */
@@ -183,16 +193,9 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
     if (isContainer(v)) return stepInto(c)
     const p = fullPath(c)
     if (!p || p === '_id' || p.startsWith('_id.') || !canWrite(tab)) return
-    if (isInlineType(bsonTypeOf(v))) setEditing({ row, col: c })
+    if (isInlineType(bsonTypeOf(v))) editing.start(row, p, editText(v, uuids), bsonTypeOf(v) === 'string')
     // Types without a one-line text open their own editor.
     else editValueDialog(tab, row, p)
-  }
-
-  const finishEdit = async (row: number, c: string, text: string | null): Promise<void> => {
-    setEditing(null)
-    scroller.current?.focus()
-    if (text === null) return
-    await saveInPlace(tab.id, row, fullPath(c), text)
   }
 
   // ---- columns -------------------------------------------------------------
@@ -307,7 +310,7 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
   // ---- keyboard ------------------------------------------------------------
 
   const onKey = (e: React.KeyboardEvent): void => {
-    if (editing || !docs.length || e.target !== e.currentTarget) return
+    if (editing.edit || !docs.length || e.target !== e.currentTarget) return
     const f = focus ?? { row: 0, col: 0 }
     const lastCol = Math.max(0, columns.length - 1)
     const move = (row: number, col: number): void => {
@@ -508,7 +511,7 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
     const c = columns[ci]
     const { v, missing } = cellValue(row, c)
     const p = fullPath(c)
-    const isEditing = editing?.row === row && editing.col === c
+    const isEditing = editing.row === row && editing.edit?.path === p
     const focused = focus?.row === row && focus.col === ci
     const type = missing ? '' : bsonTypeOf(v)
     const found = hitKeys.has(`${row}|${ci}`) ? (hit?.row === row && hit.col === ci ? 'find-hit find-at' : 'find-hit') : ''
@@ -534,7 +537,7 @@ export const TableView = memo(function TableView({ tab: given }: { tab: QueryTab
         onDragStart={(e) => startFieldDrag(e, p, tab.valuesHidden ? undefined : v)}
         title={missing ? undefined : cellTitle(v)}
       >
-        {isEditing ? <CellEditor initial={editText(v, uuids)} path={p} text={type === 'string'} onDone={(t) => finishEdit(row, c, t)} /> : <ValueText v={v} missing={missing} />}
+        {isEditing ? <CellEditor edit={editing.edit!} onDone={editing.finish} onExpand={editing.expand} /> : <ValueText v={v} missing={missing} />}
       </td>
     )
   }

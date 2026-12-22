@@ -107,6 +107,14 @@ export function idQuery(id: Buffer): Map<string, unknown> | undefined {
   }
 }
 
+/** The document as the server stores it: `_id` comes first, wherever it was. */
+export function idFirst(doc: Buffer): Buffer {
+  const id = idElement(doc)
+  if (!id) return doc
+  const at = id.byteOffset - doc.byteOffset
+  return at === 4 ? doc : wrap(id, doc.subarray(4, at), doc.subarray(at + id.length, doc.length - 1))
+}
+
 /** The document with a new ObjectId as `_id`, in the place of the old one (first when it had none); nothing else changes. */
 export function withNewId(doc: Buffer): Buffer {
   const id = idElement(doc)

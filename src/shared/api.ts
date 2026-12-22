@@ -179,6 +179,8 @@ export type SavedTab = (
       /** Sessions saved before 0.2.13 may hold 'tree' (now the List view). */
       view: 'table' | 'list' | 'json' | 'explain' | 'code'
       pageSize: number
+      /** Locked against changes. */
+      readOnly?: boolean
     }
   | { kind: 'playground'; configId: string; db: string; title: string; code: string; language: 'javascript' | 'typescript'; filePath?: string; /** Edited since it was last saved to its file. */ dirty?: boolean }
   | { kind: 'profiler'; configId: string; db: string }
@@ -307,7 +309,10 @@ export interface SaveDocumentRequest {
   next: { v?: unknown }
   /** Of the opened document. Without it (one value) only the value itself is compared with the stored one. */
   version?: string
-  /** Write although the document changed meanwhile. */
+  /**
+   * The document changed meanwhile: write one value over it, or (whole document) apply only the change from `base` to
+   * `next` to the document as it is now. Where the other change would be lost, nothing is written (see `lost`).
+   */
   force?: boolean
 }
 
@@ -329,6 +334,8 @@ export type SaveDocumentResult =
       version?: string
       /** Top-level fields (or the path of the value) that differ. */
       changed: string[]
+      /** With `force`: where both changed something, so that writing would drop the other change. */
+      lost?: string[]
     }
 
 /** Whether Change History can take a write back. */

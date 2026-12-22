@@ -111,6 +111,8 @@ export interface ChangeRecordDetail {
   revert: ChangePathDiff[]
   /** Why restoring would conflict (current differs from the after image, or exists again after a delete). */
   conflict?: string
+  /** The conflict is that nobody can tell: the state after the change was not recorded. */
+  unchecked?: boolean
 }
 
 export interface RestoreSelection {
@@ -125,6 +127,8 @@ export interface RestoreIssue {
   coll: string
   docId: unknown
   reason: string
+  /** A conflict because nobody can tell whether the document changed since. */
+  unchecked?: boolean
 }
 
 export interface RestorePlan {
