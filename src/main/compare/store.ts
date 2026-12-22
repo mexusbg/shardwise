@@ -32,6 +32,8 @@ export interface Rec {
   orderOnly: boolean
   /** Left over from a group with several documents on both sides: its match values do not tell whether it exists. */
   grouped: boolean
+  /** Left over from such a group: its documents on each side (source, target) when compared. */
+  group?: [number, number]
   /** Not paired: documents per side in `sourceSize` / `targetSize`. */
   reason: UnpairedReason | null
 }
@@ -42,7 +44,7 @@ const NONE = Buffer.alloc(0)
 
 function encode(r: Rec): Buffer {
   const vals: (Val | null)[] = [r.sourceId, r.targetId, ...r.key]
-  const size = 4 + 1 + 1 + 4 + 4 + 4 + 2 * HASH + 1 + vals.reduce((n, v) => n + 5 + (v ? v.end - v.at : 0), 0) + 4 + 4 * r.paths.length
+  const size = 4 + 1 + 1 + 4 + 4 + 4 + 2 * HASH + 1 + vals.reduce((n, v) => n + 5 + (v ? v.end - v.at : 0), 0) + 4 + 4 * r.paths.length + (r.grouped ? 8 : 0)
   const b = Buffer.allocUnsafe(size)
   let i = b.writeUInt32LE(size, 0)
   b[i++] = (r.outsideFilter ? 1 : 0) | (r.idOnly ? 2 : 0) | (r.orderOnly ? 4 : 0) | (r.sourceHash ? 8 : 0) | (r.targetHash ? 16 : 0) | (r.sourceId ? 32 : 0) | (r.targetId ? 64 : 0) | (r.grouped ? 128 : 0)
@@ -61,6 +63,7 @@ function encode(r: Rec): Buffer {
   }
   i = b.writeUInt32LE(r.paths.length, i)
   for (const p of r.paths) i = b.writeUInt32LE(p, i)
+  if (r.grouped) for (const n of r.group ?? [0, 0]) i = b.writeUInt32LE(n, i)
   return b
 }
 
@@ -90,6 +93,8 @@ function decode(b: Buffer, at: number): Rec {
   const n = b.readUInt32LE(i)
   const paths: number[] = []
   for (let k = 0; k < n; k++) paths.push(b.readUInt32LE(i + 4 + 4 * k))
+  i += 4 + 4 * n
+  const group: [number, number] | null = flags & 128 ? [b.readUInt32LE(i), b.readUInt32LE(i + 4)] : null
   return {
     sourceId: flags & 32 ? s : null,
     targetId: flags & 64 ? t : null,
@@ -104,6 +109,7 @@ function decode(b: Buffer, at: number): Rec {
     idOnly: !!(flags & 2),
     orderOnly: !!(flags & 4),
     grouped: !!(flags & 128),
+    ...(group && (group[0] || group[1]) && { group }),
     reason
   }
 }

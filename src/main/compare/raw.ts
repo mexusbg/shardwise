@@ -324,16 +324,32 @@ function cmpNum(a: Num, b: Num): number {
 
 export const compareNumbers = (a: Val, b: Val): number => cmpNum(readNum(a), readNum(b))
 
-const approx = (v: Val): number => {
-  const n = readNum(v)
-  return isDec(n) ? Number(`${n.coef}e${n.exp}`) : Number(n)
+/** The decimal number a double was written as (0.1, not its 55 digits). */
+function shortDec(n: Num): Dec {
+  if (typeof n !== 'number' || Number.isInteger(n)) {
+    const d = toDec(n)
+    return d.coef ? d : { coef: 0n, exp: 0 }
+  }
+  const [, whole, part = '', exp = '0'] = /^(-?\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(n))!
+  return { coef: BigInt(whole + part), exp: Number(exp) - part.length }
 }
+
 /** Both numbers are finite and at most `tolerance` apart. */
 export function numbersClose(a: Val, b: Val, tolerance: number): boolean {
-  const x = approx(a)
-  const y = approx(b)
+  const x = readNum(a)
+  const y = readNum(b)
+  for (const n of [x, y]) if (typeof n === 'number' && !Number.isFinite(n)) return false
   // The bound itself counts although its last bits may be lost in the subtraction (0.3 - 0.2 > 0.1).
-  return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= tolerance + Number.EPSILON * Math.max(Math.abs(x), Math.abs(y))
+  if (typeof x === 'number' && typeof y === 'number') return Math.abs(x - y) <= tolerance + Number.EPSILON * Math.max(Math.abs(x), Math.abs(y))
+  // Int64 and Decimal128 hold more digits than a double: two different ids must not become one.
+  const [p, q, t] = [shortDec(x), shortDec(y), shortDec(tolerance)]
+  // One far larger than the other two decides alone; what is left has exponents close enough to subtract.
+  const [i, j, k] = [p, q, t].map((d) => digits(d.coef) + d.exp)
+  if (Math.max(i, j) > Math.max(Math.min(i, j), k) + 1) return false
+  const low = Math.max(Math.min(p.exp, q.exp, t.exp), Math.max(p.exp, q.exp, t.exp) - 200)
+  const at = (d: Dec): bigint => (d.exp >= low ? d.coef * 10n ** BigInt(d.exp - low) : 0n)
+  const apart = at(p) - at(q)
+  return (apart < 0n ? -apart : apart) <= at(t)
 }
 
 /** Equal numbers of any type give the same text. */
@@ -629,5 +645,10 @@ export function valText(v: Val): string {
   if (v.type === T.doc) return `{${fieldsOf(v).map((e) => `${fieldName(e.name)}:${valText(e)}`).join(',')}}`
   if (v.type === T.array) return `[${fieldsOf(v).map(valText).join(',')}]`
   return oddText(v) ?? shellText(toValue(v))
+}
+/** The first bytes of a value. */
+export const hexOf = (v: Val): string => {
+  const h = v.buf.toString('hex', v.at, Math.min(v.end, v.at + 64))
+  return v.end - v.at > 64 ? `${h}…` : h
 }
 export const fieldName = (n: string): string => (/^[A-Za-z_$][\w$]*$/.test(n) ? n : JSON.stringify(n))

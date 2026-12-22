@@ -231,6 +231,54 @@ describe('differences', () => {
     expect(diffRaw(doc(['a', 1], ['b', 0]), doc(['a', 1]), strict({ missingIsNull: true })).total).toBe(1)
   })
 
+  it('measures the distance of two numbers exactly, except between two doubles', () => {
+    const eq = (x: unknown, y: unknown, tolerance: number): boolean => diffRaw(doc(['v', x]), doc(['v', y]), strict({ numbers: true, tolerance })).total === 0
+    const dec = (s: string): unknown => Decimal128.fromString(s)
+    const long = (s: string): unknown => Long.fromString(s)
+    expect(eq(long('1234567890123456789'), long('1234567890123456900'), 0.01)).toBe(false)
+    expect(eq(long('1234567890123456789'), long('1234567890123456790'), 0.5)).toBe(false)
+    expect(eq(long('1234567890123456789'), long('1234567890123456790'), 1)).toBe(true)
+    expect(eq(dec('1.000000000000000000000000000000001'), dec('1.000000000000000000000000000000003'), 1e-33)).toBe(false)
+    expect(eq(dec('1.000000000000000000000000000000001'), dec('1.000000000000000000000000000000003'), 2e-33)).toBe(true)
+    // The bound itself counts, whatever the types.
+    expect(eq(new Double(0.3), new Double(0.2), 0.1)).toBe(true)
+    expect(eq(new Double(0.3), dec('0.4'), 0.1)).toBe(true)
+    expect(eq(new Double(0.3), dec('0.41'), 0.1)).toBe(false)
+    expect(eq(new Double(1234567890123456768), long('1234567890123456789'), 1)).toBe(false)
+    expect(eq(new Int32(5), long('6'), 1)).toBe(true)
+    expect(eq(dec('Infinity'), long('6'), 1)).toBe(false)
+    expect(eq(dec('NaN'), dec('1E+6000'), 1)).toBe(false)
+    expect(eq(dec('1E+6000'), dec('1E-6000'), 1)).toBe(false)
+    expect(eq(dec('1E-6000'), new Int32(1), 1)).toBe(true)
+  })
+
+  it('pairs as many list items as the tolerance allows', () => {
+    const o = { ignoreArrayOrder: true, tolerance: 1 }
+    const eq = (x: number[], y: number[]): boolean => diffRaw(doc(['v', list(...x.map((n) => new Double(n)))]), doc(['v', list(...y.map((n) => new Double(n)))]), strict(o)).total === 0
+    // 1.5 is close to both; taking the first one would leave 0.75 alone.
+    expect(eq([1.5, 0.75], [0.5, 2.25])).toBe(true)
+    expect(eq([1.5, 2.25, 3.125], [2, 3, 1])).toBe(true)
+    expect(eq([1.5, 0.75], [2.25, 2.5])).toBe(false)
+  })
+
+  it('takes list positions in field names as typed from the results', () => {
+    const a = doc(['l', list(sub(['p', 1], ['q', 1]), sub(['p', 1]))], ['m', sub(['0', sub(['p', 1])], ['p', 1])], ['g', list(list(sub(['p', 1])))], ['t[]', 1])
+    const b = doc(['l', list(sub(['p', 2], ['q', 2]), sub(['p', 3]))], ['m', sub(['0', sub(['p', 2])], ['p', 2])], ['g', list(list(sub(['p', 2])))], ['t[]', 2])
+    const only = (...paths: string[]): string[] => show(a, b, strict({}, [], paths))
+    for (const p of ['l.p', 'l[].p', 'l.0.p', 'l[1].p']) expect(only(p), p).toEqual(['changed:l.0.p', 'changed:l.1.p'])
+    expect(only('l.0.p', 'l.1.q')).toEqual(['changed:l.0.p', 'changed:l.0.q', 'changed:l.1.p'])
+    for (const p of ['l', 'l[]', 'l.0']) expect(only(p), p).toEqual(['changed:l.0.p', 'changed:l.0.q', 'changed:l.1.p'])
+    // In an object the number is the name of a field.
+    expect(only('m.0.p')).toEqual(['changed:m.0.p'])
+    expect(only('g[][].p')).toEqual(['changed:g.0.0.p'])
+    expect(only('g.0.0.p')).toEqual(['changed:g.0.0.p'])
+    expect(only('t[]')).toEqual(['changed:t[]'])
+    const but = (...paths: string[]): string[] => show(a, b, strict({}, ['m', 'g', 't[]', ...paths]))
+    for (const p of ['l.p', 'l[].p', 'l.0.p']) expect(but(p), p).toEqual(['changed:l.0.q'])
+    for (const p of ['l[]', 'l.0']) expect(but(p), p).toEqual([])
+    expect(show(a, b, strict({}, ['l', 'g', 't[]', 'm.0.p']))).toEqual(['changed:m.p'])
+  })
+
   it('gives equal documents the same key', () => {
     const r = strict({ numbers: true, ignoreFieldOrder: true, missingIsNull: true })
     expect(documentKey(doc(['a', 1], ['b', new Double(2)]), r)).toBe(documentKey(doc(['b', new Int32(2)], ['c', null], ['a', 1]), r))
@@ -498,6 +546,7 @@ describe('stored differences', () => {
     idOnly: i % 4 === 1,
     orderOnly: i % 4 === 2,
     grouped: i % 4 === 3,
+    ...(i % 8 === 3 && { group: [i, 7] as [number, number] }),
     reason: i % 9 === 0 ? 'list' : null
   })
   const text = (r: Rec): string =>
