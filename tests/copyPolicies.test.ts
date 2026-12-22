@@ -430,15 +430,49 @@ describe('is it the same server?', () => {
     }
   })
 
-  it('compares the members of replica sets and looks for a trace of the target in the source', async () => {
+  it('does not take member names or equal cluster ids as proof, and looks for a trace of the target in the source', async () => {
+    const mongos = (c: MongoClient, id: string): MongoClient => {
+      const v = vague(c, { msg: 'isdbgrid' })
+      return patched(v, { db: (n: string) => (n === 'config' ? { collection: () => ({ findOne: async () => ({ clusterId: id }) }) } : v.db(n)) })
+    }
+    expect(await deploymentRelation(mongos(h.a, 'x'), mongos(h.b, 'x'))).toBe('unknown')
+    expect(await deploymentRelation(mongos(h.a, 'x'), mongos(h.b, 'y'))).toBe('different')
     const set = (hosts: string[]): Doc => ({ setName: 'rs', hosts, isWritablePrimary: false })
-    expect(await deploymentRelation(vague(h.a, set(['a:1', 'b:1'])), vague(h.b, set(['c:1', 'd:1'])))).toBe('different')
-    expect(await deploymentRelation(vague(h.a, set(['a:1', 'b:1'])), vague(h.b, set(['b:1', 'a:1'])))).toBe('unknown')
+    expect(await deploymentRelation(vague(h.a, set(['a:1', 'b:1'])), vague(h.b, set(['c:1', 'd:1'])))).toBe('unknown')
+    expect(await deploymentRelation(vague(h.a, set(['a:1'])), vague(h.b, { ...set(['a:1']), setName: 'other' }))).toBe('different')
     expect(await probeDeployment(h.a, h.b, 'probe')).toBe('different')
     expect(await probeDeployment(h.a, h.a, 'probe')).toBe('same')
     // A secondary may simply not have it yet.
     expect(await probeDeployment(vague(h.a, { isWritablePrimary: false }), h.b, 'probe')).toBe('unknown')
     expect(await leftovers(h.b, 'probe')).toEqual([])
+  })
+})
+
+describe('a target that appears after the check', () => {
+  it('is not touched', async () => {
+    await h.b.db('late').dropDatabase()
+    let asked = 0
+    const client = patched(h.b, {
+      db: (n: string) => {
+        const db = h.b.db(n)
+        return patched(db, {
+          listCollections: (f: Doc, o?: never) => {
+            const cur = db.listCollections(f, o)
+            // Created between the check at the start and the copy itself.
+            return patched(cur, {
+              toArray: async () => {
+                if (++asked === 2) await h.b.db('late').collection('orders').insertOne({ _id: 'theirs' as never })
+                return cur.toArray()
+              }
+            })
+          }
+        })
+      }
+    })
+    const f = await h.copy({ target: into('late'), items: orders }, h.over({ get: (id) => (id === h.connB ? client : h.mgr.get(id)) }))
+    expect(asked).toBeGreaterThan(1)
+    expect(f.problem).toMatch(/late\.orders exists by now/)
+    expect(await h.b.db('late').collection('orders').countDocuments()).toBe(1)
   })
 })
 

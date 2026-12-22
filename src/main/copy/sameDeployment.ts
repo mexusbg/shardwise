@@ -34,13 +34,12 @@ export async function deploymentRelation(a: MongoClient, b: MongoClient): Promis
   const mongos = (h: Document): boolean => h.msg === 'isdbgrid'
   if (mongos(x) && mongos(y)) {
     const [cx, cy] = await Promise.all([clusterId(a), clusterId(b)])
-    return cx && cy ? (cx === cy ? 'same' : 'different') : 'unknown'
+    // Equal ids are no proof: a cluster restored from a snapshot has the id of the original.
+    return cx && cy && cx !== cy ? 'different' : 'unknown'
   }
   if (mongos(x) || mongos(y)) return 'unknown'
   if ((x.setName ?? '') !== (y.setName ?? '')) return 'different'
-  // Every member lists the same members of its set.
-  const members = (h: Document): string[] => ((h.hosts ?? []) as unknown[]).map(String)
-  if (members(x).length && members(y).length && !members(x).some((h) => members(y).includes(h))) return 'different'
+  // Other member names prove nothing: a set can show itself under different names inside and outside its network.
   // A deployment has one writable member, so two different ones are two deployments.
   if (px && py && x.isWritablePrimary && y.isWritablePrimary) return 'different'
   return 'unknown'

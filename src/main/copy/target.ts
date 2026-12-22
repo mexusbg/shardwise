@@ -57,6 +57,8 @@ export async function prepareTarget(t: TargetRequest): Promise<PreparedTarget> {
   const { job, db, name, existing, conflict } = t
   const label = `${db.databaseName}.${name}`
   if (existing?.type === 'view' && conflict !== 'drop') throw new CollectionFailed(`${label} is a view; it cannot receive documents`)
+  // Free when the copy was started; nobody agreed to add to it.
+  if (existing && conflict === 'abort') throw new CollectionFailed(`${label} exists by now; it was created by something else`)
   let { options } = t
   let sharding: Sharding | null = null
   if (existing && conflict === 'drop') {
