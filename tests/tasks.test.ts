@@ -454,19 +454,18 @@ describe('task service (fake jobs)', () => {
     env.conns.live.set('live2', 'cfg2')
     const single = { items: [{ source: 'x', target: 'x', conflict: 'empty' as const }] }
     for (const job of [copyJob({}, 'drop'), copyJob({}, 'empty'), copyJob(single)]) {
-      await expect(env.svc.create(exportInput({ job }))).rejects.toThrow(/deletes data of the target/)
+      await expect(env.svc.create(exportInput({ job }))).rejects.toThrow(/Every run (drops|empties) the target collections in/)
     }
-    const ok = await env.svc.create(exportInput({ job: copyJob({ destructiveConsent: true }, 'drop') }))
+    const ok = await env.svc.create(exportInput({ job: copyJob({ destructiveConsent: true }, 'drop'), agreeToDelete: true }))
     // A file changed by hand does not get around it.
-    ;(ok.request as unknown as CopyRequest).destructiveConsent = false
     await env.svc.idle()
     const file = join(env.dir, 'tasks.json')
-    await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('"destructiveConsent":true', '"destructiveConsent":false'))
+    await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('"destructiveConsent":true', '"destructiveConsent":false').replace('"agreement":"given",', ''))
     const svc = env.make()
     await svc.runNow(ok.id)
     await svc.idle()
     expect(env.started).toHaveLength(0)
-    expect((await svc.runsOf(ok.id))[0]).toMatchObject({ status: 'error', summary: expect.stringMatching(/deletes data/) })
+    expect((await svc.runsOf(ok.id))[0]).toMatchObject({ status: 'error', summary: expect.stringMatching(/Not run\. Every run drops/) })
   })
 
   it('copy: a run that ends with problems counts as failed and notifies', async () => {
@@ -477,8 +476,8 @@ describe('task service (fake jobs)', () => {
     await vi.waitFor(() => expect(env.started).toHaveLength(1))
     env.watcher.feed({ jobId: 'job1', title: 't', done: 1, state: 'done', message: '5 documents copied, 1 failed', problems: 1, problem: '_id 3: too large' })
     await env.svc.idle()
-    expect((await env.svc.runsOf(t.id))[0]).toMatchObject({ status: 'error', summary: 'Finished with problems: 5 documents copied, 1 failed (_id 3: too large)' })
-    expect(env.notes).toHaveLength(1)
+    expect((await env.svc.runsOf(t.id))[0]).toMatchObject({ status: 'problems', summary: '5 documents copied, 1 failed (_id 3: too large)' })
+    expect(env.notes).toMatchObject([{ ok: false, title: 'Task “Nightly export” finished with problems', body: '5 documents copied, 1 failed (_id 3: too large)' }])
   })
 
   it('opens a connection that is not live and closes it afterwards', async () => {
@@ -622,6 +621,7 @@ describe('task service (MongoDB)', () => {
     const source = join(dir, 'out', 'items.json')
     const t = await svc.create({
       name: 'Load items',
+      agreeToDelete: true,
       schedule: { kind: 'none' },
       enabled: true,
       catchUp: 'skip',
@@ -641,6 +641,23 @@ describe('task service (MongoDB)', () => {
     await svc.idle()
     expect(await client.db('shop').collection('copy').countDocuments()).toBe(6)
     connect.mockRestore()
+  })
+
+  it('an import whose documents all fail does not count as a success', async () => {
+    const { connId } = await mgr.connect(cfg)
+    const source = join(dir, 'twice.json')
+    await fs.writeFile(source, Array.from({ length: 10 }, (_, i) => `{"_id":{"$numberInt":"${i}"}}`).join('\n'))
+    const t = await svc.create({
+      name: 'Load twice',
+      schedule: { kind: 'none' },
+      enabled: true,
+      catchUp: 'skip',
+      notify: { success: false, failure: false },
+      job: { kind: 'import', request: { connId, db: 'shop', collection: 'items', format: 'json', source, mode: 'insert', dropFirst: false, stopOnError: false } }
+    })
+    await svc.runNow(t.id)
+    await svc.idle()
+    expect((await svc.runsOf(t.id))[0]).toMatchObject({ status: 'problems', summary: expect.stringMatching(/0 inserted, 10 failed .*(E11000|duplicate)/i) })
   })
 
   it('compare & sync task (dry run, then sync)', async () => {
@@ -676,7 +693,7 @@ describe('task service (MongoDB)', () => {
     await client.db('shop').command({ collMod: 'copy', validator: { n: { $ne: 9 } } })
     await svc.runNow(real.id)
     await svc.idle()
-    expect((await svc.runsOf(real.id))[0]).toMatchObject({ status: 'error', summary: expect.stringMatching(/refused by the server/) })
+    expect((await svc.runsOf(real.id))[0]).toMatchObject({ status: 'problems', summary: expect.stringMatching(/refused by the server/) })
     await client.db('shop').command({ collMod: 'copy', validator: {} })
   })
 
@@ -720,7 +737,7 @@ describe('task service (MongoDB)', () => {
     const run = async (j: TaskJobInput): Promise<{ status: string; summary: string; left: number }> => {
       await target.deleteMany({})
       await target.insertMany(Array.from({ length: 30 }, (_, n) => ({ n })))
-      const t = await svc.create({ schedule: { kind: 'none' }, enabled: true, catchUp: 'skip', notify: { success: false, failure: false }, name: 'del', job: j })
+      const t = await svc.create({ schedule: { kind: 'none' }, enabled: true, catchUp: 'skip', notify: { success: false, failure: false }, name: 'del', job: j, agreeToDelete: true })
       await svc.runNow(t.id)
       await svc.idle()
       const [r] = await svc.runsOf(t.id)

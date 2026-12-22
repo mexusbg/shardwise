@@ -147,6 +147,33 @@ describe('MCP bridge: read tools', () => {
     c = await connect()
   })
 
+  it('a connection with sensitive data gives structure, no values', async () => {
+    configs[0].sensitive = true
+    const logged = logs.length
+    try {
+      const at = { connection: 'Local', database: DB, collection: 'items' }
+      expect(text(await call(c, 'list_connections'))).toContain('"sensitive": true')
+      for (const [name, args] of [
+        ['find', {}],
+        ['aggregate', { pipeline: [{ $limit: 1 }] }],
+        ['count', { filter: { name: 'item1' } }],
+        ['explain', { filter: { name: 'item1' }, verbosity: 'executionStats' }]
+      ] as const) {
+        const r = await call(c, name, { ...at, ...args })
+        expect(r.isError, name).toBe(true)
+        expect(text(r), name).toMatch(/"Local" keeps its data private/)
+      }
+      expect(text(await call(c, 'count', at))).toBe('120')
+      expect((await call(c, 'explain', { ...at, filter: { name: 'item1' } })).isError).toBeFalsy()
+      const schema = await call(c, 'collection_schema', at)
+      expect(text(schema)).toContain('"name"')
+      expect(text(schema)).not.toMatch(/item\d/)
+    } finally {
+      delete configs[0].sensitive
+      logs.length = logged
+    }
+  })
+
   it('lists only the read tools when writes are off', async () => {
     const tools = await c.listTools()
     expect(tools.tools.map((t) => t.name).sort()).toEqual([...READ_TOOLS].sort())

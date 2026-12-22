@@ -4,6 +4,7 @@ import { encodeIpc } from '@shared/ipcCodec'
 import { execute } from './core'
 import { readOnlyClient } from '../mongo/readOnly'
 import { runSession } from './session'
+import { workerOptions } from './token'
 import type { ExecResult, SessionInit, WorkerInit, WorkerMessage } from './protocol'
 
 const post = (m: WorkerMessage): void => parentPort?.postMessage(m)
@@ -18,7 +19,7 @@ async function main(): Promise<void> {
   let client: MongoClient | undefined
   let result: ExecResult
   try {
-    client = new MongoClient(init.uri, init.options)
+    client = new MongoClient(init.uri, workerOptions(init.options, init.login))
     try {
       await client.connect()
     } catch (e) {

@@ -1,0 +1,32 @@
+/* Connection editor: help texts and the lookups of the Server tab. */
+.conn-help {
+  font-size: 12px;
+}
+.conn-warn {
+  color: var(--warn);
+  font-size: 12px;
+}
+.conn-lookup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+.conn-lookup-actions {
+  flex-wrap: wrap;
+}
+.conn-lookup-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.conn-hosts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 150px;
+  overflow: auto;
+}

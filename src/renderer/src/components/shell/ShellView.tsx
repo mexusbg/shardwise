@@ -12,6 +12,7 @@ import { useCommandHandlers, useShortcut, withShortcut } from '../../lib/command
 import { closeTab, connName, dbKey, errorText, useStore } from '../../state/store'
 import type { ToolTab } from '../../state/store'
 import { Icon } from '../Icon'
+import { SensitiveBar, useSensitive } from '../sensitive/Sensitive'
 import { EntryView, fmtMs, OutputPrefsContext, ShellConnContext } from './ShellOutput'
 import type { CmdEntry, Entry, OutputPrefs } from './ShellOutput'
 import { ShellInput } from './ShellInput'
@@ -74,6 +75,8 @@ function StopIcon(): ReactElement {
 export function ShellView({ tab }: { tab: ToolTab }): ReactElement {
   const live = useStore((s) => s.live[tab.connId])
   const isActive = useStore((s) => s.activeTab === tab.id)
+  const { sensitive, hidden } = useSensitive(tab.connId, tab.id)
+  const conn = useMemo(() => ({ connId: tab.connId, sensitive, hidden }), [tab.connId, sensitive, hidden])
   const [db, setDb] = useState(tab.db)
   const storeColls = useStore((s) => s.collections[dbKey(tab.connId, db)])
   const [fetched, setFetched] = useState<Record<string, string[]>>({})
@@ -438,6 +441,7 @@ export function ShellView({ tab }: { tab: ToolTab }): ReactElement {
       </div>
       <div className="sh-body">
         {running && <div className="loading-bar" />}
+        <SensitiveBar connId={tab.connId} scope={tab.id} />
         <div
           className="sh-scroll selectable"
           ref={scroller}
@@ -449,7 +453,7 @@ export function ShellView({ tab }: { tab: ToolTab }): ReactElement {
             if (e.target === e.currentTarget && !window.getSelection()?.toString()) view.current?.focus()
           }}
         >
-          <ShellConnContext.Provider value={tab.connId}>
+          <ShellConnContext.Provider value={conn}>
             <OutputPrefsContext.Provider value={outputPrefs}>
               {entries.map((e) => (
                 <EntryView key={e.id} entry={e} elapsed={e.kind === 'cmd' && e.running ? elapsed : 0} onReconnect={reconnect} onRerun={rerun} />

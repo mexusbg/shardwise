@@ -189,7 +189,7 @@ export function dbMenu(connId: string, db: string): MenuItem[] {
     },
     SEPARATOR,
     { label: 'Refresh', icon: 'refresh', onClick: () => refreshCollections(connId, db) },
-    { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(db) },
+    { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(db, 'app') },
     SEPARATOR,
     { label: 'Drop database…', icon: 'trash', danger: true, disabled: ro || system, hint: system ? 'The server needs this database' : readOnlyHint(ro), onClick: () => void dropDatabases(connId, [db]) }
   ]
@@ -219,7 +219,7 @@ export function collMenu(connId: string, db: string, c: CollectionInfo): MenuIte
     { label: 'Import into…', icon: 'import', disabled: isView || ro, hint: viewHint, onClick: () => openImportDialog({ connId, db, collection: c.name }) },
     { label: `${TOOL_NAMES.toSql}…`, icon: 'sql', disabled: isView, hint: isView ? viewHint : undefined, onClick: () => openMigrationTab(connId, db, { direction: 'toSql', collections: [c.name] }) },
     SEPARATOR,
-    { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(c.name) },
+    { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(c.name, 'app') },
     { label: 'Rename…', icon: 'edit', disabled: isView || ro, hint: viewHint, onClick: () => void renameCollection(connId, db, c.name) },
     SEPARATOR,
     { label: isView ? 'Drop view…' : 'Drop collection…', icon: 'trash', danger: true, disabled: ro, hint: readOnlyHint(ro), onClick: () => void dropCollections(connId, db, [c]) }
@@ -241,7 +241,7 @@ export function multiCollMenu(connId: string, db: string, colls: CollectionInfo[
     { label: `Export ${n} collections…`, icon: 'export', onClick: () => openExportDialog({ connId, db, collections: names }) },
     { label: `${TOOL_NAMES.toSql}…`, icon: 'sql', disabled: !tables.length, onClick: () => openMigrationTab(connId, db, { direction: 'toSql', collections: tables }) },
     SEPARATOR,
-    { label: 'Copy names', icon: 'copy', onClick: () => api.copyText(names.join('\n')) },
+    { label: 'Copy names', icon: 'copy', onClick: () => api.copyText(names.join('\n'), 'app') },
     { label: `Drop ${n} collections…`, icon: 'trash', danger: true, disabled: ro, hint: readOnlyHint(ro), onClick: () => void dropCollections(connId, db, colls) }
   ]
 }
@@ -253,7 +253,7 @@ export function multiDbMenu(connId: string, dbs: string[]): MenuItem[] {
   const system = dbs.filter((d) => SYSTEM_DBS.includes(d))
   return [
     { label: `Copy ${n} databases`, icon: 'copy', onClick: () => copyToClipboard({ kind: 'database', connId, db: dbs[0], dbs }) },
-    { label: 'Copy names', icon: 'copy', onClick: () => api.copyText(dbs.join('\n')) },
+    { label: 'Copy names', icon: 'copy', onClick: () => api.copyText(dbs.join('\n'), 'app') },
     { label: 'Refresh', icon: 'refresh', onClick: () => dbs.forEach((d) => void refreshCollections(connId, d)) },
     SEPARATOR,
     {

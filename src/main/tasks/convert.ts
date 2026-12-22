@@ -16,6 +16,10 @@ export function toSavedJob(j: TaskJobInput, configOf: (connId: string) => string
       return { kind: 'sqlExport', request: swap(j.request) }
     case 'sqlImport':
       return { kind: 'sqlImport', request: swap(j.request) }
+    case 'script':
+      return { kind: 'script', request: swap(j.request) }
+    case 'reschema':
+      return { kind: 'reschema', request: swap(j.request) }
     case 'compareSync': {
       const { compare, sync, dryRun, set } = j.request
       return { kind: 'compareSync', request: { compare: { ...compare, source: swap(compare.source), target: swap(compare.target) }, sync: { ...sync }, dryRun, ...(set && { set }) } }
@@ -49,6 +53,10 @@ export function toLiveJob(j: TaskJob, connOf: (configId: string) => string): Tas
       return { kind: 'sqlExport', request: swap(j.request) }
     case 'sqlImport':
       return { kind: 'sqlImport', request: swap(j.request) }
+    case 'script':
+      return { kind: 'script', request: swap(j.request) }
+    case 'reschema':
+      return { kind: 'reschema', request: swap(j.request) }
     case 'compareSync': {
       const { compare, sync, dryRun, set } = j.request
       return { kind: 'compareSync', request: { compare: { ...compare, source: swap(compare.source), target: swap(compare.target) }, sync: { ...sync }, dryRun, ...(set && { set }) } }
@@ -81,4 +89,18 @@ export function jobConfigIds(j: TaskJob): string[] {
       ids.push(j.request.configId)
   }
   return [...new Set(ids)]
+}
+
+/** Saved SQL connections a task uses. */
+export function jobSqlIds(j: TaskJob): string[] {
+  if (j.kind === 'sqlImport') return [j.request.sqlConnId]
+  return j.kind === 'sqlExport' && j.request.target.kind === 'connection' ? [j.request.target.sqlConnId] : []
+}
+
+/** The same job on other saved connections. */
+export function remapJob(j: TaskJob, conn: (configId: string) => string, sql: (sqlConnId: string) => string): TaskJob {
+  const m = toSavedJob(toLiveJob(j, conn), (id) => id)
+  if (m.kind === 'sqlImport') return { ...m, request: { ...m.request, sqlConnId: sql(m.request.sqlConnId) } }
+  if (m.kind === 'sqlExport' && m.request.target.kind === 'connection') return { ...m, request: { ...m.request, target: { ...m.request.target, sqlConnId: sql(m.request.target.sqlConnId) } } }
+  return m
 }

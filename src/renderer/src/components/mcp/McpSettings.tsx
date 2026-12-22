@@ -29,7 +29,7 @@ function Snippet({ label, text, masked }: { label: string; text: string; masked:
         <button
           className="btn ghost small"
           onClick={async () => {
-            await api.copyText(text)
+            await api.copyText(text, 'app')
             toast(`${label} copied (includes the token)`, 'success')
           }}
         >
@@ -235,7 +235,7 @@ export function McpSettings(): ReactElement {
             className="btn icon"
             title="Copy token"
             onClick={async () => {
-              await api.copyText(st.token)
+              await api.copyText(st.token, 'app')
               toast('MCP token copied', 'success')
             }}
           >

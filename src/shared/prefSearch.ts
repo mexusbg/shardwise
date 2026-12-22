@@ -32,6 +32,8 @@ export const PREF_ENTRIES: PrefEntry[] = [
   { id: 'restoreSession', tab: 'workspace', label: 'Restore tabs on launch', keywords: 'session startup reopen previous' },
   { id: 'connectionManagerOnStart', tab: 'workspace', label: 'Connection Manager at launch', hint: 'Open the connection list when the app starts', keywords: 'startup connect dialog open' },
   { id: 'clipboardConnections', tab: 'workspace', label: 'Offer connection strings from the clipboard', hint: 'Ask to add a copied mongodb:// or mongodb+srv:// string', keywords: 'clipboard paste copy uri connection string detect new add' },
+  { id: 'keepInTray', tab: 'workspace', label: 'Keep running in the tray', hint: 'Scheduled tasks go on after the window is closed', keywords: 'background close window minimize notification area schedule tasks quit' },
+  { id: 'startAtSignIn', tab: 'workspace', label: 'Start when I sign in', hint: 'Shardwise starts with the computer', keywords: 'autostart startup login boot windows background tasks' },
   { id: 'valueColors', tab: 'workspace', label: 'Value colours', hint: 'Colour of strings, numbers, dates, ObjectIds… per theme', keywords: 'color colour type syntax highlight string number date objectid boolean null theme' },
 
   { id: 'queryTimeoutMS', tab: 'data', label: 'Query timeout', keywords: 'maxTimeMS slow limit milliseconds' },

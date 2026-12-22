@@ -13,6 +13,7 @@ import type {
   AiText
 } from '@shared/aiApi'
 import type { Doc } from '@shared/api'
+import { textWithoutValues } from '@shared/sensitive'
 import * as ops from '../mongo/ops'
 import type { AiCore } from './client'
 import { collectionContext, explainText } from './context'
@@ -22,7 +23,7 @@ const SHELL = `Write mongo shell syntax: ObjectId('…'), ISODate('…'), Number
 const READ_ONLY = 'Never write stages or operators that modify data ($out, $merge, updates, deletes) unless the user explicitly asks; nothing runs automatically.'
 const STYLE = 'Answer in concise markdown: short paragraphs, bullet lists, inline code and fenced code blocks. No tables and no headings.'
 
-function queryLabel(q: AiQueryTexts): string {
+export function queryLabel(q: AiQueryTexts): string {
   return [
     `query: ${q.query.trim() || '{}'}`,
     q.projection.trim() && `projection: ${q.projection}`,
@@ -33,6 +34,16 @@ function queryLabel(q: AiQueryTexts): string {
     .filter(Boolean)
     .join('\n')
 }
+
+const UNREADABLE = '(left out: it could not be read, and values are not sent)'
+
+/** Query bar texts with `<String>` and the like in place of values. */
+export function queryWithoutValues(q: AiQueryTexts): AiQueryTexts {
+  const t = (text: string, flags: boolean): string => textWithoutValues(text, { flags }) ?? UNREADABLE
+  return { ...q, query: t(q.query, false), projection: t(q.projection, true), sort: t(q.sort, true) }
+}
+
+export const pipelineWithoutValues = (text: string): string => textWithoutValues(text, { flags: true }) ?? UNREADABLE
 
 function parseDoc(text: string): Doc | null {
   if (!text.trim()) return null
@@ -59,7 +70,8 @@ async function schemaOf(core: AiCore, client: MongoClient, db: string, coll: str
   }
 }
 
-export async function explainQuery(core: AiCore, client: MongoClient, req: AiExplainQueryRequest): Promise<AiText> {
+/** `hidden`: sensitive-data mode, the values of the query and of the plan are left out. */
+export async function explainQuery(core: AiCore, client: MongoClient, req: AiExplainQueryRequest, hidden = false): Promise<AiText> {
   let plan = req.explain
   if (!plan) {
     try {
@@ -71,9 +83,9 @@ export async function explainQuery(core: AiCore, client: MongoClient, req: AiExp
   }
   const user = [
     `Collection: ${req.db}.${req.coll}`,
-    `Query:\n${queryLabel(req.query)}`,
+    `Query:\n${queryLabel(hidden ? queryWithoutValues(req.query) : req.query)}`,
     `Indexes:\n${await indexesText(client, req.db, req.coll)}`,
-    plan ? `Explain (execution stats):\n${explainText(plan)}` : 'Explain: (not available)',
+    plan ? `Explain (execution stats):\n${explainText(plan, hidden)}` : 'Explain: (not available)',
     await schemaOf(core, client, req.db, req.coll),
     'Explain in plain language what this query does and how MongoDB executes it, then give concrete tuning advice: which index to create (respect the ESR rule: equality, sort, range), projections, and anything risky. Show any index as a db.getCollection(…).createIndex(…) call in a ```javascript block. If the plan is already good, say so briefly.'
   ].join('\n\n')
@@ -81,12 +93,12 @@ export async function explainQuery(core: AiCore, client: MongoClient, req: AiExp
   return { text }
 }
 
-export async function explainPlan(core: AiCore, client: MongoClient, req: { db: string; coll: string; explain: Doc; label?: string }): Promise<AiText> {
+export async function explainPlan(core: AiCore, client: MongoClient, req: { db: string; coll: string; explain: Doc; label?: string }, hidden = false): Promise<AiText> {
   const user = [
     `Collection: ${req.db}.${req.coll}`,
-    req.label ? `Query: ${req.label}` : '',
+    req.label && !hidden ? `Query: ${req.label}` : '',
     `Indexes:\n${await indexesText(client, req.db, req.coll)}`,
-    `Explain output (condensed):\n${explainText(req.explain)}`,
+    `Explain output (condensed):\n${explainText(req.explain, hidden)}`,
     'Walk through this plan in plain language (stage by stage, from the leaves up), call out the expensive parts (COLLSCAN, in-memory sort, high examined/returned ratio, FETCH after IXSCAN) and give concrete tuning advice following the ESR rule. Show suggested indexes as createIndex calls in a ```javascript block.'
   ]
     .filter(Boolean)

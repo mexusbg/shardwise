@@ -406,6 +406,7 @@ export class Migrations {
                   for (const list of b.rows.values()) rowsDone += list.length
                 } catch (err) {
                   failedDocs++
+                  job.noteProblem(`${p.coll.coll} _id ${String(b.id)}: ${(err as Error).message}`)
                   if (++errors <= MAX_ERROR_LOG) job.addLog(`${p.coll.coll} _id ${String(b.id)}: ${(err as Error).message}`)
                   if (errors >= MAX_ERRORS) throw new Error(`Stopped after ${fmt(errors)} errors`)
                 }
@@ -426,6 +427,7 @@ export class Migrations {
               }, stats)
             } catch (e) {
               failedDocs++
+              job.noteProblem(`${p.coll.coll}: ${(e as Error).message}`)
               if (++errors <= MAX_ERROR_LOG) job.addLog(`${p.coll.coll}: ${(e as Error).message}`)
               if (errors >= MAX_ERRORS) throw new Error(`Stopped after ${fmt(errors)} errors`)
               continue
@@ -440,6 +442,7 @@ export class Migrations {
         job.addLog(`${p.coll.coll}: ${plural(collDocs, 'document')} → ${p.tables.map((x) => x.name).join(', ')}`)
       }
       for (const line of statsLines(stats)) job.addLog(line)
+      job.problems = failedDocs
       const where = t.kind === 'file' ? t.path : dialectLabel(d.id)
       return `${plural(docsDone - failedDocs, 'document')} (${plural(rowsDone, 'row')}) written to ${where}${failedDocs ? `, ${plural(failedDocs, 'document')} failed` : ''}`
     } finally {
@@ -520,6 +523,7 @@ export class Migrations {
     let read = 0
     const onError: CellError = (column, message) => {
       errors++
+      job.noteProblem(`${column}: ${message} (stored as null)`)
       if (errors <= MAX_ERROR_LOG) job.addLog(`${column}: ${message} (stored as null)`)
     }
     try {
@@ -563,6 +567,7 @@ export class Migrations {
         }
         job.addLog(`${src.table ?? 'query'} → ${src.collection}: ${plural(srcRows, 'row')}`)
       }
+      job.problems = errors
       return `${plural(read, 'row')} read, ${plural(written, 'document')} ${req.mode === 'upsert' ? 'written' : 'inserted'}${errors ? `, ${plural(errors, 'error')}` : ''}`
     } finally {
       await main.close().catch(() => {})
@@ -585,6 +590,7 @@ export class Migrations {
       if (!errs.length) throw e
       for (const w of errs) {
         error()
+        job.noteProblem(`Document ${String(docs[w.index]?._id ?? `#${w.index + 1}`)}: ${w.message}`)
         job.addLog(`Document ${String(docs[w.index]?._id ?? `#${w.index + 1}`)}: ${w.message}`)
       }
       const r = (e as MongoBulkWriteError).result

@@ -9,10 +9,14 @@ import { splitterProps } from '../../lib/splitter'
 import { connName, dbKey, errorText, getPlayground, openPlaygroundTab, patchPlayground, toast, useStore } from '../../state/store'
 import type { PlaygroundTab } from '../../state/store'
 import { Icon } from '../Icon'
+import { SensitiveCover } from '../sensitive/Sensitive'
+import { shareItem } from '../history/sharing'
+import { promptDialog } from '../Modal'
 import { PlaygroundEditor } from './PlaygroundEditor'
 import { ConsoleView, fmtMs, ResultView, resultSummary } from './PlaygroundResults'
 import type { ResultPane } from './PlaygroundResults'
 import { generateCodeDialog } from '../ai/AiActions'
+import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { baseName, draftKey, saveScript, SCRIPT_FILTERS } from './saveScript'
 import './playground.css'
 
@@ -181,6 +185,17 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
 
   const save = (): void => void saveScript(tab.id)
   const saveAs = (): void => void saveScript(tab.id, true)
+  const share = async (): Promise<void> => {
+    const t = getPlayground(tab.id)
+    if (!t) return
+    const name = await promptDialog({ title: 'Share Script', label: 'Name', initial: t.title.replace(/\.[cm]?[jt]s$/i, ''), confirmLabel: 'Share', validate: (v) => (v.trim() ? null : 'Enter a name') })
+    if (name) await shareItem({ kind: 'script', name, connId: t.connId, language: t.language, code: getPlayground(tab.id)?.code ?? t.code })
+  }
+
+  const saveTask = (): void => {
+    const t = getPlayground(tab.id)
+    if (t?.code.trim()) void openSaveTaskDialog({ kind: 'script', request: { connId: t.connId, db: t.db, code: t.code, language: t.language, timeoutMS } }, t.title)
+  }
 
   const open = async (): Promise<void> => {
     const paths = await api.openFile({ title: 'Open script', filters: SCRIPT_FILTERS })
@@ -332,6 +347,12 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
         <button className="btn ghost small" onClick={() => saveAs()} title={withShortcut('Save As…', 'playground.saveAs')}>
           Save As…
         </button>
+        <button className="btn ghost small" onClick={saveTask} disabled={!live || !tab.code.trim()} title="Save this script to run it again or on a schedule">
+          <Icon name="tasks" size={13} /> Save as task…
+        </button>
+        <button className="btn ghost small" onClick={() => void share()} disabled={!live || !tab.code.trim()} title="Put a copy of this script into the shared folder of your team">
+          <Icon name="export" size={13} /> Share…
+        </button>
         <span className="pg-sep" />
         <button className="btn ghost small" onClick={() => void generateCode()} disabled={!live || tab.running} title="Describe a script and let Claude write it (inserted, not run)">
           <Icon name="sparkle" size={13} /> Generate code…
@@ -389,7 +410,15 @@ export function PlaygroundView({ tab }: { tab: PlaygroundTab }): ReactElement {
           </div>
           <div className="result-area">
             {tab.running && <div className="loading-bar" />}
-            {pane === 'result' ? <ResultView tab={tab} /> : <ConsoleView logs={tab.logs} running={tab.running} />}
+            {r || tab.logs.length ? (
+              <SensitiveCover connId={tab.connId} scope={tab.id}>
+                {pane === 'result' ? <ResultView tab={tab} /> : <ConsoleView logs={tab.logs} running={tab.running} />}
+              </SensitiveCover>
+            ) : pane === 'result' ? (
+              <ResultView tab={tab} />
+            ) : (
+              <ConsoleView logs={tab.logs} running={tab.running} />
+            )}
           </div>
         </div>
       </div>

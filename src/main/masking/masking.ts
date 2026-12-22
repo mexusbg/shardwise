@@ -139,6 +139,8 @@ export class Masking {
     let logged = 0
     const fail = (msg: string): void => {
       failed++
+      job.problems++
+      job.noteProblem(msg)
       if (logged++ < MAX_ERROR_LOGS) job.addLog(msg)
     }
     const step = (n: number): void => {

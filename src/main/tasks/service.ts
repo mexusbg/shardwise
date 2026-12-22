@@ -4,18 +4,24 @@ import { dirname, join } from 'path'
 import type { ConnectResult, JobProgress } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
-import { deletesTargetData } from '@shared/copyApi'
-import { advanceSchedule, nextRunAfter, validateSchedule } from '@shared/taskSchedule'
-import type { CopyRequest } from '@shared/copyApi'
-import type { Task, TaskCreate, TaskInfo, TaskJob, TaskJobInput, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
+import { advanceSchedule, followsClock, nextRunAfter, validateSchedule } from '@shared/taskSchedule'
+import { chainLoops, deletesText, isConnectionError, repeatable, taskTargets } from '@shared/taskRules'
+import { MAX_RETRIES, MAX_RETRY_PAUSE_S } from '@shared/tasksApi'
+import type { ScriptRequest, Task, TaskCreate, TaskImportChoice, TaskImportPreview, TaskInfo, TaskJob, TaskJobInput, TaskPatch, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
 import type { Transfers } from '../transfer/jobs'
 import type { Comparisons } from '../compare/compare'
 import type { Migrations } from '../sql/migrations'
 import type { Masking } from '../masking/masking'
 import type { Copies } from '../copy/copy'
+import type { Playground } from '../playground/runner'
 import { jobConfigIds, toLiveJob, toSavedJob } from './convert'
+import { previewDefinitions, readDefinitions, writeDefinitions } from './definitions'
+import type { NamedConnection } from './definitions'
+import type { TaskTarget } from '@shared/taskRules'
 import type { JobWatcher } from './jobWatcher'
 import { assertJobWritable } from '../mongo/readOnly'
+import { assertDataStays } from '../sensitive'
+import { withoutKeyValues } from '@shared/sensitive'
 
 export const TICK_MS = 30_000
 /** A due run handled later than this (computer asleep, app busy) counts as missed. */
@@ -25,7 +31,7 @@ const MAX_LOG_LINES = 200
 
 /** What the service needs from the connection manager (ConnectionManager satisfies it). */
 export interface TaskConnections {
-  connect(cfg: ConnectionConfig): Promise<ConnectResult>
+  connect(cfg: ConnectionConfig, o?: { unattended?: boolean }): Promise<ConnectResult>
   disconnect(connId: string): Promise<void>
   liveConnections(): { connId: string; configId: string }[]
   config(connId: string): ConnectionConfig
@@ -35,8 +41,9 @@ export interface TaskRunners {
   transfers: Pick<Transfers, 'startExport' | 'startImport' | 'cancel'>
   comparisons: Pick<Comparisons, 'start' | 'summary' | 'plan' | 'startSync' | 'startSet' | 'setSummary' | 'setPlan' | 'startSetSync' | 'cancel' | 'dispose'>
   migrations: Pick<Migrations, 'startToSql' | 'startFromSql' | 'cancel'>
-  masking: Pick<Masking, 'start' | 'cancel'>
+  masking: Pick<Masking, 'start' | 'reschemaStart' | 'cancel'>
   copies: Pick<Copies, 'start' | 'cancel'>
+  playground: Pick<Playground, 'run' | 'cancel'>
 }
 
 export interface TaskNotification {
@@ -55,7 +62,9 @@ export interface TaskServiceOptions {
   watcher: JobWatcher
   notify?: (n: TaskNotification) => void
   /** A task, its run state or its history changed (null: the list). */
-  emit?: (taskId: string | null) => void
+  emit?: (taskId: string | null, wrote?: TaskTarget[]) => void
+  /** Saved connections by name, for the export and import of definitions. */
+  names?: { connections(): Promise<NamedConnection[]>; sqlConnections(): Promise<NamedConnection[]> }
   tickMs?: number
 }
 
@@ -66,8 +75,17 @@ interface Active {
   cancelled: boolean
   cancelJob: (() => void) | null
   log: string[]
-  promise: Promise<void>
+  /** A connection in sensitive-data mode takes part: no values in the log. */
+  sensitive?: boolean
+  /** A job was started: the target may have been written to. */
+  began: boolean
+  /** Runs of other tasks this one set off. */
+  followers: Active[]
+  promise: Promise<TaskRunStatus>
 }
+
+/** The job ended, but part of it failed. */
+class Problems extends Error {}
 
 class Cancelled extends Error {
   constructor() {
@@ -87,6 +105,9 @@ export class TaskService {
   private ticking = false
   private firstTick = true
   private writing: Promise<void> = Promise.resolve()
+  private paused = false
+  /** Tasks of "Run one after another": the ones that wait, and all of them (their chains are not followed twice). */
+  private queue: { waiting: string[]; all: Set<string> } | null = null
 
   constructor(private o: TaskServiceOptions) {}
 
@@ -102,10 +123,12 @@ export class TaskService {
     if (!this.loading) {
       this.loading = (async () => {
         const p = TaskService.paths(this.o.userData)
-        const tasks = await readFile<{ tasks?: Task[] }>(p.tasks)
+        const tasks = await readFile<{ tasks?: Task[]; paused?: boolean }>(p.tasks)
         const runs = await readFile<{ runs?: Record<string, TaskRun[]> }>(p.runs)
         this.tasks = Array.isArray(tasks?.tasks) ? tasks.tasks : []
+        this.paused = tasks?.paused === true
         this.runs = runs?.runs && typeof runs.runs === 'object' ? runs.runs : {}
+        if (this.markAgreements()) void this.saveQuietly('tasks')
       })()
       // A failed read (e.g. a locked file) is retried by the next call instead of failing forever.
       this.loading.catch(() => (this.loading = null))
@@ -113,9 +136,21 @@ export class TaskService {
     return this.loading
   }
 
+  /** Tasks from before the question about deletions: the ones their schedule already ran go on, the others wait for an answer. */
+  private markAgreements(): boolean {
+    let marked = false
+    for (const t of this.tasks) {
+      if (t.agreement || !deletes(jobOf(t))) continue
+      const ran = this.runs[t.id]?.some((r) => (r.trigger === 'schedule' || r.trigger === 'catchUp') && r.status !== 'skipped')
+      t.agreement = t.kind === 'copy' && t.request.destructiveConsent ? 'given' : ran && t.kind !== 'copy' ? 'before' : 'missing'
+      marked = true
+    }
+    return marked
+  }
+
   private save(which: 'tasks' | 'runs'): Promise<void> {
     const file = TaskService.paths(this.o.userData)[which]
-    const text = encodeIpc(which === 'tasks' ? { version: 1, tasks: this.tasks } : { version: 1, runs: this.runs })
+    const text = encodeIpc(which === 'tasks' ? { version: 1, tasks: this.tasks, paused: this.paused || undefined } : { version: 1, runs: this.runs })
     // The queue survives a failed write; the caller still sees the failure (a task the user saved must not vanish silently).
     const p = this.writing.then(() => writeAtomic(file, text))
     this.writing = p.catch(() => {})
@@ -143,6 +178,7 @@ export class TaskService {
   stop(): void {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    this.queue = null
     for (const id of this.active.keys()) this.cancel(id)
   }
 
@@ -152,8 +188,8 @@ export class TaskService {
     await this.writing
   }
 
-  private changed(taskId: string | null): void {
-    this.o.emit?.(taskId)
+  private changed(taskId: string | null, wrote?: TaskTarget[]): void {
+    this.o.emit?.(taskId, wrote?.length ? wrote : undefined)
   }
 
   // -------------------------------------------------------------------------
@@ -172,7 +208,8 @@ export class TaskService {
       ...t,
       configIds: jobConfigIds(jobOf(t)),
       lastRun: this.runs[t.id]?.[0] ?? null,
-      running: a ? { runId: a.run.id, startedAt: a.run.startedAt, jobId: a.jobId, step: a.step } : null
+      running: a ? { runId: a.run.id, startedAt: a.run.startedAt, jobId: a.jobId, step: a.step } : null,
+      queued: this.queue?.waiting.includes(t.id) || undefined
     }
   }
 
@@ -181,26 +218,36 @@ export class TaskService {
     return this.tasks.map((t) => this.info(t))
   }
 
-  private checkSettings(s: TaskSettings): void {
+  private checkSettings(s: TaskSettings, id: string | null): void {
     if (!s.name.trim()) throw new Error('Enter a task name')
     const err = validateSchedule(s.schedule)
     if (err) throw new Error(err)
+    if (s.after) {
+      if (!this.tasks.some((t) => t.id === s.after)) throw new Error('The task to run after no longer exists')
+      if (id && chainLoops(id, s.after, this.tasks)) throw new Error('These tasks would start each other without end. Choose another task to run after.')
+    }
+    const r = s.retry
+    if (r && !(Number.isInteger(r.times) && r.times >= 1 && r.times <= MAX_RETRIES)) throw new Error(`Try again: enter a number from 1 to ${MAX_RETRIES}`)
+    if (r && !(r.pauseSeconds >= 1 && r.pauseSeconds <= MAX_RETRY_PAUSE_S)) throw new Error(`Pause: enter 1 to ${MAX_RETRY_PAUSE_S} seconds`)
   }
 
   async create(input: TaskCreate): Promise<TaskInfo> {
     await this.load()
-    const { job, ...settings } = input
-    this.checkSettings(settings)
-    if (job.kind === 'copy') assertCopyConsent(job.request)
+    const { job, agreeToDelete, ...settings } = input
+    this.checkSettings(settings, null)
+    const what = deletesText(job)
+    if (what && !agreeToDelete) throw new Error(askFirst(what))
     const saved = toSavedJob(job, (connId) => this.o.connections.config(connId).id)
     const now = new Date()
     const t = {
       ...settings,
       ...saved,
       name: settings.name.trim(),
+      folder: settings.folder?.trim() || undefined,
       id: randomUUID(),
       createdAt: now,
       updatedAt: now,
+      agreement: what ? 'given' : undefined,
       nextRunAt: settings.enabled ? nextRunAfter(settings.schedule, now) : null
     } as Task
     this.tasks.push(t)
@@ -209,17 +256,25 @@ export class TaskService {
     return this.info(t)
   }
 
-  async update(id: string, patch: Partial<TaskSettings>): Promise<TaskInfo> {
+  async update(id: string, patch: TaskPatch): Promise<TaskInfo> {
     await this.load()
     const t = this.find(id)
+    const what = deletes(jobOf(t))
+    // Pausing a task or moving it to a folder is always possible.
+    const harmless = Object.entries(patch).every(([k, v]) => k === 'folder' || (k === 'enabled' && v === false))
+    if (what && t.agreement !== 'given' && !patch.agreeToDelete && !harmless) throw new Error(askFirst(what))
+    if (what && patch.agreeToDelete) t.agreement = 'given'
     const next: TaskSettings = {
       name: patch.name ?? t.name,
       schedule: patch.schedule ?? t.schedule,
       enabled: patch.enabled ?? t.enabled,
       catchUp: patch.catchUp ?? t.catchUp,
-      notify: patch.notify ?? t.notify
+      notify: patch.notify ?? t.notify,
+      folder: (patch.folder ?? t.folder)?.trim() || undefined,
+      after: patch.after === undefined ? t.after : patch.after,
+      retry: patch.retry === undefined ? t.retry : patch.retry
     }
-    this.checkSettings(next)
+    this.checkSettings(next, id)
     const reschedule = patch.schedule !== undefined || (patch.enabled !== undefined && patch.enabled !== t.enabled)
     Object.assign(t, next, { name: next.name.trim(), updatedAt: new Date() })
     if (reschedule) t.nextRunAt = t.enabled ? nextRunAfter(t.schedule, new Date()) : null
@@ -233,7 +288,7 @@ export class TaskService {
     const src = this.find(id)
     const now = new Date()
     // The copy starts disabled so a scheduled task does not suddenly run twice; the codec round trip keeps BSON values.
-    const t = { ...(decodeIpc(encodeIpc(src)) as Task), id: randomUUID(), name: `${src.name} (copy)`, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now } as Task
+    const t = { ...(decodeIpc(encodeIpc(src)) as Task), id: randomUUID(), name: `${src.name} (copy)`, enabled: false, nextRunAt: null, createdAt: now, updatedAt: now, agreement: src.agreement === 'before' ? 'missing' : src.agreement } as Task
     this.tasks.splice(this.tasks.indexOf(src) + 1, 0, t)
     await this.save('tasks')
     this.changed(null)
@@ -243,7 +298,9 @@ export class TaskService {
   async remove(id: string): Promise<void> {
     await this.load()
     this.cancel(id)
+    this.unqueue(id)
     this.tasks = this.tasks.filter((t) => t.id !== id)
+    for (const t of this.tasks) if (t.after === id) t.after = null
     delete this.runs[id]
     await Promise.all([this.save('tasks'), this.save('runs')])
     this.changed(null)
@@ -275,7 +332,9 @@ export class TaskService {
     try {
       await this.load()
       const now = new Date()
-      let dirty = false
+      let dirty = startup && this.followClock(now)
+      // On hold nothing moves on: what became due meanwhile is a missed run once the schedules go on.
+      if (this.paused) return
       for (const t of this.tasks) {
         if (!t.enabled || !t.nextRunAt || t.nextRunAt.getTime() > now.getTime()) continue
         const due = t.nextRunAt
@@ -310,6 +369,37 @@ export class TaskService {
     }
   }
 
+  /**
+   * "Daily at 09:00" means the time on this computer's clock. Its next run is stored as an instant, so it is worked out
+   * again on start: the computer may be in another time zone by now.
+   */
+  private followClock(now: Date): boolean {
+    let moved = false
+    for (const t of this.tasks) {
+      if (!t.enabled || !t.nextRunAt || t.nextRunAt.getTime() <= now.getTime() || !t.schedule || !followsClock(t.schedule)) continue
+      const next = nextRunAfter(t.schedule, now)
+      if (next?.getTime() === t.nextRunAt.getTime()) continue
+      t.nextRunAt = next
+      moved = true
+    }
+    return moved
+  }
+
+  async isPaused(): Promise<boolean> {
+    await this.load()
+    return this.paused
+  }
+
+  /** Puts every schedule and chain on hold; runs in progress go on, "Run now" still works. */
+  async setPaused(paused: boolean): Promise<void> {
+    await this.load()
+    if (this.paused === paused) return
+    this.paused = paused
+    await this.save('tasks')
+    this.changed(null)
+    if (!paused) void this.tick()
+  }
+
   private skip(t: Task, trigger: TaskTrigger, summary: string): void {
     const now = new Date()
     void this.record({ id: randomUUID(), taskId: t.id, trigger, status: 'skipped', startedAt: now, endedAt: now, summary, log: [] })
@@ -327,47 +417,151 @@ export class TaskService {
 
   async runNow(id: string): Promise<string> {
     await this.load()
-    return this.begin(this.find(id), 'manual').id
+    return this.begin(this.find(id), 'manual').run.id
+  }
+
+  /** One after another, each with the tasks it sets off. Resolves once the first one runs. */
+  async runMany(ids: string[], o: { stopOnError: boolean }): Promise<void> {
+    await this.load()
+    if (this.queue) throw new Error('Other tasks are already running one after another. Wait for them or cancel them.')
+    const list = [...new Set(ids)]
+    list.forEach((id) => this.find(id))
+    if (!list.length) return
+    const q = { waiting: list, all: new Set(list) }
+    this.queue = q
+    void this.drain(q, o.stopOnError)
+      .catch((e) => console.warn('Running tasks one after another failed:', (e as Error)?.message ?? e))
+      .finally(() => {
+        if (this.queue === q) this.queue = null
+        this.changed(null)
+      })
+    this.changed(null)
+  }
+
+  private async drain(q: { waiting: string[]; all: Set<string> }, stopOnError: boolean): Promise<void> {
+    while (this.queue === q && q.waiting.length) {
+      const id = q.waiting[0]
+      // Started by its schedule meanwhile: its turn comes after that run.
+      const busy = this.active.get(id)
+      if (busy) {
+        await busy.promise
+        continue
+      }
+      q.waiting.shift()
+      const t = this.tasks.find((x) => x.id === id)
+      if (!t) continue
+      const a = this.begin(t, 'manual')
+      const status = await a.promise
+      await settled(a)
+      if (status === 'success' || !stopOnError || this.queue !== q) continue
+      for (const rest of q.waiting.splice(0)) {
+        const w = this.tasks.find((x) => x.id === rest)
+        if (w) this.skip(w, 'manual', `Skipped: “${t.name}” ${status === 'cancelled' ? 'was cancelled' : status === 'problems' ? 'had problems' : 'failed'} before it`)
+      }
+    }
+  }
+
+  private unqueue(id: string): void {
+    if (this.queue) this.queue.waiting = this.queue.waiting.filter((x) => x !== id)
+  }
+
+  cancelQueue(): void {
+    if (!this.queue) return
+    this.queue.waiting = []
+    this.changed(null)
+  }
+
+  /** Runs in progress, for the tray. */
+  runningTasks(): { id: string; name: string }[] {
+    return this.tasks.filter((t) => this.active.has(t.id)).map((t) => ({ id: t.id, name: t.name }))
   }
 
   cancel(id: string): void {
+    if (this.queue?.waiting.includes(id)) {
+      this.unqueue(id)
+      this.changed(id)
+    }
     const a = this.active.get(id)
     if (!a) return
     a.cancelled = true
     a.cancelJob?.()
   }
 
-  private begin(t: Task, trigger: TaskTrigger): TaskRun {
+  private begin(t: Task, trigger: TaskTrigger): Active {
     if (this.active.has(t.id)) throw new Error('This task is already running')
     const run: TaskRun = { id: randomUUID(), taskId: t.id, trigger, status: 'running', startedAt: new Date(), summary: '', log: [] }
-    const a: Active = { run, jobId: null, step: 'Starting…', cancelled: false, cancelJob: null, log: [], promise: Promise.resolve() }
+    const a: Active = { run, jobId: null, step: 'Starting…', cancelled: false, cancelJob: null, log: [], began: false, followers: [], promise: Promise.resolve('running') }
     this.active.set(t.id, a)
     a.promise = (async () => {
       let status: TaskRunStatus = 'success'
       let summary: string
       try {
-        summary = await this.execute(t, a)
+        summary = await this.attempts(t, a)
       } catch (e) {
-        status = a.cancelled || e instanceof Cancelled ? 'cancelled' : 'error'
+        status = a.cancelled || e instanceof Cancelled ? 'cancelled' : e instanceof Problems ? 'problems' : 'error'
         summary = status === 'cancelled' ? 'Cancelled' : (e as Error)?.message || String(e)
-        a.log.push(status === 'cancelled' ? 'Cancelled' : `Error: ${summary}`)
+        a.log.push(status === 'cancelled' ? 'Cancelled' : status === 'problems' ? `Finished with problems: ${summary}` : `Error: ${summary}`)
       }
-      const done: TaskRun = { ...run, status, summary, endedAt: new Date(), log: a.log.slice(-MAX_LOG_LINES) }
+      const log = a.log.slice(-MAX_LOG_LINES)
+      const done: TaskRun = { ...run, status, summary: a.sensitive ? withoutKeyValues(summary) : summary, endedAt: new Date(), log: a.sensitive ? log.map(withoutKeyValues) : log }
       this.active.delete(t.id)
       await this.record(done)
       this.notifyDone(t, done)
-      this.changed(t.id)
+      this.changed(t.id, a.began ? taskTargets(jobOf(t)) : undefined)
+      if (status === 'success') this.follow(t, a)
+      return status
     })()
     this.changed(t.id)
-    return run
+    return a
+  }
+
+  /** Starts the tasks that run after this one. */
+  private follow(done: Task, a: Active): void {
+    for (const t of this.tasks) {
+      if (t.after !== done.id || !t.enabled || this.queue?.all.has(t.id)) continue
+      if (this.paused) this.skip(t, 'chain', 'Skipped: all tasks are on hold')
+      else if (this.active.has(t.id)) this.skip(t, 'chain', 'Skipped: the previous run was still in progress')
+      else a.followers.push(this.begin(t, 'chain'))
+    }
+  }
+
+  /** The run with its further tries after connection errors. */
+  private async attempts(t: Task, a: Active): Promise<string> {
+    const times = t.retry?.times ?? 0
+    for (let n = 1; ; n++) {
+      try {
+        const text = await this.execute(t, a)
+        return n > 1 ? `${text} (try ${n})` : text
+      } catch (e) {
+        const message = (e as Error)?.message || String(e)
+        if (a.cancelled || e instanceof Cancelled || e instanceof Problems || n > times || !isConnectionError(message)) throw e
+        if (a.began && !repeatable(jobOf(t))) throw new Error(`${message}. Not tried again: the job had begun, and a second try could write twice`)
+        a.log.push(`Connection problem: ${message}`)
+        this.step(a, `Try ${n + 1} of ${times + 1} in ${t.retry!.pauseSeconds} s…`)
+        await this.pause(a, t.retry!.pauseSeconds * 1000)
+      }
+    }
+  }
+
+  private pause(a: Active, ms: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        a.cancelJob = null
+        resolve()
+      }, ms)
+      a.cancelJob = () => {
+        clearTimeout(timer)
+        reject(new Cancelled())
+      }
+    })
   }
 
   private notifyDone(t: Task, run: TaskRun): void {
     const ok = run.status === 'success'
-    if (run.status !== 'success' && run.status !== 'error') return
+    if (run.status !== 'success' && run.status !== 'problems' && run.status !== 'error') return
     if (ok ? !t.notify.success : !t.notify.failure) return
     try {
-      this.o.notify?.({ taskId: t.id, ok, title: ok ? `Task “${t.name}” finished` : `Task “${t.name}” failed`, body: run.summary })
+      this.o.notify?.({ taskId: t.id, ok, title: `Task “${t.name}” ${ok ? 'finished' : run.status === 'problems' ? 'finished with problems' : 'failed'}`, body: run.summary })
     } catch {
       // A failing notifier must not break the run bookkeeping.
     }
@@ -380,6 +574,9 @@ export class TaskService {
   }
 
   private async execute(t: Task, a: Active): Promise<string> {
+    // Nobody is there to ask: what the user did not agree to is not done.
+    const what = deletes(jobOf(t))
+    if (what && (t.agreement ?? 'missing') === 'missing') throw new Error(`Not run. ${askFirst(what)}`)
     const opened: string[] = []
     const conns = new Map<string, string>()
     try {
@@ -393,11 +590,12 @@ export class TaskService {
           throw new Error('A saved connection used by this task no longer exists')
         })
         this.step(a, `Connecting to ${cfg.name || 'MongoDB'}…`)
-        const r = await this.o.connections.connect(cfg)
+        const r = await this.o.connections.connect(cfg, { unattended: true })
         opened.push(r.connId)
         conns.set(configId, r.connId)
         if (a.cancelled) throw new Cancelled()
       }
+      a.sensitive = [...conns.values()].some((id) => this.o.connections.config(id).sensitive)
       return await this.dispatch(toLiveJob(jobOf(t), (id) => conns.get(id)!), a)
     } finally {
       for (const id of opened) await this.o.connections.disconnect(id).catch(() => {})
@@ -408,6 +606,7 @@ export class TaskService {
   private async job(a: Active, title: string, start: () => string | Promise<string>, cancel: (jobId: string) => void): Promise<JobProgress> {
     if (a.cancelled) throw new Cancelled()
     this.step(a, title)
+    a.began = true
     const jobId = await start()
     a.jobId = jobId
     a.cancelJob = () => cancel(jobId)
@@ -423,28 +622,79 @@ export class TaskService {
     return p
   }
 
+  private async script(r: ScriptRequest, a: Active): Promise<string> {
+    if (a.cancelled) throw new Cancelled()
+    this.step(a, 'Running the script…')
+    a.began = true
+    const { playground } = this.o.runners
+    a.cancelJob = () => playground.cancel(a.run.id)
+    try {
+      const p = await playground.run({ runId: a.run.id, ...r })
+      // Whatever a script prints or fails with may hold values.
+      if (a.sensitive) a.log.push(`${fmt(p.logs.length)} ${p.logs.length === 1 ? 'line' : 'lines'} of output not kept: the connection keeps its data private`)
+      else a.log.push(...p.logs.map((l) => (l.level === 'warn' || l.level === 'error' ? `${l.level}: ${l.text}` : l.text)))
+      if (a.cancelled) throw new Cancelled()
+      if (!p.ok) throw new Error(a.sensitive ? 'The script failed. Its message is not kept, because the connection keeps its data private; run it in a playground to see it' : p.error || 'The script failed')
+      const n = p.valueKind === 'documents' ? (p.value as unknown[]).length : null
+      return n === null ? 'Script finished' : `Script finished: ${fmt(n)} ${n === 1 ? 'document' : 'documents'} returned`
+    } finally {
+      a.cancelJob = null
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Definitions as a file
+  // -------------------------------------------------------------------------
+
+  private async names(): Promise<[NamedConnection[], NamedConnection[]]> {
+    const n = this.o.names
+    return n ? Promise.all([n.connections(), n.sqlConnections()]) : [[], []]
+  }
+
+  async exportTo(ids: string[], path: string): Promise<number> {
+    await this.load()
+    const chosen = ids.length ? this.tasks.filter((t) => ids.includes(t.id)) : this.tasks
+    await writeAtomic(path, writeDefinitions(chosen, ...(await this.names())))
+    return chosen.length
+  }
+
+  async previewImport(path: string): Promise<TaskImportPreview> {
+    return previewDefinitions(await readDefinitionFile(path), ...(await this.names()))
+  }
+
+  async importFrom(path: string, choice: TaskImportChoice): Promise<string[]> {
+    await this.load()
+    const added = readDefinitions(await readDefinitionFile(path), choice, ...(await this.names()))
+    this.tasks.push(...added)
+    await this.save('tasks')
+    this.changed(null)
+    return added.map((t) => t.id)
+  }
+
   private async dispatch(j: TaskJobInput, a: Active): Promise<string> {
     const { transfers, comparisons, migrations, masking, copies } = this.o.runners
-    if (j.kind === 'import' || j.kind === 'sqlImport' || j.kind === 'mask' || j.kind === 'copy') assertJobWritable(j, (connId) => this.o.connections.config(connId))
+    if (j.kind === 'import' || j.kind === 'sqlImport' || j.kind === 'mask' || j.kind === 'copy' || j.kind === 'reschema') assertJobWritable(j, (connId) => this.o.connections.config(connId))
+    if (j.kind === 'export' || j.kind === 'sqlExport' || j.kind === 'mask' || j.kind === 'copy') assertDataStays(j, (connId) => this.o.connections.config(connId))
+    // Comparing alone moves nothing; syncing does.
+    if (j.kind === 'compareSync' && !j.request.dryRun && (j.request.sync.insertMissing || j.request.sync.overwrite !== 'none')) assertDataStays(j, (connId) => this.o.connections.config(connId))
     const tCancel = (id: string): void => transfers.cancel(id)
     switch (j.kind) {
       case 'export':
-        return (await this.job(a, 'Exporting…', () => transfers.startExport(j.request, a.run.taskId), tCancel)).message ?? 'Export finished'
+        return outcome(await this.job(a, 'Exporting…', () => transfers.startExport(j.request, a.run.taskId), tCancel), 'Export finished')
       case 'import':
-        return (await this.job(a, 'Importing…', () => transfers.startImport(j.request), tCancel)).message ?? 'Import finished'
+        return outcome(await this.job(a, 'Importing…', () => transfers.startImport(j.request), tCancel), 'Import finished')
       case 'sqlExport':
-        return (await this.job(a, 'Migrating to SQL…', () => migrations.startToSql(j.request), (id) => migrations.cancel(id))).message ?? 'Migration finished'
+        return outcome(await this.job(a, 'Migrating to SQL…', () => migrations.startToSql(j.request), (id) => migrations.cancel(id)), 'Migration finished')
       case 'sqlImport':
-        return (await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id))).message ?? 'Import finished'
+        return outcome(await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id)), 'Import finished')
       case 'mask':
-        return (await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id))).message ?? 'Masking finished'
-      case 'copy': {
-        // Nobody is there to ask: what the user did not agree to when saving is not done.
-        assertCopyConsent(j.request)
-        const p = await this.job(a, 'Copying…', () => copies.start(j.request), (id) => copies.cancel(id))
-        if (p.problems) throw new Error(`Finished with problems: ${p.message ?? ''}${p.problem ? ` (${p.problem})` : ''}`)
-        return p.message ?? 'Copy finished'
-      }
+        return outcome(await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id)), 'Masking finished')
+      case 'reschema':
+        return outcome(await this.job(a, 'Restructuring…', () => masking.reschemaStart(j.request, { batchSize: j.request.batchSize }), (id) => masking.cancel(id)), 'Restructuring finished')
+      case 'script':
+        return this.script(j.request, a)
+      case 'copy':
+        return outcome(await this.job(a, 'Copying…', () => copies.start(j.request), (id) => copies.cancel(id)), 'Copy finished')
       case 'compareSync': {
         const r = j.request
         const { source, target } = r.compare
@@ -468,10 +718,10 @@ export class TaskService {
           // A chosen pair with one side missing is a failure; without a choice, such collections are left out.
           const failed = rows.filter((x) => x.state === 'error' || (r.set?.pairs && (x.state === 'source' || x.state === 'target')))
           if (r.set && !done.length && !failed.length) throw new Error(`No collection exists in both ${source.db} and ${target.db}`)
-          // The pairs that could be compared are still synced; the run counts as failed.
+          // The pairs that could be compared are still synced; the run ends with problems.
           const finish = (text: string, problems?: number): string => {
-            if (failed.length) throw new Error(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error ?? failed[0].note}). ${text}`)
-            if (problems) throw new Error(text)
+            if (failed.length) throw new Problems(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error ?? failed[0].note}). ${text}`)
+            if (problems) throw new Problems(text)
             return text
           }
           if (!r.sync.insertMissing && !r.sync.deleteExtra && r.sync.overwrite === 'none') return finish(`Compared: ${counts}`)
@@ -493,8 +743,37 @@ export class TaskService {
   }
 }
 
-function assertCopyConsent(r: CopyRequest): void {
-  if (deletesTargetData(r) && !r.destructiveConsent) throw new Error('This copy deletes data of the target on every run. Save it as a task again and confirm that')
+/** Resolves once a run and every run it set off are over. */
+async function settled(a: Active): Promise<void> {
+  await a.promise
+  await Promise.all(a.followers.map(settled))
+}
+
+/** The result line of a job, thrown when part of the job failed. */
+function outcome(p: JobProgress, fallback: string): string {
+  const text = p.message ?? fallback
+  if (!p.problems) return text
+  // Jobs that do not name their first problem have it in the log.
+  const first = p.problem ?? p.log?.find((l) => /fail|error|refused|duplicate|invalid|left out|not in the file|still holds|stored as null/i.test(l) && l !== text)
+  throw new Problems(first && !text.includes(first) ? `${text} (${first})` : text)
+}
+
+/** `deletesText` for a job read from disk, which may be damaged. */
+function deletes(j: TaskJob): string | null {
+  try {
+    return deletesText(j)
+  } catch {
+    return null
+  }
+}
+
+const askFirst = (what: string): string => `Every run ${what}. Edit the task and confirm that first.`
+
+const MAX_DEFINITIONS_BYTES = 20 * 1024 * 1024
+
+async function readDefinitionFile(path: string): Promise<string> {
+  if ((await fs.stat(path)).size > MAX_DEFINITIONS_BYTES) throw new Error('This file is too large for task definitions')
+  return (await fs.readFile(path, 'utf8')).replace(/^\uFEFF/, '')
 }
 
 async function readFile<T>(path: string): Promise<T | null> {
@@ -534,6 +813,13 @@ export function tasksHandlers(s: TaskService): Handlers {
     tasksRunNow: (id) => s.runNow(id),
     tasksCancel: (id) => s.cancel(id),
     tasksRuns: (id) => s.runsOf(id),
-    tasksClearRuns: (id) => s.clearRuns(id)
+    tasksClearRuns: (id) => s.clearRuns(id),
+    tasksRunMany: (ids, o) => s.runMany(ids, o),
+    tasksCancelQueue: () => s.cancelQueue(),
+    tasksPaused: () => s.isPaused(),
+    tasksSetPaused: (paused) => s.setPaused(paused),
+    tasksExportToFile: (ids, path) => s.exportTo(ids, path),
+    tasksPreviewImport: (path) => s.previewImport(path),
+    tasksImport: (path, choice) => s.importFrom(path, choice)
   }
 }

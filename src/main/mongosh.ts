@@ -2,7 +2,7 @@ import { execFile, spawn } from 'child_process'
 import { promises as fs } from 'fs'
 import { homedir, tmpdir } from 'os'
 import { join, posix, win32 } from 'path'
-import { parseUri, buildUri } from '@shared/connection'
+import { parseUri, buildUri, effectiveAuth } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import type { MongoshLaunch, MongoshStatus } from '@shared/api'
 import type { ConnectionManager } from './mongo/manager'
@@ -156,9 +156,11 @@ export function mongoshArgs(cfg: ConnectionConfig, db?: string): { args: string[
     if (cfg.tls.certKeyPassword) notes.push('The TLS key password is not passed to mongosh; it asks for it if the key needs one.')
   }
   if (cfg.auth.mechanism === 'MONGODB-AWS' && cfg.auth.awsSessionToken) notes.push('The AWS session token is not passed; mongosh reads AWS credentials from the environment.')
-  if (cfg.auth.mechanism !== 'none' && cfg.auth.username && !['MONGODB-X509', 'GSSAPI', 'MONGODB-AWS'].includes(cfg.auth.mechanism)) {
+  if (cfg.auth.mechanism !== 'none' && cfg.auth.username && !['MONGODB-X509', 'GSSAPI', 'MONGODB-AWS', 'MONGODB-OIDC'].includes(cfg.auth.mechanism)) {
     notes.push('mongosh asks for the password in the terminal; it is not passed on the command line.')
   }
+  if (effectiveAuth(cfg).mechanism === 'MONGODB-OIDC') notes.push('mongosh signs in on its own; it may open the browser again.')
+  if (cfg.auth.mechanism === 'MONGODB-AWS' && cfg.auth.awsProfile) notes.push(`mongosh reads AWS credentials from the environment: set AWS_PROFILE=${cfg.auth.awsProfile} there.`)
   return { args, notes }
 }
 

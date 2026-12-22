@@ -8,6 +8,7 @@ import type { ShellOp, ShellStartupReport } from '@shared/shellOptions'
 import { Repl } from './repl'
 import { toPlain } from './serialize'
 import { readOnlyClient } from '../mongo/readOnly'
+import { workerOptions } from './token'
 import type { ConfirmAsk, SessionInit, SessionMessage, SessionRequest, ShellExecResult } from './protocol'
 
 const OP_TEXT_MAX = 600
@@ -40,7 +41,7 @@ export async function runSession(init: SessionInit): Promise<void> {
   process.on('unhandledRejection', (e) => report('error', `Unhandled promise rejection: ${(e as Error)?.stack ?? String(e)}`))
   process.on('uncaughtException', (e) => report('error', `Uncaught exception: ${e?.stack ?? String(e)}`))
 
-  const client = new MongoClient(init.uri, init.options)
+  const client = new MongoClient(init.uri, workerOptions(init.options, init.login))
   try {
     await client.connect()
   } catch (e) {
@@ -79,6 +80,7 @@ export async function runSession(init: SessionInit): Promise<void> {
       waiting.delete(m.id)
       return
     }
+    if (m.t === 'token') return
     if (m.t === 'close') {
       void (async () => {
         await repl?.close().catch(() => {})

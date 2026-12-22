@@ -1,7 +1,6 @@
 import { randomUUID } from 'crypto'
 import { join } from 'path'
 import { Worker } from 'worker_threads'
-import { buildUri } from '@shared/connection'
 import { decodeIpc } from '@shared/ipcCodec'
 import type { PlaygroundLog, PlaygroundResult, PlaygroundRunRequest } from '@shared/api'
 import type { Document, MongoClient } from 'mongodb'
@@ -9,6 +8,8 @@ import { clientOptions } from '../mongo/manager'
 import type { ConnectionManager } from '../mongo/manager'
 import type { ExecResult, WorkerInit, WorkerMessage } from './protocol'
 import type { StartupPlan } from './startup'
+import { driverUri, loginHelper } from '../auth/login'
+import { answerToken } from './token'
 
 export function duration(ms: number): string {
   if (ms < 1000) return `${ms} ms`
@@ -111,8 +112,9 @@ export class Playground {
       const cfg = this.mgr.config(req.connId)
       const options = { ...clientOptions(cfg, this.mgr.tunnelFor(req.connId)), appName }
       init = {
-        uri: buildUri(cfg, true),
+        uri: driverUri(cfg),
         options,
+        login: loginHelper(cfg),
         db: req.db,
         code: req.code,
         language: req.language,
@@ -138,8 +140,10 @@ export class Playground {
         if (!r.cancelled) return resolve(r)
         void terminated.then(() => this.stopServerOps(req.connId, appName)).then(() => resolve(r))
       }
+      const token = this.mgr.tokenCallback(req.connId)
       worker.on('message', (m: WorkerMessage) => {
         if (done) return
+        if (m.t === 'token') return answerToken(worker, m, token)
         if (m.t === 'log') {
           logs.push(m.log)
           this.onLog(req.runId, m.log)

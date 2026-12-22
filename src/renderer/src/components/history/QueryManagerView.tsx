@@ -26,9 +26,11 @@ import {
   shellText
 } from './historyActions'
 import type { AnyEntry } from './historyActions'
+import { SharedView } from './SharedView'
+import { shareItem } from './sharing'
 import './history.css'
 
-type Section = 'history' | 'saved'
+type Section = 'history' | 'saved' | 'shared'
 type KindFilter = '' | QueryPayload['kind']
 
 const NO_FOLDER = '\u0000'
@@ -205,6 +207,8 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
   const rename = (q: SavedQueryEntry): Promise<void> => updateSaved(q, { askFolder: false, title: 'Rename Saved Query', confirmLabel: 'Rename' })
   const move = (q: SavedQueryEntry): Promise<void> => updateSaved(q, { askName: false, title: 'Move to Folder', confirmLabel: 'Move' })
 
+  const share = (q: SavedQueryEntry): Promise<boolean> => shareItem({ kind: 'query', name: q.name, group: q.folder, configId: q.configId, db: q.db, coll: q.coll, payload: q.payload })
+
   const rowMenu = (ev: React.MouseEvent, e: AnyEntry): void => {
     setCurrent(e.id)
     const multi = selected.has(e.id) && selected.size > 1
@@ -218,7 +222,8 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
       ...(isSaved(e)
         ? [
             { label: 'Rename…', icon: 'edit', onClick: () => void rename(e) },
-            { label: 'Move to Folder…', icon: 'folder', onClick: () => void move(e) }
+            { label: 'Move to Folder…', icon: 'folder', onClick: () => void move(e) },
+            { label: 'Share…', icon: 'export', onClick: () => void share(e) }
           ]
         : [{ label: 'Save…', icon: 'star', onClick: () => void saveHistory(e) }]),
       { separator: true },
@@ -313,6 +318,9 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
             <Icon name="star" size={13} /> Saved queries
             <span className="qm-count">{saved?.length ?? ''}</span>
           </button>
+          <button className={section === 'shared' ? 'on' : ''} onClick={() => switchSection('shared')}>
+            <Icon name="folder" size={13} /> Shared folder
+          </button>
         </div>
         <span className="spacer" />
         {section === 'history' && (
@@ -320,11 +328,15 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
             <Icon name="trash" size={13} /> Clear history…
           </button>
         )}
-        <button className="btn ghost icon small" title="Refresh" onClick={() => void load()}>
-          <Icon name="refresh" size={14} />
-        </button>
+        {section !== 'shared' && (
+          <button className="btn ghost icon small" title="Refresh" onClick={() => void load()}>
+            <Icon name="refresh" size={14} />
+          </button>
+        )}
       </div>
 
+      {section === 'shared' ? <SharedView tab={tab} active={active} /> : (
+      <>
       <div className="qm-filters">
         <label className="qm-filter">
           <span>Connection</span>
@@ -478,9 +490,12 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
           onSave={(e) => void saveHistory(e)}
           onRename={(q) => void rename(q)}
           onMove={(q) => void move(q)}
+          onShare={(q) => void share(q)}
           onDelete={(e) => void removeIds([e.id])}
         />
       </div>
+      </>
+      )}
     </div>
   )
 }
@@ -515,6 +530,7 @@ function Detail(p: {
   onSave: (e: HistoryEntry) => void
   onRename: (q: SavedQueryEntry) => void
   onMove: (q: SavedQueryEntry) => void
+  onShare: (q: SavedQueryEntry) => void
   onDelete: (e: AnyEntry) => void
 }): ReactElement {
   const e = p.entry
@@ -603,6 +619,9 @@ function Detail(p: {
             </button>
             <button className="btn ghost icon small" title="Move to folder…" onClick={() => p.onMove(e)}>
               <Icon name="folder" size={13} />
+            </button>
+            <button className="btn small" title="Put a copy into the shared folder of your team" onClick={() => p.onShare(e)}>
+              Share…
             </button>
           </>
         ) : (

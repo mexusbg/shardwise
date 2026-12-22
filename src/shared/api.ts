@@ -1,12 +1,15 @@
 import type { Binary } from 'bson'
+import type { DataOrigin } from './sensitive'
 import type { SchemaOptions, SchemaReport } from './schema'
 import type { UpdateInfo } from './updates'
 import type { ValueColors } from './valueColors'
 import type { ConnectionConfig, PromptedSecrets } from './connection'
+import type { ConnectionHelpersApi } from './connectionHelpers'
 import type { CompareApi } from './compareApi'
 import type { MigrationApi } from './migrationApi'
 import type { MaskingApi } from './maskingApi'
 import type { AiApi, AiEvents } from './aiApi'
+import type { SharedApi } from './sharedApi'
 import type { TasksApi, TasksEvents } from './tasksApi'
 import type { ServerApi } from './serverApi'
 import type { ChangeHistoryApi, WriteOptions } from './changeHistoryApi'
@@ -93,6 +96,12 @@ export interface AppSettings {
   connectionManagerOnStart: boolean
   /** Offer to add a MongoDB connection string found on the clipboard (when the window gets focus). */
   clipboardConnections: boolean
+  /** Closing the window leaves Shardwise running with an icon in the tray, so scheduled tasks go on. */
+  keepInTray: boolean
+  /** Start Shardwise when the user signs in to the computer (in the tray when `keepInTray` is on). */
+  startAtSignIn: boolean
+  /** Folder shared with a team (saved queries, scripts, connections); '' = off. */
+  sharedFolder: string
 
   // --- Network (Settings → Network & tools) ---
   /** Outbound proxy for MongoDB, SSH, SQL and HTTPS traffic; a connection can override it. */
@@ -821,7 +830,7 @@ export interface ToolsStatus {
   source?: 'settings' | 'bundled' | 'path' | 'downloaded'
 }
 
-export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi, ReferencesApi {
+export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi, SharedApi, ReferencesApi {
   // settings
   getSettings(): AppSettings
   getSession(): SavedSession | null
@@ -854,7 +863,8 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
    */
   clipboardConnection(): { uri: string; config: ConnectionConfig } | null
   buildUri(c: ConnectionConfig, withPassword: boolean): string
-  testConnection(c: ConnectionConfig): TestResult
+  /** `attemptId` lets `cancelConnect` stop the test. */
+  testConnection(c: ConnectionConfig, attemptId?: string): TestResult
 
   // live connections
   /**
@@ -900,10 +910,11 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   playgroundRun(req: PlaygroundRunRequest): PlaygroundResult
   playgroundCancel(runId: string): void
   readTextFile(path: string): string
-  writeTextFile(path: string, text: string): void
+  /** `origin` as for copyText. */
+  writeTextFile(path: string, text: string, origin?: DataOrigin): void
   /** A file as a binary value (subtype 0); refuses files no document could hold. */
   readBinaryFile(path: string): Binary
-  writeBinaryFile(path: string, data: Binary): void
+  writeBinaryFile(path: string, data: Binary, origin?: DataOrigin): void
 
   // aggregation (phase 2)
   aggregate(connId: string, db: string, coll: string, pipeline: Doc[], opts: AggregateOptions, run?: RunRef): AggregateResult
@@ -967,7 +978,8 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
   // native dialogs / shell
   openFile(o: FileDialogOptions): string[] | null
   saveFile(o: FileDialogOptions): string | null
-  copyText(text: string): void
+  /** `origin`: where the text comes from; the window fills in the connection of the active tab when it is left out. */
+  copyText(text: string, origin?: DataOrigin): void
   /** App version and where its third-party notices live. */
   appInfo(): { version: string; electron: string; node: string; notices: string }
   systemDateFormat(): SystemDateFormat

@@ -1,6 +1,6 @@
 import { existsSync } from 'fs'
 import { join } from 'path'
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
 import type { ApiEvents, ApiMethod, ApiResponse, JobProgress } from '@shared/api'
 import { ISSUES_URL, README_URL } from '@shared/links'
@@ -19,6 +19,7 @@ import { Masking } from './masking/masking'
 import { AiService, AiSettingsStore } from './ai'
 import { McpService, mcpHandlers } from './mcp/service'
 import { flushSync as flushHistory, QueryLibrary } from './history'
+import { Background } from './background'
 import { QuitGuard, RunningJobs } from './quitGuard'
 import { loadWindowState, trackWindowState } from './windowState'
 import { migrateLegacyProfile } from './legacyProfile'
@@ -56,7 +57,8 @@ if (process.platform === 'win32') app.setAppUserModelId('net.fidweb.shardwise')
 /** Every job progress event also feeds the watcher that scheduled tasks wait on. */
 const jobWatcher = new JobWatcher()
 const runningJobs = new RunningJobs()
-const quitGuard = new QuitGuard(app, dialog, runningJobs, () => mainWindow)
+// A question that belongs to a hidden window would not be seen.
+const quitGuard = new QuitGuard(app, dialog, runningJobs, () => (mainWindow?.isVisible() ? mainWindow : null))
 const emitJob = (p: JobProgress): void => {
   jobWatcher.feed(p)
   runningJobs.feed(p)
@@ -64,7 +66,7 @@ const emitJob = (p: JobProgress): void => {
 }
 
 const store = new Store(Store.path(app.getPath('userData')), secretCodec)
-const manager = new ConnectionManager((connId, error) => send('connection:lost', { connId, error }))
+const manager = new ConnectionManager((connId, error) => send('connection:lost', { connId, error }), { fetch: appFetch, openExternal })
 const changes = new ChangeHistory(app.getPath('userData'), manager)
 /** Folder name used by scripts/fetch-tools.ts and electron-builder's `${os}-${arch}`. */
 const toolsTarget = `${process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : 'linux'}-${process.arch}`
@@ -102,6 +104,7 @@ void store.getSettings().then((s) => library.setHistoryLimit(s.historyLimit), ()
 const ai = new AiService({
   secrets: store,
   mongo: (connId) => manager.get(connId),
+  sensitive: (connId) => manager.isSensitive(connId),
   settingsFile: AiSettingsStore.path(app.getPath('userData')),
   emit: (e) => send('ai:stream', e),
   fetch: appFetch
@@ -110,18 +113,30 @@ const tasks = new TaskService({
   userData: app.getPath('userData'),
   connections: manager,
   getConnection: (id) => store.getConnection(id),
-  runners: { transfers, comparisons, migrations, masking, copies },
+  runners: { transfers, comparisons, migrations, masking, copies, playground },
   watcher: jobWatcher,
-  emit: (taskId) => send('tasks:changed', { taskId }),
+  emit: (taskId, wrote) => {
+    send('tasks:changed', { taskId, wrote })
+    void background.update()
+  },
+  names: { connections: () => store.listConnections(), sqlConnections: () => migrations.conns.list() },
   notify: (n) => {
     if (!Notification.isSupported()) return
     const note = new Notification({ title: n.title, body: n.body })
-    note.on('click', () => {
-      mainWindow?.show()
-      mainWindow?.focus()
-    })
+    note.on('click', openWindow)
     note.show()
   }
+})
+const background = new Background({
+  app,
+  tray: () => {
+    const icon = appIcon()
+    if (!icon) throw new Error('the icon file is missing')
+    return new Tray(nativeImage.createFromPath(icon).resize({ width: 16, height: 16, quality: 'best' }))
+  },
+  menu: (items) => Menu.buildFromTemplate(items),
+  openWindow,
+  tasks
 })
 const mcp = new McpService(app.getPath('userData'), secretCodec, manager, () => store.listConnections(), (channel, payload) => {
   mainWindow?.webContents.send('event', channel, encodeIpc(payload))
@@ -196,7 +211,11 @@ function createWindow(): void {
   if (state.maximized) mainWindow.maximize()
   trackWindowState(mainWindow, app.getPath('userData'))
   mainWindow.on('ready-to-show', () => mainWindow?.show())
-  mainWindow.on('close', quitGuard.windowClose)
+  mainWindow.on('close', (e) => {
+    if (!background.hides(e, mainWindow)) quitGuard.windowClose(e)
+  })
+  // Windows is shutting down: nothing may keep the window open.
+  mainWindow.on('session-end', () => background.quits())
   mainWindow.on('closed', () => (mainWindow = null))
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     openExternal(url)
@@ -204,14 +223,26 @@ function createWindow(): void {
   })
   mainWindow.webContents.on('will-prevent-unload', (e) => {
     // preventDefault() here means: close although the page objects.
+    if (mainWindow && !mainWindow.isVisible()) mainWindow.show()
     if (mainWindow && closeAnyway(mainWindow)) e.preventDefault()
-    else quitGuard.calledOff()
+    else {
+      quitGuard.calledOff()
+      background.stays()
+    }
   })
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
+}
+
+/** Shows the window, wherever it is: hidden in the tray, minimized or not there yet. */
+function openWindow(): void {
+  if (!mainWindow) return createWindow()
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
 }
 
 function buildMenu(): void {
@@ -249,12 +280,9 @@ function buildMenu(): void {
 }
 
 app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.focus()
-  }
+  if (app.isReady()) openWindow()
 })
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Proxy (Settings → Network & tools) before anything connects; re-applied on every settings save.
   installProxySupport(store)
   store.onSettingsSaved((s) => void applySessionProxy(s.proxy).catch((e) => console.error('Could not apply the proxy settings:', e)))
@@ -264,7 +292,13 @@ app.whenReady().then(() => {
   mcp.init().catch((e) => console.error('Could not start the MCP server:', e))
   tasks.start().catch((e) => console.error('Could not start the task scheduler:', e))
   buildMenu()
-  createWindow()
+  // A tray icon has to be there before the decision about the window (a start at sign-in shows only the icon).
+  await store.getSettings().then(
+    (s) => background.start(s),
+    (e) => console.error('Could not read the settings:', e)
+  )
+  store.onSettingsSaved((s) => background.changed(s))
+  if (!background.startsHidden(process.argv)) createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -272,9 +306,12 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
-app.on('before-quit', (e) => void quitGuard.beforeQuit(e))
+app.on('before-quit', (e) => {
+  if (!quitGuard.beforeQuit(e)) background.quits()
+})
 // Not in 'before-quit': closing can still be called off there (unsaved scripts), and the app then goes on working.
 app.on('will-quit', () => {
+  background.stop()
   void manager.closeAll()
   transfers.cleanupSync()
   playground.cancelAll()

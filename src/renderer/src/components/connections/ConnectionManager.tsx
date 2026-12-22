@@ -12,6 +12,7 @@ import { byName, byUsage } from '@shared/connectionUsage'
 import { connectionSort, connectionUsage, setConnectionSort } from '../../lib/connectionUsage'
 import type { ConnectionSort } from '../../lib/connectionUsage'
 import { openExportConnections, openImportConnections } from './ConnectionTransfer'
+import { shareItem } from '../history/sharing'
 
 interface Group {
   folder: string
@@ -110,7 +111,7 @@ function Manager({ close }: { close: () => void }): ReactElement {
   }
 
   const copyUri = async (c: ConnectionConfig): Promise<void> => {
-    await api.copyText(await api.buildUri(c, false))
+    await api.copyText(await api.buildUri(c, false), 'app')
     toast('Connection string copied (without password)', 'success')
   }
 
@@ -122,6 +123,7 @@ function Manager({ close }: { close: () => void }): ReactElement {
       { label: 'Edit…', icon: 'edit', shortcut: 'F2', onClick: () => void edit(c) },
       { label: 'Clone', icon: 'duplicate', onClick: () => void clone(c) },
       { label: 'Copy URI', icon: 'link', onClick: () => void copyUri(c) },
+      { label: 'Share…', icon: 'export', onClick: () => void shareItem({ kind: 'connection', configId: c.id }) },
       { label: c.starred ? 'Unstar' : 'Star', icon: 'star', onClick: () => void toggleStarred(c.id) },
       { separator: true },
       { label: 'Delete…', icon: 'trash', danger: true, shortcut: 'Del', onClick: () => void remove(c) }

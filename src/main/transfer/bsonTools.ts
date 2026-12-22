@@ -4,7 +4,7 @@ import { basename, delimiter as PATH_DELIMITER, dirname, join } from 'path'
 import { createGunzip } from 'zlib'
 import { promises as dns } from 'dns'
 import { deserialize, EJSON } from 'bson'
-import { buildUri, parseUri, uriWithoutDatabase } from '@shared/connection'
+import { buildUri, effectiveAuth, parseUri, uriWithoutDatabase } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import type { Doc, ToolsStatus } from '@shared/api'
 import { refreshDnsServers } from '../net/dns'
@@ -199,6 +199,15 @@ export async function firstHost(cfg: ConnectionConfig): Promise<{ host: string; 
   return { host: h.host.replace(/^\[|\]$/g, ''), port: h.port || 27017 }
 }
 
+/** mongodump and mongorestore log in on their own: some logins only work inside Shardwise. */
+export function assertToolsLogin(cfg: ConnectionConfig): void {
+  const a = effectiveAuth(cfg)
+  const flow = a.oidc?.flow ?? 'browser'
+  const other = 'Export to JSON or CSV, or copy the collections, instead.'
+  if (a.mechanism === 'MONGODB-OIDC' && (flow === 'browser' || flow === 'tokenFile')) throw new Error(`mongodump and mongorestore cannot use the sign-in of this connection (${flow === 'browser' ? 'browser' : 'token file'}). ${other}`)
+  if (a.mechanism === 'MONGODB-AWS' && a.awsProfile) throw new Error(`mongodump and mongorestore cannot use an AWS profile. Enter an access key, or: ${other}`)
+}
+
 /**
  * Build connection arguments for mongodump / mongorestore. The URI (with password, without a database: the tools
  * take that from --db / --nsInclude) and the TLS key
@@ -209,6 +218,7 @@ export async function toolConnection(
   opts: { dir: string; localPort?: number; toolVersion?: string }
 ): Promise<string[]> {
   assertToolsVersion(opts.toolVersion)
+  assertToolsLogin(cfg)
   const effective = opts.localPort ? viaLocalPort(cfg, opts.localPort) : cfg
   const file = join(opts.dir, 'tools.yaml')
   await fs.writeFile(file, toolConfigYaml({ uri: uriWithoutDatabase(buildUri(effective, true)), sslPEMKeyPassword: cfg.tls.certKeyPassword }), { mode: 0o600 })

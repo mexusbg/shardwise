@@ -154,7 +154,7 @@ export function KeyboardSettings({ s, setS }: { s: AppSettings; setS: SetS }): R
     try {
       const path = await api.saveFile({ title: 'Export keyboard shortcuts', defaultPath: 'shardwise-keymap.json', filters: [{ name: 'Keymap', extensions: ['json'] }] })
       if (!path) return
-      await api.writeTextFile(path, serializeKeymap(COMMANDS, s.keymap))
+      await api.writeTextFile(path, serializeKeymap(COMMANDS, s.keymap), 'app')
       const n = Object.keys(changed).length
       toast(`Exported ${n} changed shortcut${n === 1 ? '' : 's'}`, 'success')
     } catch (e) {
