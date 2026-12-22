@@ -261,7 +261,7 @@ export class McpBridge {
     let p = this.owned.get(cfg.id)
     if (!p) {
       const config = cfg
-      p = this.mgr.connect(config).then((r) => r.connId)
+      p = this.mgr.connect(config, { unattended: true }).then((r) => r.connId)
       this.owned.set(cfg.id, p)
       p.catch(() => this.owned.delete(config.id))
     }

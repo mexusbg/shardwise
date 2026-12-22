@@ -26,7 +26,7 @@ const MAX_LOG_LINES = 200
 
 /** What the service needs from the connection manager (ConnectionManager satisfies it). */
 export interface TaskConnections {
-  connect(cfg: ConnectionConfig): Promise<ConnectResult>
+  connect(cfg: ConnectionConfig, o?: { unattended?: boolean }): Promise<ConnectResult>
   disconnect(connId: string): Promise<void>
   liveConnections(): { connId: string; configId: string }[]
   config(connId: string): ConnectionConfig
@@ -394,7 +394,7 @@ export class TaskService {
           throw new Error('A saved connection used by this task no longer exists')
         })
         this.step(a, `Connecting to ${cfg.name || 'MongoDB'}…`)
-        const r = await this.o.connections.connect(cfg)
+        const r = await this.o.connections.connect(cfg, { unattended: true })
         opened.push(r.connId)
         conns.set(configId, r.connId)
         if (a.cancelled) throw new Cancelled()

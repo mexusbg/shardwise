@@ -2,6 +2,7 @@ import type { SchemaOptions, SchemaReport } from './schema'
 import type { UpdateInfo } from './updates'
 import type { ValueColors } from './valueColors'
 import type { ConnectionConfig, PromptedSecrets } from './connection'
+import type { ConnectionHelpersApi } from './connectionHelpers'
 import type { CompareApi } from './compareApi'
 import type { MigrationApi } from './migrationApi'
 import type { MaskingApi } from './maskingApi'
@@ -747,7 +748,7 @@ export interface ToolsStatus {
   source?: 'settings' | 'bundled' | 'path' | 'downloaded'
 }
 
-export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi {
+export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi {
   // settings
   getSettings(): AppSettings
   getSession(): SavedSession | null
@@ -780,7 +781,8 @@ export interface Api extends CompareApi, MigrationApi, MaskingApi, AiApi, TasksA
    */
   clipboardConnection(): { uri: string; config: ConnectionConfig } | null
   buildUri(c: ConnectionConfig, withPassword: boolean): string
-  testConnection(c: ConnectionConfig): TestResult
+  /** `attemptId` lets `cancelConnect` stop the test. */
+  testConnection(c: ConnectionConfig, attemptId?: string): TestResult
 
   // live connections
   /**

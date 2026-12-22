@@ -4,7 +4,7 @@ import * as tls from 'tls'
 import { MongoClient } from 'mongodb'
 import type { MongoClientOptions } from 'mongodb'
 import type { Socket } from 'net'
-import { buildUri, parseUri, secretsToAsk } from '@shared/connection'
+import { effectiveAuth, parseUri, secretsToAsk, signsInWithBrowser } from '@shared/connection'
 import { formatHostPort, stripBrackets } from '@shared/proxy'
 import type { Compressor, ConnectionConfig, TlsConfig } from '@shared/connection'
 import type { ConnectResult, ConnectStep, TestResult, TestStep } from '@shared/api'
@@ -14,6 +14,10 @@ import { readOnlyClient, ReadOnlyError } from './readOnly'
 import { refreshDnsServers } from '../net/dns'
 import { connectVia, describeRoute, openProxyBridge, ProxyError, proxyRouter } from '../net/proxy'
 import type { ProxyBridge, Route } from '../net/proxy'
+import { driverUri, explainLoginError, loginHelper, withLogin } from '../auth/login'
+import type { TokenCallback } from '../auth/login'
+import { OidcSession } from '../auth/oidc'
+import type { OidcSessionOptions } from '../auth/oidc'
 
 interface Live {
   client: MongoClient
@@ -21,6 +25,8 @@ interface Live {
   guarded: MongoClient
   tunnel?: Tunnel
   config: ConnectionConfig
+  /** Browser sign-in: its tokens live as long as the connection is open. */
+  oidc?: OidcSession
 }
 
 export interface Opened {
@@ -67,9 +73,6 @@ export function clientOptions(cfg: ConnectionConfig, tunnel?: Tunnel): MongoClie
     if (cfg.tls.certKeyPassword) o.tlsCertificateKeyFilePassword = cfg.tls.certKeyPassword
   }
   if (cfg.options.compressors?.length && cfg.mode !== 'uri') o.compressors = cfg.options.compressors.filter(compressorAvailable)
-  if (cfg.auth.mechanism === 'MONGODB-AWS' && cfg.auth.awsSessionToken) {
-    o.authMechanismProperties = { AWS_SESSION_TOKEN: cfg.auth.awsSessionToken }
-  }
   if (tunnel) {
     o.proxyHost = tunnel.host
     o.proxyPort = tunnel.port
@@ -163,6 +166,8 @@ export interface OpenOptions {
   begin?: (name: string, detail?: string) => void
   /** Aborting closes whatever is open so far and makes the attempt fail with ConnectCancelled. */
   signal?: AbortSignal
+  /** Answers the driver when the connection signs in with the browser. */
+  token?: TokenCallback
 }
 
 /** The servers a connection is opened to, for progress messages ("db1:27017, db2:27017", "cluster0.example.net (SRV)"). */
@@ -219,7 +224,13 @@ export async function openClient(cfg: ConnectionConfig, step: (s: TestStep) => v
     tunnel = bridge
   }
   await checkCancelled(tunnel)
-  const client = new MongoClient(buildUri(cfg, true), clientOptions(cfg, tunnel))
+  let client: MongoClient
+  try {
+    client = new MongoClient(driverUri(cfg), withLogin(clientOptions(cfg, tunnel), loginHelper(cfg), o.token))
+  } catch (e) {
+    await tunnel?.close()
+    throw e
+  }
   // Closing the client makes a connect that is still selecting a server fail at once.
   const onAbort = (): void => void client.close().catch(() => {})
   signal?.addEventListener('abort', onAbort, { once: true })
@@ -230,7 +241,7 @@ export async function openClient(cfg: ConnectionConfig, step: (s: TestStep) => v
     await checkCancelled()
     step({ name: 'Connect', ok: true })
   } catch (e) {
-    const err = signal?.aborted ? new ConnectCancelled() : withProxyCause(e, bridge)
+    const err = signal?.aborted ? new ConnectCancelled() : explainLoginError(withProxyCause(e, bridge))
     step({ name: 'Connect', ok: false, detail: err.message })
     await client.close().catch(() => {})
     await tunnel?.close()
@@ -254,16 +265,58 @@ async function serverInfo(client: MongoClient): Promise<{ version: string; topol
   return { version, topology }
 }
 
+export interface ConnectOptions {
+  /** Gets each stage as it starts and ends. */
+  progress?: (s: ConnectStep) => void
+  /** Aborting stops the attempt (ConnectCancelled). */
+  signal?: AbortSignal
+  /** Nobody is there to sign in (scheduled tasks, MCP clients): the browser is not opened. */
+  unattended?: boolean
+}
+
+/** What a browser sign-in needs from the app. */
+export type SignInDeps = Pick<OidcSessionOptions, 'fetch' | 'openExternal'>
+
 export class ConnectionManager {
   private live = new Map<string, Live>()
 
-  constructor(private onLost: (connId: string, error: string) => void = () => {}) {}
+  constructor(
+    private onLost: (connId: string, error: string) => void = () => {},
+    private signIn?: SignInDeps
+  ) {}
 
-  /** `progress` gets each stage as it starts and ends; aborting `signal` stops the attempt (ConnectCancelled). */
-  async connect(cfg: ConnectionConfig, o: { progress?: (s: ConnectStep) => void; signal?: AbortSignal } = {}): Promise<ConnectResult> {
+  /** The browser sign-in of a connection that uses one. */
+  private oidcSession(cfg: ConnectionConfig, progress: (s: ConnectStep) => void, unattended?: boolean): OidcSession | undefined {
+    if (!signsInWithBrowser(cfg)) return undefined
+    if (unattended) throw new Error(`"${cfg.name}" signs in with the browser; open it in Shardwise and sign in there first.`)
+    if (!this.signIn) throw new Error('Signing in with the browser is not possible here.')
+    const o = effectiveAuth(cfg).oidc
+    return new OidcSession({
+      ...this.signIn,
+      redirectUri: o?.redirectUri,
+      useIdToken: o?.useIdToken,
+      onBrowser: ({ host }) => progress({ name: 'Sign in', state: 'running', detail: `Finish signing in at ${host} in your browser` }),
+      onDone: () => progress({ name: 'Sign in', state: 'ok' })
+    })
+  }
+
+  async connect(cfg: ConnectionConfig, o: ConnectOptions = {}): Promise<ConnectResult> {
     const { progress = () => {}, signal } = o
     const report = (s: TestStep): void => progress({ name: s.name, state: s.ok ? 'ok' : 'failed', detail: s.detail })
-    const { client, tunnel } = await openClient(cfg, report, { signal, begin: (name, detail) => progress({ name, state: 'running', detail }) })
+    const oidc = this.oidcSession(cfg, progress, o.unattended)
+    // Closing the driver's client does not stop a sign-in that waits for the browser.
+    const onCancel = (): void => oidc?.close()
+    signal?.addEventListener('abort', onCancel, { once: true })
+    let opened: Opened
+    try {
+      opened = await openClient(cfg, report, { signal, token: oidc?.callback(), begin: (name, detail) => progress({ name, state: 'running', detail }) })
+    } catch (e) {
+      oidc?.close()
+      throw e
+    } finally {
+      signal?.removeEventListener('abort', onCancel)
+    }
+    const { client, tunnel } = opened
     const connId = randomUUID()
     const onAbort = (): void => void client.close().catch(() => {})
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -272,7 +325,7 @@ export class ConnectionManager {
       const info = await serverInfo(client)
       if (signal?.aborted) throw new ConnectCancelled()
       progress({ name: 'Server info', state: 'ok', detail: `MongoDB ${info.version} · ${info.topology}` })
-      const live: Live = { client, tunnel, config: cfg, guarded: client }
+      const live: Live = { client, tunnel, config: cfg, guarded: client, oidc }
       live.guarded = readOnlyClient(
         client,
         () => live.config.name,
@@ -286,6 +339,7 @@ export class ConnectionManager {
     } catch (e) {
       const err = signal?.aborted ? new ConnectCancelled() : e
       progress({ name: 'Server info', state: 'failed', detail: (err as Error).message })
+      oidc?.close()
       await client.close().catch(() => {})
       await tunnel?.close()
       throw err
@@ -294,12 +348,16 @@ export class ConnectionManager {
     }
   }
 
-  async test(cfg: ConnectionConfig): Promise<TestResult> {
+  async test(cfg: ConnectionConfig, o: ConnectOptions = {}): Promise<TestResult> {
     const steps: TestStep[] = []
     const step = (s: TestStep): void => void steps.push(s)
     let opened: Opened | undefined
+    let oidc: OidcSession | undefined
+    const onCancel = (): void => oidc?.close()
+    o.signal?.addEventListener('abort', onCancel, { once: true })
     try {
-      opened = await openClient(cfg, step)
+      oidc = this.oidcSession(cfg, o.progress ?? (() => {}), o.unattended)
+      opened = await openClient(cfg, step, { signal: o.signal, token: oidc?.callback() })
       await opened.client.db('admin').command({ ping: 1 })
       step({ name: 'Ping', ok: true })
       const info = await serverInfo(opened.client)
@@ -314,6 +372,8 @@ export class ConnectionManager {
     } catch (e) {
       return { ok: false, steps, error: (e as Error).message }
     } finally {
+      o.signal?.removeEventListener('abort', onCancel)
+      oidc?.close()
       await opened?.client.close().catch(() => {})
       await opened?.tunnel?.close()
     }
@@ -330,6 +390,11 @@ export class ConnectionManager {
     const l = this.live.get(connId)
     if (!l) throw new Error('Not connected (the connection was closed)')
     return l.config
+  }
+
+  /** Answers the token requests of one more client of this connection (a shell or script worker). */
+  tokenCallback(connId: string): TokenCallback | undefined {
+    return this.live.get(connId)?.oidc?.callback()
   }
 
   isReadOnly(connId: string): boolean {
@@ -368,6 +433,7 @@ export class ConnectionManager {
     const l = this.live.get(connId)
     if (!l) return
     this.live.delete(connId)
+    l.oidc?.close()
     await l.client.close().catch(() => {})
     await l.tunnel?.close()
   }

@@ -1,7 +1,6 @@
 import { randomUUID } from 'crypto'
 import { join } from 'path'
 import { Worker } from 'worker_threads'
-import { buildUri } from '@shared/connection'
 import { decodeIpc } from '@shared/ipcCodec'
 import type { PlaygroundLog } from '@shared/api'
 import type { ShellResult } from '@shared/shell'
@@ -12,6 +11,8 @@ import type { SessionInit, SessionMessage, SessionRequest, ShellExecResult } fro
 import type { StartupScript } from './core'
 import type { StartupPlan } from './startup'
 import { duration, stopServerOps } from './runner'
+import { driverUri, loginHelper } from '../auth/login'
+import { answerToken } from './token'
 
 interface Pending {
   id: number
@@ -139,8 +140,9 @@ export class ShellSessions {
     const appName = s.appName
     const init: SessionInit = {
       mode: 'session',
-      uri: buildUri(cfg, true),
+      uri: driverUri(cfg),
       options: { ...clientOptions(cfg, this.mgr.tunnelFor(s.connId)), appName },
+      login: loginHelper(cfg),
       db: s.db,
       readOnly: cfg.readOnly ? cfg.name : undefined,
       startup: startup.length ? startup : undefined
@@ -148,6 +150,7 @@ export class ShellSessions {
     const worker = new Worker(this.workerPath, { workerData: init, name: `shell ${s.id}` })
     s.worker = worker
     const current = (): boolean => s.worker === worker
+    const token = this.mgr.tokenCallback(s.connId)
     return new Promise<ShellStartupReport[] | undefined>((resolve, reject) => {
       let started = false
       const timer =
@@ -162,6 +165,9 @@ export class ShellSessions {
       worker.on('message', (m: SessionMessage) => {
         if (!current()) return
         switch (m.t) {
+          case 'token':
+            answerToken(worker, m, token)
+            break
           case 'ready':
             started = true
             clearTimeout(timer)

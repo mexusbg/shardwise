@@ -64,7 +64,7 @@ const emitJob = (p: JobProgress): void => {
 }
 
 const store = new Store(Store.path(app.getPath('userData')), secretCodec)
-const manager = new ConnectionManager((connId, error) => send('connection:lost', { connId, error }))
+const manager = new ConnectionManager((connId, error) => send('connection:lost', { connId, error }), { fetch: appFetch, openExternal })
 const changes = new ChangeHistory(app.getPath('userData'), manager)
 /** Folder name used by scripts/fetch-tools.ts and electron-builder's `${os}-${arch}`. */
 const toolsTarget = `${process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : 'linux'}-${process.arch}`

@@ -33,6 +33,7 @@ import { aiHandlers } from './ai'
 import type { AiService } from './ai'
 import { tasksHandlers } from './tasks/service'
 import { serverHandlers } from './server/handlers'
+import { connectionHelpersHandlers } from './mongo/topology'
 import { changeHistoryHandlers } from './changes/handlers'
 import type { ChangeHistory } from './changes/store'
 import { copyHandlers } from './copy/copy'
@@ -140,7 +141,16 @@ export function createApi(
     },
     parseUri: (uri, base) => parseUri(uri, base),
     buildUri: (c, withPassword) => buildUri(c, withPassword),
-    testConnection: (c) => mgr.test(c),
+    testConnection: async (c, attemptId) => {
+      if (!attemptId) return mgr.test(c)
+      const ctl = new AbortController()
+      attempts.set(attemptId, ctl)
+      try {
+        return await mgr.test(c, { signal: ctl.signal })
+      } finally {
+        attempts.delete(attemptId)
+      }
+    },
 
     connect: async (id, secrets, attemptId) => {
       if (!attemptId) return mgr.connect(withSecrets(await store.getConnection(id), secrets))
@@ -279,6 +289,7 @@ export function createApi(
       gridfs.cancel(jobId)
     },
     ...serverHandlers(mgr),
+    ...connectionHelpersHandlers(),
     ...compareHandlers(comparisons),
     ...migrationsApi,
     migrationStartFromSql: (req) => {

@@ -11,6 +11,7 @@ const LABELS: Record<string, string> = {
   Proxy: 'Reach the proxy',
   'SSH tunnel': 'Open the SSH tunnel',
   Connect: 'Connect to the server',
+  'Sign in': 'Sign in with the browser',
   'Server info': 'Read the server version',
   Databases: 'Load the databases'
 }
@@ -50,7 +51,8 @@ function AttemptCard({ a }: { a: ConnectAttempt }): ReactElement {
   const current = stages.find((s) => s.state === 'running')
   const elapsed = now - a.startedAt
   const timeout = cfg?.options.serverSelectionTimeoutMS || DEFAULT_SELECTION_TIMEOUT
-  const slow = running && current?.name === 'Connect' && elapsed > 4000
+  const signingIn = stages.some((s) => s.name === 'Sign in' && s.state === 'running')
+  const slow = running && !signingIn && current?.name === 'Connect' && elapsed > 4000
 
   const retry = (): void => {
     endAttempt(a.id)
@@ -101,6 +103,7 @@ function AttemptCard({ a }: { a: ConnectAttempt }): ReactElement {
         ))}
       </ol>
       {slow && <div className="cnp-hint faint">Waiting for the server to answer. Gives up after {Math.round(timeout / 1000)} s.</div>}
+      {running && signingIn && <div className="cnp-hint faint">Come back here when the browser says you are signed in. Shardwise waits up to 5 minutes.</div>}
       {!running && a.error && <div className="notice error cnp-error selectable">{a.error}</div>}
       <div className="cnp-foot">
         <span className="faint cnp-elapsed">{running ? elapsedText(elapsed) : ''}</span>

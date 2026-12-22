@@ -1,18 +1,21 @@
-import { useEffect, useState } from 'react'
-import type { ReactElement, ReactNode } from 'react'
-import { AUTH_LABELS, AUTH_WITH_PASSWORD, buildUri, COMPRESSORS, parseDbList, READ_CONCERN_LEVELS, secretsToAsk, withSecrets } from '@shared/connection'
-import type { AuthMechanism, ConnectionConfig, ReadConcernLevel } from '@shared/connection'
+import { useEffect, useRef, useState } from 'react'
+import type { ReactElement } from 'react'
+import { buildUri, COMPRESSORS, parseDbList, READ_CONCERN_LEVELS, secretsToAsk, signsInWithBrowser, withSecrets } from '@shared/connection'
+import type { ConnectionConfig, ReadConcernLevel } from '@shared/connection'
 import type { TestResult } from '@shared/api'
 import { api } from '../../lib/api'
 import { errorText, useStore } from '../../state/store'
-import { useFieldLabel } from '../../lib/fieldLabel'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
 import { changesApi } from '../changes/changesClient'
 import { askSecrets } from './askSecrets'
+import { AuthTab } from './AuthTab'
+import { Field, FilePicker } from './fields'
+import { ServerHelpers } from './ServerHelpers'
 import { ConnectionProxyTab } from '../network/ConnectionProxyTab'
 import { CollationForm } from '../collation/CollationPicker'
 import { collationLabel } from '@shared/collation'
+import './connections.css'
 
 type TabId = 'server' | 'auth' | 'tls' | 'ssh' | 'proxy' | 'driver' | 'behavior' | 'advanced'
 
@@ -26,37 +29,6 @@ const COLORS: [string, string][] = [
   ['#bf8700', 'Yellow'],
   ['#0aa198', 'Teal']
 ]
-
-function Field({ label, children, top }: { label: string; children: ReactNode; top?: boolean }): ReactElement {
-  const { box, labelId, onLabelClick } = useFieldLabel<HTMLDivElement>()
-  return (
-    <div className={`field ${top ? 'top' : ''}`}>
-      <label id={labelId} onClick={onLabelClick}>
-        {label}
-      </label>
-      <div className="row" ref={box}>
-        {children}
-      </div>
-    </div>
-  )
-}
-
-function FilePicker({ value, onChange, filters, placeholder }: { value?: string; onChange: (v: string) => void; filters?: { name: string; extensions: string[] }[]; placeholder?: string }): ReactElement {
-  return (
-    <>
-      <input className="input grow" value={value ?? ''} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-      <button
-        className="btn"
-        onClick={async () => {
-          const r = await api.openFile({ filters })
-          if (r?.[0]) onChange(r[0])
-        }}
-      >
-        Browse…
-      </button>
-    </>
-  )
-}
 
 /** '' → undefined, otherwise a non-negative number (undefined for invalid input). */
 const numIn = (v: string): number | undefined => {
@@ -162,6 +134,7 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
   const [uriError, setUriError] = useState<string | null>(null)
   const [test, setTest] = useState<TestResult | 'running' | null>(null)
   const [saving, setSaving] = useState(false)
+  const testId = useRef<string | null>(null)
   const settings = useStore((s) => s.settings)
   const [globalHistory, setGlobalHistory] = useState<boolean | null>(null)
   const [dbText, setDbText] = useState((initial.databases?.names ?? []).join('\n'))
@@ -216,13 +189,32 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
   const runTest = async (): Promise<void> => {
     const secrets = await askSecrets(c)
     if (!secrets) return
+    const id = `test-${Date.now().toString(36)}`
+    testId.current = id
     setTest('running')
     try {
-      setTest(await api.testConnection(withSecrets(c, secrets)))
+      const r = await api.testConnection(withSecrets(c, secrets), id)
+      if (testId.current === id) setTest(r)
     } catch (e) {
-      setTest({ ok: false, steps: [], error: errorText(e) })
+      if (testId.current === id) setTest({ ok: false, steps: [], error: errorText(e) })
+    } finally {
+      if (testId.current === id) testId.current = null
     }
   }
+
+  const stopTest = (): void => {
+    const id = testId.current
+    testId.current = null
+    setTest(null)
+    if (id) void api.cancelConnect(id).catch(() => {})
+  }
+  // A test may wait minutes for the browser: closing the editor ends it.
+  useEffect(
+    () => () => {
+      if (testId.current) void api.cancelConnect(testId.current).catch(() => {})
+    },
+    []
+  )
 
   const save = async (thenConnect = false): Promise<void> => {
     setSaving(true)
@@ -236,8 +228,6 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
     }
   }
 
-  const needsPassword = AUTH_WITH_PASSWORD.includes(c.auth.mechanism)
-  const needsUser = c.auth.mechanism !== 'none'
   const o = c.options
   const rpPrimary = (o.readPreference ?? 'primary') === 'primary'
   const sshSecret = secretsToAsk({ ...c, ssh: { ...c.ssh, enabled: true, askPassword: true } }).ssh
@@ -257,9 +247,15 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
       width={760}
       footer={
         <>
-          <button className="btn" onClick={runTest} disabled={test === 'running'}>
-            <Icon name="plug" /> Test connection
-          </button>
+          {test === 'running' ? (
+            <button className="btn" onClick={stopTest}>
+              <Icon name="close" /> Stop the test
+            </button>
+          ) : (
+            <button className="btn" onClick={runTest}>
+              <Icon name="plug" /> Test connection
+            </button>
+          )}
           <span className="spacer" />
           <button className="btn" onClick={() => onDone(null)}>
             Cancel
@@ -423,6 +419,7 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
                 <input className="input grow mono" value={c.replicaSet ?? ''} placeholder="rs0 (optional)" onChange={(e) => patch({ replicaSet: e.target.value || undefined })} />
               </Field>
             )}
+            <ServerHelpers c={c} onUse={setC} />
             {c.mode === 'uri' && (
               <Field label="Connection string" top>
                 <textarea className="input grow mono" rows={4} value={c.uri ?? ''} onChange={(e) => patch({ uri: e.target.value })} placeholder="mongodb://…" />
@@ -444,73 +441,7 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
           </>
         )}
 
-        {tab === 'auth' && (
-          <>
-            <Field label="Mechanism">
-              <select className="select grow" value={c.auth.mechanism} onChange={(e) => patchAuth({ mechanism: e.target.value as AuthMechanism })}>
-                {(Object.keys(AUTH_LABELS) as AuthMechanism[]).map((m) => (
-                  <option key={m} value={m}>
-                    {AUTH_LABELS[m]}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            {needsUser && (
-              <Field label={c.auth.mechanism === 'MONGODB-AWS' ? 'Access key ID' : c.auth.mechanism === 'GSSAPI' ? 'Principal' : 'Username'}>
-                <input
-                  className="input grow"
-                  value={c.auth.username ?? ''}
-                  placeholder={c.auth.mechanism === 'MONGODB-X509' || c.auth.mechanism === 'MONGODB-AWS' ? 'optional' : ''}
-                  onChange={(e) => patchAuth({ username: e.target.value || undefined })}
-                />
-              </Field>
-            )}
-            {c.auth.mechanism === 'MONGODB-AWS' && (
-              <Field label="Secret access key">
-                <input className="input grow" type="password" value={c.auth.password ?? ''} onChange={(e) => patchAuth({ password: e.target.value || undefined })} />
-              </Field>
-            )}
-            {needsPassword && (
-              <Field label="Password">
-                {c.auth.askPassword ? (
-                  <span className="faint grow">{ASKED}</span>
-                ) : (
-                  <input className="input grow" type="password" value={c.auth.password ?? ''} onChange={(e) => patchAuth({ password: e.target.value || undefined })} />
-                )}
-              </Field>
-            )}
-            {needsPassword && c.mode !== 'uri' && (
-              <Field label="">
-                <label className="check" title="The password is not stored; Shardwise asks for it on every connect, including when a session is restored">
-                  <input type="checkbox" checked={!!c.auth.askPassword} onChange={(e) => patchAuth(e.target.checked ? { askPassword: true, password: undefined } : { askPassword: undefined })} />
-                  Ask for the password each time I connect
-                </label>
-              </Field>
-            )}
-            {c.auth.mechanism === 'MONGODB-AWS' && (
-              <Field label="Session token">
-                <input className="input grow" type="password" value={c.auth.awsSessionToken ?? ''} placeholder="optional" onChange={(e) => patchAuth({ awsSessionToken: e.target.value || undefined })} />
-              </Field>
-            )}
-            {c.auth.mechanism === 'GSSAPI' && (
-              <Field label="Service name">
-                <input className="input grow" value={c.auth.gssapiServiceName ?? ''} placeholder="mongodb" onChange={(e) => patchAuth({ gssapiServiceName: e.target.value || undefined })} />
-              </Field>
-            )}
-            {needsUser && (
-              <Field label="Authentication DB">
-                <input
-                  className="input grow"
-                  value={c.auth.authSource ?? ''}
-                  placeholder={['MONGODB-X509', 'GSSAPI', 'MONGODB-AWS', 'PLAIN'].includes(c.auth.mechanism) ? '$external' : 'admin'}
-                  onChange={(e) => patchAuth({ authSource: e.target.value || undefined })}
-                />
-              </Field>
-            )}
-            {c.auth.mechanism === 'MONGODB-X509' && <div className="notice">X.509 uses the client certificate from the SSL / TLS tab.</div>}
-            {c.auth.mechanism === 'MONGODB-AWS' && <div className="notice">Leave the keys empty to use credentials from the environment, AWS profile or instance role.</div>}
-          </>
-        )}
+        {tab === 'auth' && <AuthTab c={c} patch={patchAuth} />}
 
         {tab === 'tls' && (
           <>
@@ -853,7 +784,7 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
       {test && (
         <div role="status" className={`notice ${test !== 'running' && !test.ok ? 'error' : ''}`} style={{ marginTop: 12, background: test !== 'running' && test.ok ? 'var(--bg-2)' : undefined }}>
           {test === 'running' ? (
-            'Testing connection…'
+            signsInWithBrowser(c) ? 'Testing connection… Finish signing in with your browser.' : 'Testing connection…'
           ) : (
             <>
               <b>{test.ok ? 'Connection successful' : 'Connection failed'}</b>
