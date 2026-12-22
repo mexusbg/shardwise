@@ -1,5 +1,5 @@
 import type { ExportRequest, ImportRequest } from './api'
-import type { CompareRequest, CompareSide, SyncRequest } from './compareApi'
+import type { CollectionPair, CompareRequest, CompareSide, SyncOptions } from './compareApi'
 import type { FromSqlRequest, ToSqlRequest } from './migrationApi'
 import type { MaskRequest, MaskSource, MaskTarget } from './maskingApi'
 
@@ -38,7 +38,13 @@ export interface TaskNotify {
   failure: boolean
 }
 
-export type SyncOptions = Omit<SyncRequest, 'compareJobId'>
+export type { SyncOptions } from './compareApi'
+
+/** Compare & sync of several collections: the sides name the databases only (`coll` is empty). */
+export interface CompareSyncSet {
+  /** Missing = every collection that both databases have when the task runs. */
+  pairs?: CollectionPair[]
+}
 
 type WithConfig<T> = Omit<T, 'connId'> & { configId: string }
 
@@ -49,6 +55,7 @@ export interface CompareSyncRequest {
   sync: SyncOptions
   /** Compare and compute the sync plan without writing. */
   dryRun: boolean
+  set?: CompareSyncSet
 }
 
 export type TaskJobInput =
@@ -67,6 +74,7 @@ export interface SavedCompareSync {
   compare: Omit<CompareRequest, 'source' | 'target'> & { source: SavedCompareSide; target: SavedCompareSide }
   sync: SyncOptions
   dryRun: boolean
+  set?: CompareSyncSet
 }
 
 export type SavedMaskTarget = Exclude<MaskTarget, { kind: 'collection' }> | WithConfig<Extract<MaskTarget, { kind: 'collection' }>>

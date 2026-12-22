@@ -600,8 +600,9 @@ export const openSchemaTab = (connId: string, db: string, coll: string): string 
 
 export const openSqlTab = (connId: string, db: string, coll?: string): string => openToolTab({ kind: 'sql', connId, db, coll, title: 'SQL Query', icon: 'sql' })
 
-export const openCompareTab = (connId: string, db: string, coll: string): string =>
-  openToolTab({ kind: 'compare', connId, db, coll, title: `${coll} · Diff`, icon: 'compare' })
+/** Without a collection: the database against another one. */
+export const openCompareTab = (connId: string, db: string, coll?: string): string =>
+  openToolTab({ kind: 'compare', connId, db, coll, title: `${coll ?? db} · Diff & Sync`, icon: 'compare' })
 
 /** SQL ⇄ MongoDB migration. `init.direction` preselects 'toSql' or 'fromSql'. */
 export const openMigrationTab = (connId: string, db: string, init?: { direction: 'toSql' | 'fromSql'; collections?: string[] }): string =>

@@ -55,10 +55,11 @@ function describe(t: TaskInfo): string {
       return `${fileName(r.source)} → ${r.db}${r.collection ? `.${r.collection}` : ''}${r.dropFirst ? ' · drop first' : ''}`
     }
     case 'compareSync': {
-      const { compare: c, sync, dryRun } = t.request
+      const { compare: c, sync, dryRun, set } = t.request
+      const name = (s: { db: string; coll: string }): string => (set ? `${s.db} (${set.pairs ? `${set.pairs.length} collection${set.pairs.length === 1 ? '' : 's'}` : 'all collections'})` : `${s.db}.${s.coll}`)
       const s2t = sync.direction === 'sourceToTarget'
       const actions = [sync.insertMissing && 'insert', sync.overwrite !== 'none' && 'overwrite', sync.deleteExtra && 'delete'].filter(Boolean).join(' + ')
-      return `${c.source.db}.${c.source.coll} ${s2t ? '→' : '←'} ${c.target.db}.${c.target.coll} · ${dryRun ? 'dry run' : actions || 'compare only'}`
+      return `${name(c.source)} ${s2t ? '→' : '←'} ${name(c.target)} · ${dryRun ? 'dry run' : actions || 'compare only'}`
     }
     case 'sqlExport': {
       const r = t.request

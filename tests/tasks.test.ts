@@ -585,5 +585,38 @@ describe('task service (MongoDB)', () => {
     await svc.runNow(real.id)
     await svc.idle()
     expect((await svc.runsOf(real.id))[0].summary).toMatch(/^Already in sync/)
+
+    // A document the target refuses makes the run fail, also when others were written.
+    await client.db('shop').collection('copy').deleteMany({ n: { $gte: 8 } })
+    await client.db('shop').command({ collMod: 'copy', validator: { n: { $ne: 9 } } })
+    await svc.runNow(real.id)
+    await svc.idle()
+    expect((await svc.runsOf(real.id))[0]).toMatchObject({ status: 'error', summary: expect.stringMatching(/refused by the server/) })
+    await client.db('shop').command({ collMod: 'copy', validator: {} })
+  })
+
+  it('compare & sync task for several collections', async () => {
+    const { connId } = await mgr.connect(cfg)
+    for (const c of ['one', 'two']) await client.db('shop').collection(c).insertMany([{ n: 1 }, { n: 2 }])
+    await client.db('shop2').createCollection('one')
+    await client.db('shop2').createCollection('two')
+    const side = (db: string): { connId: string; db: string; coll: string; filter: {} } => ({ connId, db, coll: '', filter: {} })
+    const job: TaskJobInput = {
+      kind: 'compareSync',
+      request: {
+        compare: { source: side('shop'), target: side('shop2'), key: '_id', fields: { mode: 'all', paths: [] }, ignore: [], sample: 0, options: {} },
+        sync: { direction: 'sourceToTarget', insertMissing: true, deleteExtra: false, overwrite: 'none' },
+        dryRun: false,
+        set: {}
+      }
+    }
+    const t = await svc.create({ schedule: { kind: 'none' }, enabled: true, catchUp: 'skip', notify: { success: false, failure: false }, name: 'set', job })
+    await svc.runNow(t.id)
+    await svc.idle()
+    const [run] = await svc.runsOf(t.id)
+    expect(run.status, run.summary).toBe('success')
+    expect(run.summary).toMatch(/Synced 2 collections: 4 inserted/)
+    expect(await client.db('shop2').collection('one').countDocuments()).toBe(2)
+    expect((await client.db('shop2').listCollections().toArray()).map((c) => c.name).sort()).toEqual(['one', 'two'])
   })
 })

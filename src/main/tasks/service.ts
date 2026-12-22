@@ -5,7 +5,6 @@ import type { ConnectResult, JobProgress } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
 import { advanceSchedule, nextRunAfter, validateSchedule } from '@shared/taskSchedule'
-import type { SyncRequest } from '@shared/compareApi'
 import type { Task, TaskCreate, TaskInfo, TaskJob, TaskJobInput, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
 import type { Transfers } from '../transfer/jobs'
 import type { Comparisons } from '../compare/compare'
@@ -31,7 +30,7 @@ export interface TaskConnections {
 
 export interface TaskRunners {
   transfers: Pick<Transfers, 'startExport' | 'startImport' | 'cancel'>
-  comparisons: Pick<Comparisons, 'start' | 'summary' | 'plan' | 'startSync' | 'cancel' | 'dispose'>
+  comparisons: Pick<Comparisons, 'start' | 'summary' | 'plan' | 'startSync' | 'startSet' | 'setSummary' | 'setPlan' | 'startSetSync' | 'cancel' | 'dispose'>
   migrations: Pick<Migrations, 'startToSql' | 'startFromSql' | 'cancel'>
   masking: Pick<Masking, 'start' | 'cancel'>
 }
@@ -434,21 +433,42 @@ export class TaskService {
         return (await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id))).message ?? 'Masking finished'
       case 'compareSync': {
         const r = j.request
+        const { source, target } = r.compare
         const cCancel = (id: string): void => comparisons.cancel(id)
-        const cmp = await this.job(a, 'Comparing…', () => comparisons.start(r.compare), cCancel)
+        const { source: _s, target: _t, ...base } = r.compare
+        const cmp = await this.job(
+          a,
+          'Comparing…',
+          () => (r.set ? comparisons.startSet({ source: { connId: source.connId, db: source.db }, target: { connId: target.connId, db: target.db }, pairs: r.set.pairs, base }) : comparisons.start(r.compare)),
+          cCancel
+        )
         try {
-          const s = comparisons.summary(cmp.jobId)
-          const counts = `${fmt(s.different)} different, ${fmt(s.onlySource)} only in source, ${fmt(s.onlyTarget)} only in target, ${fmt(s.identical)} identical`
+          const rows = r.set ? comparisons.setSummary(cmp.jobId).rows : []
+          const done = r.set ? rows.filter((x) => x.state === 'done') : [{ jobId: cmp.jobId, counts: comparisons.summary(cmp.jobId) }]
+          const jobIds = done.map((x) => x.jobId!)
+          const s = { different: 0, onlySource: 0, onlyTarget: 0, identical: 0, unpaired: 0 }
+          for (const x of done) for (const k of Object.keys(s) as (keyof typeof s)[]) s[k] += x.counts![k]
+          const counts = `${fmt(s.different)} different, ${fmt(s.onlySource)} only in source, ${fmt(s.onlyTarget)} only in target, ${fmt(s.identical)} identical${s.unpaired ? `, ${fmt(s.unpaired)} groups not paired` : ''}`
           a.log.push(`Compared: ${counts}`)
-          const req: SyncRequest = { ...r.sync, compareJobId: cmp.jobId }
-          if (!req.insertMissing && !req.deleteExtra && req.overwrite === 'none') return `Compared: ${counts}`
-          const plan = await comparisons.plan(req)
-          const planText = `${fmt(plan.inserts)} inserts, ${fmt(plan.updates)} overwrites, ${fmt(plan.deletes)} deletes`
-          a.log.push(`Sync plan: ${planText}${plan.truncated ? ` (only the first ${fmt(plan.cap)} per category)` : ''}`)
-          if (r.dryRun) return `Dry run: ${planText}; nothing written (${counts})`
-          if (!plan.inserts && !plan.updates && !plan.deletes) return `Already in sync (${counts})`
-          const sync = await this.job(a, 'Syncing…', () => comparisons.startSync(req), cCancel)
-          return sync.message ?? `Synced: ${planText}`
+          for (const x of rows) if (x.state === 'source' || x.state === 'target') a.log.push(`Only in the ${x.state}: ${x.source ?? x.target} (not synced; use Copy for whole collections)`)
+          const failed = rows.filter((x) => x.state === 'error')
+          // The pairs that could be compared are still synced; the run counts as failed.
+          const finish = (text: string, problems?: number): string => {
+            if (failed.length) throw new Error(`${failed.length} of ${rows.length} pairs could not be compared (${failed[0].source ?? failed[0].target}: ${failed[0].error}). ${text}`)
+            if (problems) throw new Error(text)
+            return text
+          }
+          if (!r.sync.insertMissing && !r.sync.deleteExtra && r.sync.overwrite === 'none') return finish(`Compared: ${counts}`)
+          const plans = r.set ? await comparisons.setPlan({ ...r.sync, setJobId: cmp.jobId, jobIds }) : [await comparisons.plan({ ...r.sync, compareJobId: cmp.jobId })]
+          const sum = (k: 'inserts' | 'updates' | 'deletes'): number => plans.reduce((n, p) => n + p[k], 0)
+          const planText = `${fmt(sum('inserts'))} inserts, ${fmt(sum('updates'))} overwrites, ${fmt(sum('deletes'))} deletes`
+          a.log.push(`Sync plan: ${planText}`)
+          if (r.dryRun) return finish(`Dry run: ${planText}; nothing written (${counts})`)
+          const todo = plans.flatMap((p, i) => (p.inserts || p.updates || p.deletes ? [jobIds[i]] : []))
+          if (!todo.length) return finish(`Already in sync (${counts})`)
+          const sync = await this.job(a, 'Syncing…', () => (r.set ? comparisons.startSetSync({ ...r.sync, setJobId: cmp.jobId, jobIds: todo }) : comparisons.startSync({ ...r.sync, compareJobId: cmp.jobId })), cCancel)
+          // Documents were refused or changed in between: the run must not look like a success.
+          return finish(sync.message ?? `Synced: ${planText}`, sync.problems)
         } finally {
           comparisons.dispose(cmp.jobId)
         }
