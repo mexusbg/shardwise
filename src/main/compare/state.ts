@@ -1,5 +1,6 @@
 import type { Collection, Document, MongoClient } from 'mongodb'
 import type { CompareCategory, CompareEntry, CompareListFilter, CompareRequest, CompareSide, CompareSummary, CompareValue, SyncCategory, SyncResult } from '@shared/compareApi'
+import type { Present } from './present'
 import { fieldsOf, hasOdd, isContainer, oddText, own, toValue, valText } from './raw'
 import type { Val } from './raw'
 import { Names } from './rename'
@@ -51,6 +52,10 @@ export class CompareState {
   readonly started = Date.now()
   /** A sync or an edit is writing. */
   busy = false
+  /** The two collections as found when the comparison started. */
+  present?: Record<Side, Present>
+  private uses = 0
+  private gone = false
   /** Set this pair belongs to. */
   setId?: string
   private readonly file
@@ -102,8 +107,36 @@ export class CompareState {
     return this.fields[which].map((f) => splitPath(f).map((s) => Buffer.from(s)))
   }
 
-  dispose(): Promise<void> {
-    return this.pool.release(this.file, Object.values(this.lists).flatMap((l) => l.chunks))
+  /** Keeps the records until the returned function is called, also when the comparison is closed meanwhile. */
+  hold(): () => void {
+    this.uses++
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      this.uses--
+      if (this.gone && !this.uses) this.free()
+    }
+  }
+
+  async using<R>(run: () => Promise<R>): Promise<R> {
+    const release = this.hold()
+    try {
+      return await run()
+    } finally {
+      release()
+    }
+  }
+
+  /** Frees the records, at the end of the last job that uses them. */
+  dispose(): void {
+    if (this.gone) return
+    this.gone = true
+    if (!this.uses) this.free()
+  }
+
+  private free(): void {
+    void this.pool.release(this.file, Object.values(this.lists).flatMap((l) => l.chunks)).catch(() => {})
   }
 
   // -------------------------------------------------------------------------

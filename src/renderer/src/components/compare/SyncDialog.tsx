@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
-import type { ComparePairRow, CompareSetSummary, CompareSummary, SyncDirection, SyncOptions, SyncPlan } from '@shared/compareApi'
+import type { ComparePairRow, CompareSetSummary, CompareSummary, SetSyncRequest, SyncDirection, SyncOptions, SyncPlan, SyncRequest } from '@shared/compareApi'
 import { pickOf, tickedCount, totalTicked } from '@shared/compareSelection'
 import type { Selections } from '@shared/compareSelection'
+import { confirmedOf, planFor } from '@shared/compareSync'
+import type { HeldPlan } from '@shared/compareSync'
 import { connName, errorText, isConnReadOnly, READ_ONLY_HINT } from '../../state/store'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
@@ -19,6 +21,7 @@ function ConfirmText({ plans, overwrite, bypass }: { plans: SyncPlan[]; overwrit
   const [ins, upd, del] = [total(plans, 'inserts'), total(plans, 'updates'), total(plans, 'deletes')]
   const { into, from } = plans[0]
   const many = plans.length > 1
+  const emptied = plans.filter((p) => p.fromEmpty && p.deletes)
   return (
     <>
       <div>
@@ -41,6 +44,11 @@ function ConfirmText({ plans, overwrite, bypass }: { plans: SyncPlan[]; overwrit
           </li>
         )}
       </ul>
+      {emptied.length > 0 && (
+        <div className="notice error">
+          <b>{emptied.length === 1 ? `${emptied[0].from.db}.${emptied[0].from.coll} has no documents to give.` : `${fmt(emptied.length)} collections have no documents to give: ${emptied.map((p) => p.from.coll).join(', ')}.`}</b> Everything that was compared on the receiving side is deleted. Check first that this is on purpose.
+        </div>
+      )}
       {many && (
         <div className="cmp-plan-ops">
           <table>
@@ -71,6 +79,8 @@ function ConfirmText({ plans, overwrite, bypass }: { plans: SyncPlan[]; overwrit
   )
 }
 
+type Request = { kind: 'one'; sync: SyncRequest } | { kind: 'set'; sync: SetSyncRequest }
+
 function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => void }): ReactElement {
   const ticked = job.kind === 'one' ? totalTicked(job.ticked) : 0
   const [scope, setScope] = useState<'all' | 'ticked'>(ticked ? 'ticked' : 'all')
@@ -91,7 +101,8 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
   const [overwriteOn, setOverwriteOn] = useState(ticked > 0 || missing === 0)
   const [mode, setMode] = useState<'set' | 'replace'>('set')
   const [bypass, setBypass] = useState(false)
-  const [plans, setPlans] = useState<SyncPlan[] | null>(null)
+  const [emptySource, setEmptySource] = useState(false)
+  const [held, setHeld] = useState<HeldPlan<Request> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -107,11 +118,15 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
   const nothing = !options.insertMissing && !options.deleteExtra && options.overwrite === 'none'
   const change = (fn: () => void): void => {
     fn()
-    setPlans(null)
+    setHeld(null)
     setError(null)
   }
   const jobIds = job.kind === 'set' ? job.rows.flatMap((r) => r.jobId ?? []) : []
-  const request = job.kind === 'one' ? { ...options, compareJobId: job.summary.jobId, ...(scope === 'ticked' && { pick: pickOf(job.ticked) }) } : null
+  const request: Request =
+    job.kind === 'one'
+      ? { kind: 'one', sync: { ...options, compareJobId: job.summary.jobId, ...(scope === 'ticked' && { pick: pickOf(job.ticked) }) } }
+      : { kind: 'set', sync: { ...options, setJobId: job.set.jobId, jobIds } }
+  const plans = planFor(held, request)?.plans ?? null
 
   /** Runs with the buttons off and errors shown here. */
   const guarded = async <T,>(fn: () => Promise<T>): Promise<T | null> => {
@@ -126,10 +141,10 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
       setBusy(false)
     }
   }
-  const getPlans = async (): Promise<SyncPlan[]> => {
-    const p = request ? [await compareApi.compareSyncPlan(request)] : await compareApi.compareSetPlan({ ...options, setJobId: job.kind === 'set' ? job.set.jobId : '', jobIds })
-    setPlans(p)
-    return p
+  const getPlans = async (): Promise<HeldPlan<Request>> => {
+    const h = { request, plans: request.kind === 'one' ? [await compareApi.compareSyncPlan(request.sync)] : await compareApi.compareSetPlan(request.sync) }
+    setHeld(h)
+    return h
   }
 
   const saveTask = async (): Promise<void> => {
@@ -138,12 +153,15 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
     const every = job.kind === 'set' && !job.set.request.pairs && job.set.rows.filter((r) => r.jobId).length === job.rows.length
     const set = job.kind === 'set' ? (every ? {} : { pairs: job.rows.map((r) => ({ source: r.source!, target: r.target! })) }) : undefined
     const name = (s: { db: string; coll: string }): string => (s.coll ? `${s.db}.${s.coll}` : s.db)
-    if (await openSaveTaskDialog({ kind: 'compareSync', request: { compare, sync: options, dryRun: false, ...(set && { set }) } }, `Sync ${name(from)} → ${name(into)}`)) close(null)
+    if (await openSaveTaskDialog({ kind: 'compareSync', request: { compare, sync: { ...options, ...(options.deleteExtra && emptySource && { emptySource }) }, dryRun: false, ...(set && { set }) } }, `Sync ${name(from)} → ${name(into)}`)) close(null)
   }
 
   const run = async (): Promise<void> => {
-    const p = plans ?? (await guarded(getPlans))
-    if (!p) return
+    // From here on only the plan and the request it was made for count, not what the dialog shows.
+    const h = planFor(held, request) ?? (await guarded(getPlans))
+    if (!h) return
+    const p = h.plans
+    const o = h.request.sync
     const act = p.filter((x) => x.inserts || x.updates || x.deletes)
     if (!act.length) return setError('There is nothing to write with these choices')
     const deletes = total(p, 'deletes')
@@ -151,10 +169,12 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
       title: 'Confirm sync',
       danger: deletes > 0,
       confirmLabel: deletes ? `Sync and delete ${fmt(deletes)}` : 'Sync now',
-      message: <ConfirmText plans={act} overwrite={options.overwrite} bypass={bypass} />
+      message: <ConfirmText plans={act} overwrite={o.overwrite} bypass={!!o.bypassValidation} />
     })
     if (!ok) return
-    const id = await guarded(() => (request ? compareApi.compareSyncStart(request) : compareApi.compareSetSyncStart({ ...options, setJobId: job.kind === 'set' ? job.set.jobId : '', jobIds })))
+    const confirmed = p.map((x) => confirmedOf(o, x))
+    const r = h.request
+    const id = await guarded(() => (r.kind === 'one' ? compareApi.compareSyncStart({ ...r.sync, confirmed: confirmed[0] }) : compareApi.compareSetSyncStart({ ...r.sync, confirmed })))
     if (id) close(id)
   }
 
@@ -196,7 +216,7 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
         </>
       }
     >
-      <div className="cmp-sync">
+      <fieldset className="cmp-sync" disabled={busy}>
         {ticked > 0 && (
           <Choice
             label="What to sync"
@@ -247,7 +267,13 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
           <input type="checkbox" checked={bypass} onChange={(e) => change(() => setBypass(e.target.checked))} /> Also write documents that the validation rules refuse
         </label>
 
-        {options.overwrite === 'set' && <div className="muted">Ignored fields stay as they are. A list that differs is taken as a whole.</div>}
+        {options.deleteExtra && scope === 'all' && (
+          <label className="check" title="Without this, a run stops when there is nothing to compare with">
+            <input type="checkbox" checked={emptySource} onChange={(e) => setEmptySource(e.target.checked)} /> Saved task: delete everything when the {s2t ? 'source' : 'target'} has no documents
+          </label>
+        )}
+
+        {options.overwrite === 'set' && <div className="muted">Fields that are ignored or not chosen stay as they are, also inside objects and lists that are missing on the other side.</div>}
         {options.overwrite === 'replace' && <div className="muted">Ignored fields are overwritten too. Every document keeps its _id.</div>}
         {error && <div className="notice error">{error}</div>}
 
@@ -278,7 +304,7 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
             )}
           </div>
         )}
-      </div>
+      </fieldset>
     </Modal>
   )
 }
