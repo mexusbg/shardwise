@@ -113,8 +113,8 @@ export interface CopyTargetInfo {
 export interface CopyTargetCheck {
   /** Every collection and view of the target database. */
   names: string[]
-  /** Details of the requested names that exist. */
-  found: Record<string, CopyTargetInfo>
+  /** Details of the requested names that exist; a list, because any name is allowed, also `__proto__` (see `targetInfos`). */
+  found: ({ name: string } & CopyTargetInfo)[]
   /** Whether both connections reach the same server; `unknown`: the servers do not tell. */
   sameServer: 'same' | 'different' | 'unknown'
 }

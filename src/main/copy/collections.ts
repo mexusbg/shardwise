@@ -20,6 +20,9 @@ const infoOf = (c: DriverCollectionInfo): SourceInfo => {
   return { name: c.name, type: (c.type ?? 'collection') as CopyEntryType, options: (c.options ?? {}) as Doc, uuid: uuid && String(uuid) }
 }
 
+/** Still the collection that was listed before? */
+export const isSame = (now: SourceInfo | null, before: SourceInfo): boolean => now?.type === before.type && now.uuid === before.uuid
+
 export async function collectionInfos(db: Db, side: 'source' | 'target' = 'source'): Promise<Map<string, SourceInfo>> {
   try {
     const list = (await db.listCollections({}).toArray()) as DriverCollectionInfo[]
@@ -148,16 +151,59 @@ async function mayCreate(db: Db, name: string): Promise<boolean> {
   }
 }
 
-/** Views ordered so that a view comes after the views it is defined on. */
-export function orderViews(views: CopyPlanEntry[]): CopyPlanEntry[] {
+type Stage = Map<string, unknown> | Record<string, unknown>
+const isStage = (v: unknown): v is Stage => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** The same object or Map with some fields changed, in the same order. */
+function changed(v: Stage, change: (key: string, value: unknown) => unknown): Stage {
+  const list = (v instanceof Map ? [...v] : Object.entries(v)).map(([k, x]): [string, unknown] => [k, change(k, x)])
+  return v instanceof Map ? new Map(list) : Object.fromEntries(list)
+}
+
+/**
+ * A pipeline with the name of every collection its stages read replaced by `rename(name)`. Only the places where a
+ * stage names a collection count; a field or a value called "from" stays.
+ */
+export function mapReads(pipeline: unknown, rename: (name: string) => string): unknown {
+  if (!Array.isArray(pipeline)) return pipeline
+  const inner = (v: unknown): unknown => mapReads(v, rename)
+  const pipelines = (v: unknown): unknown => (isStage(v) ? changed(v, (_, p) => inner(p)) : v)
+  /** `key`: the field with the collection. */
+  const reads = (v: unknown, key: string): unknown =>
+    isStage(v) ? changed(v, (k, x) => (k === key && typeof x === 'string' ? rename(x) : k === 'pipeline' ? inner(x) : x)) : v
+  const stage = (op: string, v: unknown): unknown => {
+    if (op === '$lookup' || op === '$graphLookup') return reads(v, 'from')
+    if (op === '$unionWith') return typeof v === 'string' ? rename(v) : reads(v, 'coll')
+    if (op === '$facet') return pipelines(v)
+    if ((op === '$rankFusion' || op === '$scoreFusion') && isStage(v))
+      return changed(v, (k, x) => (k === 'input' && isStage(x) ? changed(x, (i, p) => (i === 'pipelines' ? pipelines(p) : p)) : x))
+    return v
+  }
+  return pipeline.map((s) => (isStage(s) ? changed(s, stage) : s))
+}
+
+/** The collections and views a view reads: the one it stands on, then those of its stages. */
+export function viewReads(options: { viewOn?: unknown; pipeline?: unknown }): string[] {
+  const out = new Set(typeof options.viewOn === 'string' ? [options.viewOn] : [])
+  mapReads(options.pipeline, (n) => {
+    out.add(n)
+    return n
+  })
+  return [...out]
+}
+
+/** Views ordered so that a view comes after the views it reads. */
+export function orderViews(views: CopyPlanEntry[], reads: (view: string) => string[]): CopyPlanEntry[] {
   const bySource = new Map(views.map((v) => [v.source, v]))
   const out: CopyPlanEntry[] = []
   const seen = new Set<string>()
   const visit = (v: CopyPlanEntry, depth = 0): void => {
     if (seen.has(v.source) || depth > 50) return
     seen.add(v.source)
-    const dep = v.viewOn ? bySource.get(v.viewOn) : undefined
-    if (dep) visit(dep, depth + 1)
+    for (const name of reads(v.source)) {
+      const dep = bySource.get(name)
+      if (dep) visit(dep, depth + 1)
+    }
     out.push(v)
   }
   views.forEach((v) => visit(v))

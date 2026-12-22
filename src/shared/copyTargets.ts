@@ -21,11 +21,14 @@ export interface Impact {
 const fmt = (n: number): string => n.toLocaleString()
 const docs = (n: number): string => (n < 0 ? 'an unknown number of documents' : `${fmt(n)} ${n === 1 ? 'document' : 'documents'}`)
 
+/** What exists on the target, by collection name. */
+export const targetInfos = (check: Pick<CopyTargetCheck, 'found'> | null | undefined): Map<string, CopyTargetInfo> => new Map(check?.found.map(({ name, ...info }) => [name, info]))
+
 /** What "drop", "empty" and "replace" do to the target, collection by collection, with document counts. */
-export function impactOf(rows: PlannedCopy[], found: CopyTargetCheck['found'], documents = true): Impact[] {
+export function impactOf(rows: PlannedCopy[], found: ReadonlyMap<string, CopyTargetInfo>, documents = true): Impact[] {
   const out: Impact[] = []
   for (const { target, type, count, conflict } of rows) {
-    const info = found[target]
+    const info = found.get(target)
     if (!info) continue
     const add = (text: string): void => void out.push({ target, conflict, info, text })
     if (conflict === 'drop') {

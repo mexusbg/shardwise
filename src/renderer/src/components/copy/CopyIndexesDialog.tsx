@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { ReactElement } from 'react'
 import type { IndexDetail } from '@shared/api'
 import { shellText } from '@shared/bsonValue'
-import { collNameProblem, dbNameProblem } from '@shared/copyTargets'
+import { collNameProblem, dbNameProblem, targetInfos } from '@shared/copyTargets'
 import { connName, errorText, useStore } from '../../state/store'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
@@ -35,7 +35,7 @@ function CopyIndexesDialog({ source, indexes, chosen, close }: Props): ReactElem
         : null
   const dbProblem = dbNameProblem(db)
   const checked = useTargetCheck(source, connection || dbProblem ? null : { connId: target.connId, db }, coll ? [coll] : [])
-  const info = checked.state === 'ready' ? checked.check.found[coll] : undefined
+  const info = checked.state === 'ready' ? targetInfos(checked.check).get(coll) : undefined
   const self = source.db === db && source.coll === coll && (source.connId === target.connId || checked.check?.sameServer === 'same')
   const problem =
     connection ??
