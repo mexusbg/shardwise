@@ -91,6 +91,10 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
   }, [savedRows])
   const visible: AnyEntry[] = section === 'history' ? historyRows : groups.flatMap(([k, list]) => (collapsed.has(k) ? [] : list))
 
+  // Ticks outlast a change of the filters, but nothing out of sight is deleted.
+  const picked = visible.flatMap((r) => (selected.has(r.id) ? [r.id] : []))
+  const outOfSight = selected.size - picked.length
+
   const currentEntry = rows.find((r) => r.id === current) ?? null
 
   const connOptions = useMemo(() => {
@@ -211,7 +215,7 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
 
   const rowMenu = (ev: React.MouseEvent, e: AnyEntry): void => {
     setCurrent(e.id)
-    const multi = selected.has(e.id) && selected.size > 1
+    const multi = selected.has(e.id) && picked.length > 1
     const items: MenuItem[] = [
       e.payload.kind === 'find'
         ? { label: 'Open in New Tab', icon: 'play', onClick: () => open(e) }
@@ -227,7 +231,7 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
           ]
         : [{ label: 'Save…', icon: 'star', onClick: () => void saveHistory(e) }]),
       { separator: true },
-      { label: multi ? `Delete ${selected.size} Selected` : 'Delete', icon: 'trash', danger: true, onClick: () => void removeIds(multi ? [...selected] : [e.id]) }
+      { label: multi ? `Delete ${picked.length} Selected` : 'Delete', icon: 'trash', danger: true, onClick: () => void removeIds(multi ? picked : [e.id]) }
     ]
     showMenu(ev, items)
   }
@@ -246,7 +250,7 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
     } else if (e.key === 'Enter' && currentEntry) {
       open(currentEntry)
     } else if (e.key === 'Delete') {
-      void removeIds(selected.size ? [...selected] : current ? [current] : [])
+      void removeIds(picked.length ? picked : currentEntry ? [currentEntry.id] : [])
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
       setSelected(new Set(visible.map((r) => r.id)))
@@ -405,9 +409,10 @@ export function QueryManagerView({ tab }: { tab: ToolTab }): ReactElement {
         <div className="qm-listwrap">
           <div className={`qm-selbar ${selected.size ? 'on' : ''}`}>
             <span>
-              <b>{selected.size}</b> selected
+              <b>{picked.length}</b> selected
+              {outOfSight > 0 && <span className="faint">, {outOfSight} more not shown</span>}
             </span>
-            <button className="btn small danger" onClick={() => void removeIds([...selected])}>
+            <button className="btn small danger" disabled={!picked.length} onClick={() => void removeIds(picked)}>
               <Icon name="trash" size={13} /> Delete
             </button>
             <button className="btn ghost small" onClick={() => setSelected(new Set())}>
