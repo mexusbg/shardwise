@@ -20,6 +20,10 @@ export interface ExportForm {
   xlsx: { boldHeader: boolean; numberFormat: string; integerFormat: string; dateFormat: string; width: 'header' | 'auto' | 'fixed'; fixedWidth: string }
   /** Null = found by the export. */
   fields: string[] | null
+  /** The fields to choose from, and the collection they were read from. */
+  known: { of: string; fields: string[] } | null
+  /** Write `headerNames` instead of the field names. */
+  nameColumns: boolean
   headerNames: Record<string, string>
   allFields: boolean
   resume: boolean
@@ -38,6 +42,8 @@ export const EXPORT_DEFAULTS: ExportForm = {
   csv: { delimiter: ',', header: true, bom: true, quote: '"', quoteAll: false, escape: 'double', recordSeparator: '\n', nullText: '', quoteEmpty: false, escapeControl: false, guardFormulas: false },
   xlsx: { boldHeader: true, numberFormat: '', integerFormat: '', dateFormat: '', width: 'header', fixedWidth: '20' },
   fields: null,
+  known: null,
+  nameColumns: false,
   headerNames: {},
   allFields: false,
   resume: false,
@@ -49,6 +55,12 @@ export const EXPORT_DEFAULTS: ExportForm = {
   fileName: '',
   ifExists: 'number'
 }
+
+/** Lets the export find the fields. */
+export const FOUND_FIELDS: Pick<ExportForm, 'fields' | 'known' | 'nameColumns' | 'headerNames'> = { fields: null, known: null, nameColumns: false, headerNames: {} }
+
+/** The form for this collection: fields chosen from another one do not fit it. */
+export const forCollection = (f: ExportForm, coll: string | undefined): ExportForm => (f.known && f.known.of !== coll ? { ...f, ...FOUND_FIELDS } : f)
 
 export interface ExportChoice {
   connId: string
@@ -76,7 +88,7 @@ export function exportRequest(f: ExportForm, c: ExportChoice): ExportRequest {
   if (c.query && !whole) req.query = c.query
   if (c.pipeline) req.pipeline = c.pipeline
   if (f.fileName.trim() && (more.length || c.collections.length !== 1) && f.format !== 'bson-folder') req.fileName = f.fileName.trim()
-  const names = Object.fromEntries(Object.entries(f.headerNames).filter(([k, v]) => v.trim() && (!f.fields || f.fields.includes(k))))
+  const names = Object.fromEntries(Object.entries(f.nameColumns ? f.headerNames : {}).filter(([k, v]) => v.trim() && (!f.fields || f.fields.includes(k))))
   const columns = { fields: f.fields ?? [], ...(Object.keys(names).length ? { headerNames: names } : {}), ...(!f.fields && f.allFields ? { allFields: true } : {}) }
   if (f.format === 'json') req.json = { ...f.json }
   if (f.format === 'csv') req.csv = { ...f.csv, ...columns }

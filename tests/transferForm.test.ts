@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ExportRequest, ImportRequest, TransferFormat } from '@shared/api'
-import { collectionFor, columnOptions, detectFormat, EXPORT_DEFAULTS, exportRequest, IMPORT_DEFAULTS, importDeletesTargetData, importRequest, insertPlaceholder, positive, readOptions, withEnding } from '@shared/transferForm'
+import { collectionFor, columnOptions, detectFormat, EXPORT_DEFAULTS, exportRequest, forCollection, IMPORT_DEFAULTS, importDeletesTargetData, importRequest, insertPlaceholder, positive, readOptions, withEnding } from '@shared/transferForm'
 import type { Existing, ExportChoice, ExportForm, ImportChoice, ImportForm } from '@shared/transferForm'
 import { convertText } from '@shared/textValues'
 import { checkExport } from '../src/main/transfer/exportRun'
@@ -24,12 +24,26 @@ describe('export request of the dialog', () => {
 
   it('carries only the options of its format', () => {
     expect(exp({ format: 'csv' })).not.toHaveProperty('xlsx')
-    expect(exp({ format: 'csv', fields: ['a', 'b'], headerNames: { a: 'First', b: ' ', c: 'Gone' } }).csv).toMatchObject({ fields: ['a', 'b'], headerNames: { a: 'First' } })
+    expect(exp({ format: 'csv', fields: ['a', 'b'], nameColumns: true, headerNames: { a: 'First', b: ' ', c: 'Gone' } }).csv).toMatchObject({ fields: ['a', 'b'], headerNames: { a: 'First' } })
     expect(exp({ format: 'csv', allFields: true }).csv).toMatchObject({ fields: [], allFields: true })
     expect(exp({ format: 'csv', allFields: true, fields: ['a'] }).csv).not.toHaveProperty('allFields')
     const xlsx = { ...EXPORT_DEFAULTS.xlsx, dateFormat: 'dd.mm.yyyy' }
     expect(exp({ format: 'xlsx', xlsx }).xlsx).toEqual({ fields: [], boldHeader: true, dateFormat: 'dd.mm.yyyy' })
     expect(exp({ format: 'xlsx', xlsx: { ...xlsx, width: 'fixed', fixedWidth: '' } }).xlsx?.width).toBe(20)
+  })
+
+  it('sends the chosen fields that are shown, and none of another collection', () => {
+    const f: ExportForm = { ...EXPORT_DEFAULTS, format: 'csv', known: { of: 'items', fields: ['a', 'b'] }, fields: ['b'], nameColumns: true, headerNames: { b: 'Second' } }
+    // What the chooser shows is part of the form, so it is still there after a look at another format.
+    expect(forCollection({ ...f, format: 'json' }, 'items')).toMatchObject({ known: { fields: ['a', 'b'] }, fields: ['b'] })
+    expect(forCollection(f, 'items')).toBe(f)
+    expect(exportRequest(forCollection(f, 'items'), from).csv).toMatchObject({ fields: ['b'], headerNames: { b: 'Second' } })
+    for (const other of ['users', undefined]) {
+      const r = exportRequest(forCollection(f, other), from).csv!
+      expect(r.fields).toEqual([])
+      expect(r).not.toHaveProperty('headerNames')
+    }
+    expect(exportRequest({ ...f, nameColumns: false }, from).csv).not.toHaveProperty('headerNames')
   })
 
   it('dumps: users only for a whole database, oplog only for the whole server', () => {
