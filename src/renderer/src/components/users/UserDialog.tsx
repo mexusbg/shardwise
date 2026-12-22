@@ -8,6 +8,7 @@ import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
 import { ErrorNotice, RolePicker, generatePassword, passwordStrength } from './common'
+import { SensitiveCover, useDialogScope } from '../sensitive/Sensitive'
 
 export interface UserDialogOpts {
   connId: string
@@ -36,6 +37,7 @@ function UserDialogBody({ o, done }: { o: UserDialogOpts; done: (saved: boolean)
   const [pw2, setPw2] = useState('')
   const [show, setShow] = useState(false)
   const [roles, setRoles] = useState<RoleRef[]>(o.user?.roles ?? [])
+  const scope = useDialogScope()
   const [custom, setCustom] = useState(o.user?.customData ? shellText(o.user.customData, 2) : '')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -212,7 +214,9 @@ function UserDialogBody({ o, done }: { o: UserDialogOpts; done: (saved: boolean)
             <div className="faint ur-sublabel">optional document</div>
           </label>
           <div className="col">
-            <CodeEditor value={custom} onChange={setCustom} placeholder="{ team: 'analytics' }" minHeight={70} maxHeight={180} invalid={!!parsed.error} />
+            <SensitiveCover connId={o.user?.customData ? o.connId : []} scope={scope}>
+              <CodeEditor value={custom} onChange={setCustom} placeholder="{ team: 'analytics' }" minHeight={70} maxHeight={180} invalid={!!parsed.error} />
+            </SensitiveCover>
             {parsed.error && <span className="error-text ur-hint">{parsed.error}</span>}
           </div>
         </div>

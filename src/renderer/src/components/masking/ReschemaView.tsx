@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { EJSON } from 'bson'
+import { HIDDEN_VALUE } from '@shared/sensitive'
 import { bsonTypeOf, cellText, shellText, TYPE_LABELS } from '@shared/bsonValue'
 import type { ConvertTarget, PreviewPair, ReschemaDryRun, ReschemaOp, ReschemaRequest } from '@shared/maskingApi'
 import { compileOps, CONVERT_LABELS, OP_LABELS, reschemaCommand, reschemaProblem } from '@shared/reschema'
@@ -14,6 +15,7 @@ import { confirmDialog } from '../Modal'
 import { FilterBox, fmt, JobStrip, PairsPreview, parseConstant, parsedFilter, plural, useDebounced, useJob, useSampledFields } from './common'
 import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { maskingApi } from './maskingClient'
+import { useSensitive, useShownError } from '../sensitive/Sensitive'
 import './masking.css'
 
 type Kind = ReschemaOp['kind']
@@ -276,6 +278,8 @@ export function ReschemaView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
   const coll = tab.coll ?? ''
   const connected = useStore((s) => !!s.live[connId])
+  const { hidden } = useSensitive(connId, tab.id)
+  const shownError = useShownError(connId, tab.id)
   const sampled = useSampledFields(connId, db, coll, connected)
   const fieldNames = useMemo(() => sampled.fields.map((f) => f.path), [sampled.fields])
   const listId = `rs-fields-${tab.id}`
@@ -632,6 +636,8 @@ export function ReschemaView({ tab }: { tab: ToolTab }): ReactElement {
 
           {pane === 'preview' && (
             <PairsPreview
+            connId={connId}
+            scope={tab.id}
               pairs={pairs}
               loading={loading}
               error={filter === undefined ? 'The filter is not valid shell syntax' : previewProblem ? `Operation ${previewProblem.op + 1}: ${previewProblem.message}` : error}
@@ -673,7 +679,7 @@ export function ReschemaView({ tab }: { tab: ToolTab }): ReactElement {
                   <span className="mk-spinner" /> Counting…
                 </div>
               )}
-              {!dryBusy && dryError && <div className="notice error mk-preview-msg">{dryError}</div>}
+              {!dryBusy && dryError && <div className="notice error mk-preview-msg">{shownError(dryError)}</div>}
               {!dryBusy && !dryError && !freshDry && (
                 <div className="mk-preview-empty">
                   <div className="col" style={{ alignItems: 'center' }}>
@@ -724,8 +730,8 @@ export function ReschemaView({ tab }: { tab: ToolTab }): ReactElement {
                                 <div className="rs-ids">
                                   <span className="mk-small faint">First _ids:</span>
                                   {f.sampleIds.map((id, k) => (
-                                    <button key={k} className="rs-id mono" title="Copy" onClick={() => void api.copyText(shellText(id)).then(() => toast('Copied', 'success'))}>
-                                      {cellText(id)}
+                                    <button key={k} className="rs-id mono" title="Copy" disabled={hidden} onClick={() => void api.copyText(shellText(id)).then(() => toast('Copied', 'success'))}>
+                                      {hidden ? HIDDEN_VALUE : cellText(id)}
                                     </button>
                                   ))}
                                   {f.count > f.sampleIds.length && <span className="faint mk-small">+{fmt(f.count - f.sampleIds.length)} more</span>}
@@ -751,7 +757,7 @@ export function ReschemaView({ tab }: { tab: ToolTab }): ReactElement {
           )}
         </section>
       </div>
-      <JobStrip job={job} onCancel={() => jobId && void maskingApi.maskingCancel(jobId)} onDismiss={() => setJobId(null)} />
+      <JobStrip job={job} connId={connId} scope={tab.id} onCancel={() => jobId && void maskingApi.maskingCancel(jobId)} onDismiss={() => setJobId(null)} />
     </div>
   )
 }

@@ -142,7 +142,7 @@ function AdviceCard({ a, connId, db, onCreated }: { a: IndexAdvice; connId: stri
           <button
             className="btn small"
             onClick={async () => {
-              await api.copyText(a.command)
+              await api.copyText(a.command, 'app')
               toast('Command copied', 'success')
             }}
           >
@@ -240,7 +240,7 @@ export function ExplainIndexHint({ connId, db, coll, filter, sort }: { connId: s
                 <span>Suggested index:</span>
                 <KeyChips keys={keys} />
                 <span className="spacer" />
-                <button className="btn small" onClick={() => api.copyText(cmd).then(() => toast('Command copied', 'success'))} title={cmd}>
+                <button className="btn small" onClick={() => api.copyText(cmd, 'app').then(() => toast('Command copied', 'success'))} title={cmd}>
                   <Icon name="copy" size={12} /> Copy command
                 </button>
                 <button

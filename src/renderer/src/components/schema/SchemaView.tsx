@@ -19,6 +19,7 @@ import { FieldTree } from './FieldTree'
 import { showJsonSchema } from './JsonSchemaDialog'
 import { compareAnalyses, exportDocumentation } from './SchemaDialogs'
 import { fmtInt, fmtMs, openFieldQuery } from './schemaUi'
+import { SensitiveBar, useSensitive, useShownError } from '../sensitive/Sensitive'
 import './schema.css'
 
 const SIZES = [100, 1000, 5000, 10000]
@@ -55,6 +56,8 @@ const defaultExpanded = (r: SchemaReport): Set<string> =>
 export function SchemaView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
   const coll = tab.coll ?? ''
+  const { hidden } = useSensitive(connId, tab.id)
+  const shownError = useShownError(connId, tab.id)
   const [size, setSize] = useState(1000)
   const [result, setResult] = useState<Result | null>(null)
   const [loading, setLoading] = useState(false)
@@ -276,8 +279,9 @@ export function SchemaView({ tab }: { tab: ToolTab }): ReactElement {
       )}
       {request.error && <Message kind="error">{request.error}</Message>}
 
-      {error && <div className="notice error sx-error selectable">{error}</div>}
+      {error && <div className="notice error sx-error selectable">{shownError(error)}</div>}
 
+      {!!report?.docCount && <SensitiveBar connId={connId} scope={tab.id} />}
       {!report ? (
         <div className="result-empty">{loading ? 'Reading documents…' : 'Choose which documents to read and click Analyze.'}</div>
       ) : report.docCount === 0 ? (
@@ -328,7 +332,7 @@ export function SchemaView({ tab }: { tab: ToolTab }): ReactElement {
           </div>
           <div className="sx-right">
             {field ? (
-              <FieldDetails field={field} sampled={report.docCount} onQuery={field.dynamic ? undefined : onQuery} note={notes[field.path] ?? ''} onNote={(n) => saveNote(field.path, n)} />
+              <FieldDetails hidden={hidden} field={field} sampled={report.docCount} onQuery={field.dynamic ? undefined : onQuery} note={notes[field.path] ?? ''} onNote={(n) => saveNote(field.path, n)} />
             ) : (
               <div className="result-empty">Select a field to see its details.</div>
             )}

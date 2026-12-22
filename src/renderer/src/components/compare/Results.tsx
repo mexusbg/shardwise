@@ -13,6 +13,7 @@ import { JobNotice } from './JobNotice'
 import { CATEGORIES, count, fmt, keyText, moveInGroup } from './parts'
 import { StructurePanel } from './StructurePanel'
 import { openSyncDialog } from './SyncDialog'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 
 const PAGE = 100
 type View = CompareCategory | 'structure'
@@ -28,6 +29,8 @@ const rowNote = (e: CompareEntry): string | undefined => (e.settled ? 'done' : e
 
 interface Props {
   summary: CompareSummary
+  /** The tab whose "Show values" counts. */
+  scope: string
   /** Read the summary again (after a sync or an edit). */
   onChanged: () => void
   onAgain?: () => void
@@ -36,8 +39,11 @@ interface Props {
 }
 
 /** Lists, details, sync and export of one finished comparison. */
-export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactElement {
+export function Results({ summary, scope, onChanged, onAgain, onSync }: Props): ReactElement {
   const { jobId } = summary
+  const { source, target } = summary.request
+  const connIds = useMemo(() => [source.connId, target.connId], [source.connId, target.connId])
+  const shownError = useShownError(connIds, scope)
   const [view, setView] = useState<View>(() => CATEGORIES.find((c) => summary[c.id] > 0)?.id ?? 'different')
   const [page, setPage] = useState(0)
   const [field, setField] = useState('')
@@ -180,7 +186,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
   const differences = summary.onlySource + summary.onlyTarget + summary.different
   const cannot = summary.sameCollection ? 'Source and target are the same collection' : summary.state !== 'done' ? 'The comparison did not finish' : !differences ? 'There are no differences to sync' : undefined
   const sync = async (): Promise<void> => {
-    const id = await openSyncDialog(summary, ticked)
+    const id = await openSyncDialog(summary, scope, ticked)
     if (!id) return
     setSyncJob(id)
     onSync(id)
@@ -213,7 +219,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
       </div>
 
       <div className="cmp-notices">
-        {summary.state === 'error' && <div className="notice error">Comparison failed: {summary.error}</div>}
+        {summary.state === 'error' && <div className="notice error">Comparison failed: {shownError(summary.error ?? '')}</div>}
         {summary.state === 'cancelled' && <div className="notice">Cancelled. The lists hold what was compared until then.</div>}
         {summary.sameCollection && <div className="notice">Source and target are the same collection, reached through two connections. Syncing is off.</div>}
         {summary.sampled && <div className="notice">Sample: the first {count(summary.request.sample, 'source document')} and the target documents in the same range.</div>}
@@ -222,6 +228,8 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
           <JobNotice
             key={syncJob}
             jobId={syncJob}
+            connIds={connIds}
+            scope={scope}
             sync
             onEnd={() => {
               setTicked({})
@@ -232,7 +240,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
             onClose={() => setSyncJob(null)}
           />
         )}
-        {exportJob && <JobNotice key={exportJob} jobId={exportJob} sync={false} onClose={() => setExportJob(null)} />}
+        {exportJob && <JobNotice key={exportJob} jobId={exportJob} connIds={connIds} scope={scope} sync={false} onClose={() => setExportJob(null)} />}
         {!syncRunning && summary.stale && <div className="notice">Documents were synced or edited after this comparison. Compare again for fresh counts.</div>}
       </div>
 
@@ -247,6 +255,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
         </button>
       </div>
 
+      <SensitiveCover connId={connIds} scope={scope}>
       {view === 'structure' ? (
         <StructurePanel jobId={jobId} />
       ) : (
@@ -339,6 +348,7 @@ export function Results({ summary, onChanged, onAgain, onSync }: Props): ReactEl
           </div>
         </div>
       )}
+      </SensitiveCover>
     </>
   )
 }

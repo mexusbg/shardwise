@@ -16,6 +16,7 @@ import { CodeEditor } from '../CodeEditor'
 import { confirmDialog } from '../Modal'
 import { Icon } from '../Icon'
 import { serverApi } from './serverClient'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 import './server.css'
 
 const LEVELS: { value: ValidationLevel; label: string; info: string }[] = [
@@ -64,6 +65,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
   const coll = tab.coll ?? ''
   const live = useStore((s) => s.live[connId])
   const connected = !!live
+  const shownError = useShownError(connId, tab.id)
   const [saved, setSaved] = useState<ValidationState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -379,7 +381,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
           <div className="vl-results-body">
             {test.error ? (
               <div className="notice error selectable" style={{ margin: 10 }}>
-                {test.error}
+                {shownError(test.error)}
               </div>
             ) : !r ? (
               <div className="vl-empty">
@@ -414,6 +416,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
                   )}
                 </div>
                 {failures.length > 0 && (
+                  <SensitiveCover connId={connId} scope={tab.id}>
                   <div className="vl-fails">
                     <div className="vl-fails-head">
                       Failing documents{r.failed > failures.length ? ` (first ${failures.length})` : ''}
@@ -446,6 +449,7 @@ export function ValidationView({ tab }: { tab: ToolTab }): ReactElement {
                       </div>
                     )}
                   </div>
+                  </SensitiveCover>
                 )}
               </>
             )}

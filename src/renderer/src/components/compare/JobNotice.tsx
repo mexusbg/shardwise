@@ -5,12 +5,14 @@ import { useStore } from '../../state/store'
 import { Icon } from '../Icon'
 import { compareApi } from './compareClient'
 import { fmt, keyText } from './parts'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 
 const SHOWN = 200
 
 /** State of a sync or an export, with the documents that were skipped or refused by name. */
-export function JobNotice({ jobId, sync, onEnd, onAgain, onClose }: { jobId: string; sync: boolean; onEnd?: () => void; onAgain?: () => void; onClose: () => void }): ReactElement | null {
+export function JobNotice({ jobId, connIds, scope, sync, onEnd, onAgain, onClose }: { jobId: string; connIds: string[]; scope: string; sync: boolean; onEnd?: () => void; onAgain?: () => void; onClose: () => void }): ReactElement | null {
   const live = useStore((s) => s.jobs[jobId])
+  const shownError = useShownError(connIds, scope)
   // The status bar forgets finished jobs after a while; the result stays here until it is closed.
   const last = useRef(live)
   if (live) last.current = live
@@ -34,7 +36,7 @@ export function JobNotice({ jobId, sync, onEnd, onAgain, onClose }: { jobId: str
       <div className="cmp-job-line">
         {state === 'running' && <span className="cmp-spinner" />}
         {state === 'done' && <Icon name={job.problems ? 'warn' : 'check'} size={14} />}
-        <span className="grow selectable">{text}</span>
+        <span className="grow selectable">{text && shownError(text)}</span>
         {problems.length > 0 && (
           <button className="btn small" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
             {open ? 'Hide' : 'Show'} skipped and refused
@@ -58,6 +60,7 @@ export function JobNotice({ jobId, sync, onEnd, onAgain, onClose }: { jobId: str
         )}
       </div>
       {open && (
+        <SensitiveCover connId={connIds} scope={scope}>
         <ul className="cmp-problems selectable" tabIndex={0} aria-label="Skipped and refused documents">
           {problems.slice(0, SHOWN).map((p, i) => (
             <li key={i}>
@@ -67,6 +70,7 @@ export function JobNotice({ jobId, sync, onEnd, onAgain, onClose }: { jobId: str
           ))}
           {result && result.changed + result.refused > Math.min(SHOWN, problems.length) && <li className="muted">The first {fmt(Math.min(SHOWN, problems.length))} of {fmt(result.changed + result.refused)}</li>}
         </ul>
+        </SensitiveCover>
       )}
     </div>
   )

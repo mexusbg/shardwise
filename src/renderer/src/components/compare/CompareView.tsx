@@ -266,8 +266,8 @@ export function CompareView({ tab }: { tab: ToolTab }): ReactElement {
           </p>
         </div>
       )}
-      {mode === 'one' && one.data && one.data.state !== 'running' && <Results key={one.data.jobId} summary={one.data} onChanged={one.refresh} onSync={onSync} onAgain={() => void start()} />}
-      {mode === 'several' && several.data && <SetView key={several.data.jobId} set={several.data} onChanged={several.refresh} onSync={onSync} onAgain={() => void start()} />}
+      {mode === 'one' && one.data && one.data.state !== 'running' && <Results key={one.data.jobId} summary={one.data} scope={tab.id} onChanged={one.refresh} onSync={onSync} onAgain={() => void start()} />}
+      {mode === 'several' && several.data && <SetView key={several.data.jobId} set={several.data} scope={tab.id} onChanged={several.refresh} onSync={onSync} onAgain={() => void start()} />}
     </div>
   )
 }

@@ -14,6 +14,7 @@ import { applyFind } from '../history/historyActions'
 import { showMenu } from '../ContextMenu'
 import { Icon } from '../Icon'
 import { onSearchEvent, searchApi } from './searchClient'
+import { SensitiveCover, useShownError } from '../sensitive/Sensitive'
 import './search.css'
 
 const fmt = (n: number): string => n.toLocaleString()
@@ -234,6 +235,7 @@ function ScopePicker({ items: colls, what, selected, onChange }: { items: Pickab
 export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
   const { connId, db } = tab
   const connected = useStore((s) => !!s.live[connId])
+  const shownError = useShownError(connId, tab.id)
   const [form, setForm] = useState<Form>({ text: '', type: 'auto', match: 'contains', caseSensitive: false, field: '', max: 50, deep: false, scope: db ? 'all' : 'dbs', selected: [], dbs: [], in: 'values' })
   const databases = useStore((s) => s.live[connId]?.databases)
   const patch = (p: Partial<Form>): void => setForm((f) => ({ ...f, ...p }))
@@ -473,7 +475,7 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
               ) : run.state === 'cancelled' ? (
                 'Cancelled'
               ) : run.state === 'error' ? (
-                <span className="error-text">{run.error}</span>
+                <span className="error-text">{shownError(run.error ?? '')}</span>
               ) : (
                 <>Searched {plural(run.total, 'collection')}</>
               )}
@@ -527,6 +529,8 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
             {!run.req.deep && <div className="faint fs-small">Rare fields may be missing from the sample; try Deep scan.</div>}
           </div>
         )}
+        {results.length > 0 && (
+        <SensitiveCover connId={connId} scope={tab.id}>
         {results.map((r) => (
           <Group
             key={`${r.db}/${r.coll}`}
@@ -538,6 +542,8 @@ export function SearchView({ tab }: { tab: ToolTab }): ReactElement {
             onOpenAll={() => void openQuery(r.db, r.coll, formatQuery({ _id: { $in: r.hits.map((h) => h._id) } }))}
           />
         ))}
+        </SensitiveCover>
+        )}
       </div>
     </div>
   )

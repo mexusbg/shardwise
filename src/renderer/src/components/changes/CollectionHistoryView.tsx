@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
+import { HIDDEN_VALUE } from '@shared/sensitive'
 import { bsonTypeOf, isPlainDoc, shellText } from '@shared/bsonValue'
 import { prefDocText } from '../../lib/docText'
 import type { Doc } from '@shared/api'
@@ -26,6 +27,7 @@ import { showMenu } from '../ContextMenu'
 import { changesApi } from './changesClient'
 import { ChangeHistorySettings } from './ChangeHistorySettings'
 import { bytes, fullTime, num, OP_LABEL, relTime, SOURCE_LABEL } from './format'
+import { SensitiveBar, SensitiveCover, useSensitive, useShownError } from '../sensitive/Sensitive'
 import './changes.css'
 
 const PAGE = 200
@@ -173,7 +175,7 @@ function IssueList({ title, items, tone }: { title: string; items: RestorePlan['
   )
 }
 
-function confirmRestore(plan: RestorePlan, what: string): Promise<'safe' | 'force' | null> {
+function confirmRestore(plan: RestorePlan, what: string, tab: ToolTab): Promise<'safe' | 'force' | null> {
   const conflicts = plan.conflicts.length
   const clean = plan.documents - conflicts
   return openModal<'safe' | 'force' | null>((close) => (
@@ -220,8 +222,12 @@ function confirmRestore(plan: RestorePlan, what: string): Promise<'safe' | 'forc
             </span>
           )}
         </div>
-        <IssueList title="Changed since — restoring overwrites newer edits" items={plan.conflicts} tone="warn" />
-        <IssueList title="Skipped" items={plan.skipped} tone="muted" />
+        {conflicts + plan.skipped.length > 0 && (
+          <SensitiveCover connId={tab.connId} scope={tab.id}>
+            <IssueList title="Changed since — restoring overwrites newer edits" items={plan.conflicts} tone="warn" />
+            <IssueList title="Skipped" items={plan.skipped} tone="muted" />
+          </SensitiveCover>
+        )}
         <div className="muted">The restore is recorded too, so it can be undone from this history.</div>
       </div>
     </Modal>
@@ -234,6 +240,9 @@ function confirmRestore(plan: RestorePlan, what: string): Promise<'safe' | 'forc
 
 export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
   const active = useTabVisible(tab.id)
+  const { hidden } = useSensitive(tab.connId, tab.id)
+  const shownError = useShownError(tab.connId, tab.id)
+  const shownId = (id: unknown): string => (hidden ? HIDDEN_VALUE : idText(id))
   const [colls, setColls] = useState<string[]>([])
   const [coll, setColl] = useState(tab.coll ?? '')
   const [op, setOp] = useState<ChangeOp | ''>('')
@@ -389,7 +398,7 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
         toast(plan.skipped.length ? `Nothing to restore: ${plan.skipped[0].reason.toLowerCase()}${plan.skipped.length > 1 ? ` (and ${num(plan.skipped.length - 1)} more)` : ''}` : 'Nothing to restore', 'info')
         return
       }
-      const choice = await confirmRestore(plan, what)
+      const choice = await confirmRestore(plan, what, tab)
       if (!choice) return
       setBusy(true)
       const r = await changesApi.changesRestore(tab.connId, sel, choice === 'force')
@@ -518,7 +527,7 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
               >
                 <input type="checkbox" checked={selRecords.has(r.id) || selBatches.has(b.batchId)} disabled={selBatches.has(b.batchId)} onClick={(e) => e.stopPropagation()} onChange={() => toggleRecord(r.id)} />
                 <span className={`chv-dot op-${r.op}`} title={OP_LABEL[r.op]} />
-                <span className="mono ellipsis chv-rec-id">{r.op === 'drop' ? (r.label ?? 'Collection dropped') : idText(r.docId)}</span>
+                <span className="mono ellipsis chv-rec-id">{r.op === 'drop' ? (r.label ?? 'Collection dropped') : shownId(r.docId)}</span>
                 <span className="faint chv-rec-size">{bytes(r.size)}</span>
               </div>
             ))}
@@ -539,8 +548,8 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
       <div className="chv-detail">
         <div className="chv-detail-head">
           <OpChip op={r.op} />
-          <span className="mono ellipsis selectable chv-detail-id" title={shellText(r.docId)}>
-            {r.op === 'drop' ? (r.label ?? 'Collection dropped') : shellText(r.docId)}
+          <span className="mono ellipsis selectable chv-detail-id" title={hidden ? undefined : shellText(r.docId)}>
+            {r.op === 'drop' ? (r.label ?? 'Collection dropped') : hidden ? HIDDEN_VALUE : shellText(r.docId)}
           </span>
           <span className="spacer" />
           <span className="faint" title={fullTime(r.at)}>
@@ -559,7 +568,7 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
           </button>
           <span className="spacer" />
           {d.changed.length > 0 && <span className="chv-legend">{plural(d.changed.length, 'field')} changed</span>}
-          <button className="btn ghost icon small" title="Purge this change" onClick={() => void purge({ kind: 'ids', ids: [r.id] }, <>Remove this change of {idText(r.docId)} from the history?</>)}>
+          <button className="btn ghost icon small" title="Purge this change" onClick={() => void purge({ kind: 'ids', ids: [r.id] }, <>Remove this change of {shownId(r.docId)} from the history?</>)}>
             <Icon name="trash" size={13} />
           </button>
         </div>
@@ -568,13 +577,15 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
             <Icon name="warn" size={13} /> {d.conflict}. Restoring overwrites the newer edits highlighted in <b>Current</b>.
           </div>
         )}
-        {d.currentError && <div className="notice error chv-conflict">Current document: {d.currentError}</div>}
+        {d.currentError && <div className="notice error chv-conflict">Current document: {shownError(d.currentError)}</div>}
         {r.op === 'drop' ? (
           <div className="chv-empty">
             <Icon name="warn" size={22} />
             <div>{r.label}</div>
             <div className="faint">Dropping a collection before an import is noted here, but its documents were not captured.</div>
           </div>
+        ) : hidden ? (
+          <SensitiveCover connId={tab.connId} scope={tab.id}>{null}</SensitiveCover>
         ) : (
           <div className="chv-panes">
             <DocPane title="Before" hint={r.op === 'insert' ? undefined : 'restored by Restore'} tone="before" doc={d.before} marks={beforeMarks} empty="None — the document was inserted by this change" />
@@ -740,9 +751,10 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
         </div>
       )}
 
+      {!!batches?.length && <SensitiveBar connId={tab.connId} scope={tab.id} />}
       <div className="chv-body">
         <div className="chv-list">
-          {error && <div className="notice error chv-list-msg">{error}</div>}
+          {error && <div className="notice error chv-list-msg">{shownError(error)}</div>}
           {loading && <div className="loading-bar" />}
           {batches && batches.length === 0 && !error && (
             <div className="chv-empty">
@@ -760,7 +772,7 @@ export function CollectionHistoryView({ tab }: { tab: ToolTab }): ReactElement {
         </div>
         <div className="chv-side">
           {current?.kind === 'record' && detail && detail.record.id === current.id && recordDetail(detail)}
-          {current?.kind === 'record' && detailError && <div className="notice error chv-list-msg">{detailError}</div>}
+          {current?.kind === 'record' && detailError && <div className="notice error chv-list-msg">{shownError(detailError)}</div>}
           {current?.kind === 'batch' && currentBatch && batchDetail(currentBatch)}
           {(!current || (current.kind === 'batch' && !currentBatch)) && (
             <div className="chv-empty">
