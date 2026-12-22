@@ -217,3 +217,12 @@ describe('titles of scripts, which name their drafts', () => {
     expect(s().tabs.map((t) => t.title).sort()).toEqual(['Mine', 'Mine (2)'])
   })
 })
+
+it('a new try to connect takes the message of the failed one away', async () => {
+  const p = await renderer<{ startAttempt: (id: string, name: string) => string; failAttempt: (id: string, error: string) => void; useConnectAttempts: { getState: () => { list: { id: string }[] } } }>('state/connectProgress.ts')
+  const other = p.startAttempt('k1', 'Local')
+  p.failAttempt(other, 'no route')
+  p.failAttempt(p.startAttempt('k2', 'VPN'), 'no route')
+  const again = p.startAttempt('k2', 'VPN')
+  expect(p.useConnectAttempts.getState().list.map((a) => a.id)).toEqual([other, again])
+})

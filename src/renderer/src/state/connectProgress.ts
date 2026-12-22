@@ -39,7 +39,8 @@ let seq = 0
 
 export function startAttempt(configId: string, name: string, color?: string): string {
   const id = `connect-${Date.now().toString(36)}-${++seq}`
-  useConnectAttempts.setState((s) => ({ list: [...s.list, { id, configId, name, color, steps: [], status: 'running', startedAt: Date.now(), visible: false }] }))
+  // The message of an earlier failure is out of date now.
+  useConnectAttempts.setState((s) => ({ list: [...s.list.filter((a) => a.configId !== configId || a.status === 'running'), { id, configId, name, color, steps: [], status: 'running', startedAt: Date.now(), visible: false }] }))
   setTimeout(() => patch(id, () => ({ visible: true })), SHOW_AFTER_MS)
   return id
 }
