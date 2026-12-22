@@ -236,6 +236,37 @@ const shot = async (name) => {
   console.log('shot', name)
 }
 
+/**
+ * An entry of the open context menu, also one inside a submenu: those open when the mouse is over them.
+ */
+const menuItem = async (text) => {
+  await win.waitForSelector('.ctx .ctx-item')
+  const item = win.locator('.ctx-item', { hasText: text }).first()
+  const parents = win.locator('.ctx-item[aria-haspopup]:not(.disabled)')
+  for (let i = 0; !(await item.count()) && i < (await parents.count()); i++) {
+    await parents.nth(i).hover()
+    await win.waitForTimeout(350)
+  }
+  return item
+}
+/** Escape on the top dialog; when it asks about unsaved changes, they are discarded. */
+const leaveDialog = async () => {
+  await win.keyboard.press('Escape')
+  await win.waitForTimeout(150)
+  const discard = win.locator('.modal[role="alertdialog"] .btn', { hasText: 'Discard' })
+  if (await discard.count()) await discard.click()
+  await win.waitForTimeout(150)
+}
+// Closing with unsaved playground scripts asks in a system dialog, which would block this script: answer "close".
+await app.evaluate(({ dialog }) => {
+  dialog.showMessageBoxSync = () => 1
+})
+// Error messages stay until they are closed: close one that is shown, so that it never covers what is clicked next.
+await win.addLocatorHandler(win.locator('.toast.error .toast-close').first(), async (close) => {
+  console.log('error message:', ((await win.locator('.toast.error .toast-text').first().textContent()) ?? '').trim())
+  await close.click()
+})
+
 try {
   await win.waitForSelector('.app')
   // Settings → Workspace → Connection Manager at launch (on by default, no session to restore here).
@@ -279,7 +310,7 @@ try {
   await shot('03f-connection-editor-proxy')
   await win.locator('.modal .side-tabs button', { hasText: 'Authentication' }).click()
   await shot('03e-connection-editor-ask-password')
-  await win.keyboard.press('Escape')
+  await leaveDialog()
   // "Ask each time": connecting prompts for the password (cancelled here; the host does not exist).
   await win.locator('.list-row', { hasText: 'Production (Atlas)' }).dblclick()
   await win.waitForSelector('.modal input[data-secret="password"]')
@@ -389,7 +420,7 @@ try {
           .waitForSelector('.modal input[value="clip-other.example"]', { timeout: 3000 })
           .then(() => true)
           .catch(() => false)
-        await win.keyboard.press('Escape')
+        await leaveDialog()
       }
       const ok = first && !shown.includes('clip-secret') && shown.includes('clip-host.example') && !again && !saved && other && filled
       console.log('clipboard connection offer (once, password hidden, saved skipped, editor filled):', ok, `(${first}, ${!shown.includes('clip-secret')}, ${!again}, ${!saved}, ${other}, ${filled})`)
@@ -739,7 +770,7 @@ try {
 
   // Query profiler: enable for all operations, run a query, look at the entries
   await win.locator('.tree-row', { hasText: 'shop' }).first().click({ button: 'right' })
-  await win.locator('.ctx-item', { hasText: 'Query Profiler' }).click()
+  await (await menuItem('Query Profiler')).click()
   await win.waitForTimeout(1200)
   await win.locator('button:visible', { hasText: /^All$/ }).first().click().catch(() => {})
   await win.locator('button:visible', { hasText: 'Apply' }).first().click().catch(() => {})
@@ -775,12 +806,12 @@ try {
   // Phase 2 / 3 tools, one screenshot each (opened from the collection / database context menus).
   const collMenu = async (coll, item) => {
     await win.locator('.tree-row', { hasText: coll }).first().click({ button: 'right' })
-    await win.locator('.ctx-item', { hasText: item }).first().click()
+    await (await menuItem(item)).click()
     await win.waitForTimeout(2500)
   }
   const dbMenu = async (db, item) => {
     await win.locator('.tree-row', { hasText: db }).first().click({ button: 'right' })
-    await win.locator('.ctx-item', { hasText: item }).first().click()
+    await (await menuItem(item)).click()
     await win.waitForTimeout(2500)
   }
   const tool = async (name, fn) => {
@@ -794,8 +825,8 @@ try {
     }
   }
   await tool('21-aggregation', () => collMenu('orders', 'Pipeline Editor'))
-  await tool('22-indexes', () => collMenu('customers', 'Manage Indexes'))
-  await tool('23-schema', () => collMenu('customers', 'Schema Analysis'))
+  await tool('22-indexes', () => collMenu('customers', 'Indexes'))
+  await tool('23-schema', () => collMenu('customers', 'Schema'))
   await tool('24-sql', async () => {
     await collMenu('orders', 'SQL Query')
     await win.keyboard.press('Control+Enter')
@@ -830,7 +861,7 @@ try {
   }
   await tool('26-users', () => dbMenu('shop', 'Users & Roles'))
   await tool('27-query-manager', () => collMenu('customers', 'Query Library'))
-  await tool('28-compare', () => collMenu('orders', 'Diff & Sync'))
+  await tool('28-compare', () => collMenu('orders', 'Compare & Sync'))
   await tool('30-migrate-to-sql', () => dbMenu('shop', 'Migrate to SQL'))
   await tool('31-import-from-sql', () => dbMenu('shop', 'Import from SQL'))
   await tool('32-masking', () => collMenu('customers', 'Data Masking'))
@@ -888,11 +919,11 @@ try {
     await win.waitForSelector('.modal [data-pref="shellConfirm"]')
     await win.waitForTimeout(800)
   })
-  await win.keyboard.press('Escape')
+  await leaveDialog()
 
   // Phase 6 tools
   await tool('37-change-history', () => collMenu('customers', 'Change History'))
-  await tool('38-validation', () => collMenu('customers', 'Validation Rules'))
+  await tool('38-validation', () => collMenu('customers', 'Validation'))
   await tool('39-edit-view', () => collMenu('vipCustomers', 'Edit View'))
   await tool('40-find-in-database', async () => {
     await dbMenu('shop', 'Find in Database')
@@ -907,12 +938,12 @@ try {
   })
   await tool('42-server-status', async () => {
     await win.locator('.tree-row', { hasText: 'Local demo' }).first().click({ button: 'right' })
-    await win.locator('.ctx-item', { hasText: 'Server Status' }).first().click()
+    await (await menuItem('Server Status')).click()
     await win.waitForTimeout(6000)
   })
   await tool('43-tasks', async () => {
     await win.locator('.tree-row', { hasText: 'Local demo' }).first().click({ button: 'right' })
-    await win.locator('.ctx-item', { hasText: 'Tasks' }).first().click()
+    await (await menuItem('Tasks')).click()
     await win.waitForTimeout(1500)
   })
   // Many tabs open by now: arrows and the all-tabs list page through the ones that do not fit.
@@ -990,7 +1021,7 @@ try {
     console.log('proxy test →', result)
     if (!result.includes('direct (local address)')) throw new Error(`Unexpected proxy test result: ${result}`)
   })
-  await win.keyboard.press('Escape')
+  await leaveDialog()
   await tool('48-prefs-results', async () => {
     await win.locator('[title="Settings"]').click()
     await win.locator('.modal .pref-nav button', { hasText: 'Browsing data' }).click()
@@ -1048,10 +1079,7 @@ try {
   await win.waitForTimeout(800)
   const importedText = await win.locator('.modal').last().textContent().catch(() => '')
   console.log('studio 3t import:', /Atlas Demo/.test(importedText ?? '') && /Tunnelled Demo/.test(importedText ?? ''))
-  while (await win.locator('.modal').count()) {
-    await win.keyboard.press('Escape')
-    await win.waitForTimeout(200)
-  }
+  while (await win.locator('.modal').count()) await leaveDialog()
   // Value colours: change the dark-theme string colour, check a string cell uses it, then reset.
   await tool('59-prefs-colours', async () => {
     await win.locator('[title="Settings"]').click()
