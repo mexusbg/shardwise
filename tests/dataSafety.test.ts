@@ -5,7 +5,7 @@ import { join } from 'path'
 import ExcelJS from 'exceljs'
 import { GridFSBucket, MongoClient } from 'mongodb'
 import { MongoMemoryServer } from 'mongodb-memory-server'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JobProgress } from '@shared/api'
 import { buildUri, newConnectionConfig, parseUri, stripUriPassword } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
@@ -100,11 +100,7 @@ describe('with a server', () => {
   let masking: Masking
   let gridfs: GridFs
   const watcher = new JobWatcher()
-  let listen: ((p: JobProgress) => void) | null = null
-  const feed = (p: JobProgress): void => {
-    listen?.(p)
-    watcher.feed(p)
-  }
+  const feed = (p: JobProgress): void => watcher.feed(p)
   const cfg = (id: string, more: Partial<ConnectionConfig> = {}): ConnectionConfig => ({ ...parseUri(server.getUri()), id, name: id, ...more })
   const db = (): ReturnType<MongoClient['db']> => client.db('d')
 
@@ -122,7 +118,6 @@ describe('with a server', () => {
     await server?.stop()
   })
   beforeEach(async () => {
-    listen = null
     await mgr.closeAll()
     await db().dropDatabase()
   })
@@ -255,13 +250,24 @@ describe('with a server', () => {
     const folder = await fs.mkdtemp(join(dir, 'g-'))
     const target = join(folder, 'mine.bin')
     await fs.writeFile(target, 'my old content')
+    // Cancelled from the stream itself: a fast disk is done before the first progress message is sent.
+    const open = GridFSBucket.prototype.openDownloadStream
     let stop = ''
-    listen = (p) => p.done > 0 && p.state === 'running' && p.jobId === stop && gridfs.cancel(stop)
+    let chunks = 0
+    const spy = vi.spyOn(GridFSBucket.prototype, 'openDownloadStream').mockImplementation(function (this: GridFSBucket, ...a: Parameters<typeof open>) {
+      const s = open.apply(this, a)
+      const push = s.push.bind(s)
+      s.push = (c, enc) => {
+        if (++chunks === 3) gridfs.cancel(stop)
+        return push(c, enc)
+      }
+      return s
+    })
     stop = gridfs.download(connId, 'd', 'fs', [up.id], { file: target })
-    expect((await watcher.wait(stop)).state).toBe('cancelled')
+    const cancelled = await watcher.wait(stop).finally(() => spy.mockRestore())
+    expect(cancelled.state).toBe('cancelled')
     expect(await fs.readdir(folder)).toEqual(['mine.bin'])
     expect(await fs.readFile(target, 'utf8')).toBe('my old content')
-    listen = null
     expect((await watcher.wait(gridfs.download(connId, 'd', 'fs', [up.id], { file: target }))).state).toBe('done')
     expect((await fs.stat(target)).size).toBe(20_000_000)
     expect(await fs.readdir(folder)).toEqual(['mine.bin'])
