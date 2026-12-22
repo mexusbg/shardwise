@@ -326,6 +326,16 @@ export class ConnectionManager {
     return l.guarded
   }
 
+  /**
+   * The client without the read-only guard. Only for what changes nothing: ending the app's own running queries
+   * (runs.ts), which needs the killOp command.
+   */
+  unguarded(connId: string): MongoClient {
+    const l = this.live.get(connId)
+    if (!l) throw new Error('Not connected (the connection was closed)')
+    return l.client
+  }
+
   config(connId: string): ConnectionConfig {
     const l = this.live.get(connId)
     if (!l) throw new Error('Not connected (the connection was closed)')

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'timers/promises'
 import type { AbstractCursor, ClientSession, Collection, Document, Filter, MongoClient } from 'mongodb'
-import type { Doc, ExportPipeline } from '@shared/api'
-import { collationOption } from '../mongo/ops'
+import type { Doc, ExportPipeline, QueryHint } from '@shared/api'
+import { collationOption, hintOption } from '../mongo/ops'
 import { asBuffer, idElement } from '../mongo/rawBson'
 import { decodeId } from './bsonCodec'
 
@@ -17,6 +17,7 @@ export interface ReadSpec {
   skip?: number
   limit?: number
   collation?: Doc | null
+  hint?: QueryHint | null
   pipeline?: ExportPipeline
 }
 
@@ -45,7 +46,7 @@ const refusesNoTimeout = (e: unknown): boolean => /notimeout|noCursorTimeout/i.t
 
 /** 1 / -1 when the documents come in _id order, so a read can go on after the last one; else 0. */
 export function idOrder(spec: ReadSpec): 1 | -1 | 0 {
-  if (spec.pipeline || spec.skip || spec.collation) return 0
+  if (spec.pipeline || spec.skip || spec.collation || spec.hint) return 0
   const id = spec.projection?._id
   if (id !== undefined && id !== 1 && id !== true && !(typeof id === 'object' && Number(id) === 1)) return 0
   const keys = Object.entries(spec.sort ?? {})
@@ -67,13 +68,14 @@ export async function* readRaw(client: MongoClient, db: string, coll: string, sp
     const common = { raw: true, session, signal: o.signal, collation: collationOption(spec.collation) }
     if (spec.pipeline) {
       const p = spec.pipeline
-      const options = { ...common, collation: collationOption(p.collation), allowDiskUse: p.allowDiskUse, maxTimeMS: p.maxTimeMS || undefined }
+      const options = { ...common, collation: collationOption(p.collation), allowDiskUse: p.allowDiskUse, maxTimeMS: p.maxTimeMS || undefined, ...hintOption(p.hint) }
       return (coll ? client.db(db).collection(coll).aggregate(p.stages as Document[], options) : client.db(db).aggregate(p.stages as Document[], options)) as unknown as AbstractCursor<unknown>
     }
     const c: Collection<Document> = client.db(db).collection(coll)
     const at = last && (decodeId(last) as Document)
     return c.find((spec.filter ?? {}) as Filter<Document>, {
       ...common,
+      ...hintOption(spec.hint),
       noCursorTimeout: noCursorTimeout || undefined,
       projection: spec.projection ?? undefined,
       sort: (spec.sort ?? undefined) as Document | undefined,
@@ -117,7 +119,7 @@ export async function* readRaw(client: MongoClient, db: string, coll: string, sp
       if (!isTransient(e)) throw e
       const reason = (e as Error).message
       if (read && !order) {
-        const hint = spec.pipeline || spec.sort || spec.skip || spec.collation ? '' : ' Reading in _id order (an option of the export) lets it go on after such a break.'
+        const hint = spec.pipeline || spec.sort || spec.skip || spec.collation || spec.hint ? '' : ' Reading in _id order (an option of the export) lets it go on after such a break.'
         throw new Error(`The connection broke after ${read.toLocaleString('en-US')} documents and the export cannot go on in the middle of this result: ${reason}.${hint}`, { cause: e })
       }
       if (attempt >= delays.length) throw new Error(`The connection broke and could not be restored after ${attempt} attempts: ${reason}`, { cause: e })

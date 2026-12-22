@@ -15,8 +15,10 @@ import {
   Timestamp,
   UUID
 } from 'bson'
-import { parseFilter, toJSString } from 'mongodb-query-parser'
-import { withNodeBuffer } from './parserBuffer'
+import { parseFilter } from 'mongodb-query-parser'
+import { hasOwnBsonType, readShell, writeShell } from './shellSyntax'
+import { binaryBytes, isLegacyUuid, isUuid, legacyUuid, newUuid, randomUuid, uuidBytes, uuidString } from './uuid'
+import type { UuidOrder } from './uuid'
 
 /** Value types the user can pick when entering or converting a value. */
 export const EDITABLE_TYPES = [
@@ -31,17 +33,17 @@ export const EDITABLE_TYPES = [
   'null',
   'regex',
   'array',
-  'object'
+  'object',
+  'uuid',
+  'binary',
+  'timestamp',
+  'code'
 ] as const
 export type EditableType = (typeof EDITABLE_TYPES)[number]
 
 /** Every BSON type we can recognise in a document. */
 export type BsonTypeName =
   | EditableType
-  | 'binary'
-  | 'uuid'
-  | 'timestamp'
-  | 'code'
   | 'symbol'
   | 'dbref'
   | 'minKey'
@@ -112,6 +114,8 @@ export function bsonTypeOf(v: unknown): BsonTypeName {
   if (v instanceof Date || Object.prototype.toString.call(v) === '[object Date]') return 'date'
   if (v instanceof RegExp || Object.prototype.toString.call(v) === '[object RegExp]') return 'regex'
   if (Array.isArray(v)) return 'array'
+  // A document may have a field of that name; the BSON classes inherit theirs.
+  if (hasOwnBsonType(v as object)) return 'object'
   const t = (v as { _bsontype?: string })._bsontype
   switch (t) {
     case 'ObjectId':
@@ -127,7 +131,7 @@ export function bsonTypeOf(v: unknown): BsonTypeName {
     case 'BSONRegExp':
       return 'regex'
     case 'Binary':
-      return (v as Binary).sub_type === Binary.SUBTYPE_UUID ? 'uuid' : 'binary'
+      return isUuid(v) ? 'uuid' : 'binary'
     case 'Timestamp':
       return 'timestamp'
     case 'Code':
@@ -150,9 +154,9 @@ export function isPlainDoc(v: unknown): v is Record<string, unknown> {
 }
 
 const numberText = (v: unknown): string => {
-  if (typeof v === 'number') return String(v)
+  if (typeof v === 'number') return Object.is(v, -0) ? '-0' : String(v)
   const t = (v as { _bsontype?: string } | null)?._bsontype
-  if (t === 'Double' || t === 'Int32') return String((v as Double).valueOf())
+  if (t === 'Double' || t === 'Int32') return numberText((v as Double).valueOf())
   return String(v)
 }
 
@@ -164,15 +168,15 @@ const UTC_ISODATE = /ISODate\('(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)'\)/
  * mongosh syntax of a value. Dates are written in the zone of Settings → Dates & time zones with its offset
  * (`ISODate('2026-10-30T16:00:00.000+02:00')`), which parses back to the same instant.
  */
-export function shellText(v: unknown, indent: number | string = 0): string {
+export function shellText(v: unknown, indent: number | string = 0, uuids: UuidOrder = 'stored'): string {
   if (v === undefined) return 'undefined'
-  const text = toJSString(v as object, indent) ?? String(v)
+  const text = writeShell(v, indent, uuids)
   const zone = resolveZone(getDataDateDisplay().zone)
   return zone === 'UTC' ? text : text.replace(UTC_ISODATE, (_, iso: string) => `ISODate('${dataDateEditText(new Date(iso))}')`)
 }
 
 /** Text the user sees in an editor for a value of an editable type (inverse of parseTyped). */
-export function editText(v: unknown): string {
+export function editText(v: unknown, uuids: UuidOrder = 'stored'): string {
   const t = bsonTypeOf(v)
   switch (t) {
     case 'string':
@@ -199,13 +203,21 @@ export function editText(v: unknown): string {
       const r = v as BSONRegExp
       return `/${r.pattern}/${r.options}`
     }
+    case 'uuid':
+      return uuidString(v as Binary, uuids)
+    case 'timestamp': {
+      const x = v as Timestamp
+      return `Timestamp({ t: ${x.t}, i: ${x.i} })`
+    }
+    case 'code':
+      return String((v as Code).code)
     default:
-      return shellText(v, 2)
+      return shellText(v, 2, uuids)
   }
 }
 
 /** Compact one-line text for table cells. */
-export function cellText(v: unknown): string {
+export function cellText(v: unknown, uuids: UuidOrder = 'stored'): string {
   const t = bsonTypeOf(v)
   switch (t) {
     case 'string':
@@ -231,13 +243,13 @@ export function cellText(v: unknown): string {
       return `Binary(${b.sub_type}) ${b.length()} bytes`
     }
     case 'uuid':
-      return (v as Binary).toUUID().toHexString()
+      return uuidString(v as Binary, uuids)
     case 'dbref': {
       const r = v as DBRef
-      return `DBRef(${r.collection}, ${shellText(r.oid)})`
+      return `DBRef(${r.collection}, ${shellText(r.oid, 0, uuids)})`
     }
     default:
-      return editText(v)
+      return editText(v, uuids)
   }
 }
 
@@ -246,8 +258,10 @@ const INT32_MAX = 2147483647
 
 function parseRegexText(text: string): BSONRegExp {
   const m = /^\/(.*)\/([a-z]*)$/s.exec(text.trim())
-  if (m) return new BSONRegExp(m[1], m[2])
-  return new BSONRegExp(text, '')
+  const bad = m && [...m[2]].find((c) => !'ilmsux'.includes(c))
+  if (bad) throw new ValueParseError(`MongoDB does not support the regular expression option '${bad}'`)
+  if (m && new Set(m[2]).size !== m[2].length) throw new ValueParseError('A regular expression option is given twice')
+  return m ? new BSONRegExp(m[1], m[2]) : new BSONRegExp(text, '')
 }
 
 /** Parse editor text as a value of the given type. Throws ValueParseError on bad input. */
@@ -264,6 +278,7 @@ export function parseTyped(text: string, type: EditableType): unknown {
     }
     case 'long':
       if (!/^[-+]?\d+$/.test(s)) throw new ValueParseError(`'${text}' is not a valid Int64`)
+      if (BigInt(s.replace(/^\+/, '')) !== BigInt.asIntN(64, BigInt(s.replace(/^\+/, '')))) throw new ValueParseError(`'${text}' is out of Int64 range`)
       return Long.fromString(s.replace(/^\+/, ''))
     case 'double': {
       const n = Number(s)
@@ -297,6 +312,22 @@ export function parseTyped(text: string, type: EditableType): unknown {
       return null
     case 'regex':
       return parseRegexText(text)
+    case 'uuid': {
+      const bytes = uuidBytes(s)
+      if (bytes) return newUuid(bytes)
+      const v = tryShell(s)
+      if (isUuid(v)) return v
+      throw new ValueParseError(`'${text}' is not a valid UUID`)
+    }
+    case 'binary': {
+      const v = tryShell(s)
+      if (bsonTypeOf(v) === 'binary' || bsonTypeOf(v) === 'uuid') return v
+      throw new ValueParseError('Not a binary value')
+    }
+    case 'timestamp':
+      return parseTimestampText(s)
+    case 'code':
+      return new Code(text)
     case 'array':
     case 'object': {
       let v: unknown
@@ -312,10 +343,42 @@ export function parseTyped(text: string, type: EditableType): unknown {
   }
 }
 
+function tryShell(s: string): unknown {
+  try {
+    return parseShellValue(s)
+  } catch {
+    return undefined
+  }
+}
+
+const UINT32_MAX = 0xffffffff
+
+/** `Timestamp({ t: 1700000000, i: 1 })`, `Timestamp(1700000000, 1)` or `1700000000, 1`. */
+function parseTimestampText(s: string): Timestamp {
+  const m = /^(?:Timestamp\()?\s*(?:\{\s*t:\s*)?(\d+)\s*(?:[,:]\s*(?:i:\s*)?(\d+)\s*)?\}?\s*\)?$/.exec(s)
+  const t = Number(m?.[1])
+  const i = Number(m?.[2] ?? 0)
+  if (!m || t > UINT32_MAX || i > UINT32_MAX) throw new ValueParseError(`'${s}' is not a valid Timestamp (seconds and a counter, both up to ${UINT32_MAX})`)
+  return new Timestamp({ t, i })
+}
+
+/**
+ * parseTyped for a value that replaces `old`: what the text does not show is kept. A legacy UUID stays a legacy one
+ * (typed in the byte order it is shown in), Code keeps its scope.
+ */
+export function parseLike(text: string, type: EditableType, old: unknown, uuids: UuidOrder = 'stored'): unknown {
+  if (type === 'uuid' && isLegacyUuid(old)) {
+    const bytes = uuidBytes(text)
+    if (bytes) return legacyUuid(bytes, uuids)
+  }
+  const v = parseTyped(text, type)
+  if (type === 'code' && bsonTypeOf(old) === 'code' && (old as Code).scope) return new Code((v as Code).code, (old as Code).scope)
+  return v
+}
+
 /** Parse any shell-syntax expression (object, array or scalar). */
 export function parseShellValue(text: string): unknown {
-  const wrapped = withNodeBuffer(() => parseFilter(`{"v": ${text}}`)) as { v: unknown }
-  return wrapped.v
+  return readShell(`{"v": ${text}\n}`, (t) => (parseFilter(t) as { v?: unknown } | undefined)?.v)
 }
 
 /** Convert a value to another type, keeping as much meaning as possible. */
@@ -323,7 +386,11 @@ export function convertValue(v: unknown, to: EditableType): unknown {
   if (to === 'null') return null
   const from = bsonTypeOf(v)
   if (from === to) return v
-  if (to === 'string') return from === 'object' || from === 'array' ? shellText(v) : editText(v)
+  if (to === 'string') return from === 'object' || from === 'array' ? shellText(v) : from === 'binary' ? (v as Binary).toString('base64') : editText(v)
+  if (from === 'uuid' && to === 'binary') return new Binary(binaryBytes(v as Binary), Binary.SUBTYPE_DEFAULT)
+  if (from === 'date' && to === 'timestamp') return new Timestamp({ t: Math.floor((v as Date).getTime() / 1000), i: 0 })
+  if (from === 'timestamp' && to === 'date') return new Date((v as Timestamp).t * 1000)
+  if (from === 'binary' && to === 'uuid' && (v as Binary).length() === 16) return newUuid(binaryBytes(v as Binary))
   if (to === 'date' && from === 'objectId') return (v as ObjectId).getTimestamp()
   if (to === 'array') return [v]
   return parseTyped(editText(v), to)
@@ -356,8 +423,19 @@ export function defaultValue(type: EditableType): unknown {
       return []
     case 'object':
       return {}
+    case 'uuid':
+      return randomUuid()
+    case 'binary':
+      return new Binary(new Uint8Array(0), Binary.SUBTYPE_DEFAULT)
+    case 'timestamp':
+      return new Timestamp({ t: Math.floor(Date.now() / 1000), i: 1 })
+    case 'code':
+      return new Code('function () {\n  \n}')
   }
 }
+
+/** Types edited in the one line of a table or tree cell; the others need the value dialog. */
+export const isInlineType = (t: BsonTypeName): t is EditableType => isEditableType(t) && !['array', 'object', 'null', 'binary', 'code'].includes(t)
 
 export function isEditableType(t: BsonTypeName): t is EditableType {
   return (EDITABLE_TYPES as readonly string[]).includes(t)

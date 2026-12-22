@@ -1,0 +1,65 @@
+.ref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+}
+.ref-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ref-hit:hover {
+  background: var(--bg-hover);
+}
+.ref-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.ref-value {
+  overflow-wrap: anywhere;
+}
+.ref-table {
+  width: 100%;
+  margin: 10px 0;
+  border-collapse: collapse;
+}
+.ref-table th {
+  padding: 4px 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+.ref-table td {
+  height: 34px;
+  padding: 3px 8px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.ref-table .num {
+  text-align: right;
+  white-space: nowrap;
+}
+.ref-note {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.modal .notice + .ref-list,
+.ref-note + .notice,
+.ref-list + .notice {
+  margin-top: 8px;
+}

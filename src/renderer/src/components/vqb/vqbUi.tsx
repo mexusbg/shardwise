@@ -16,6 +16,10 @@ export const TYPE_COLOR: Record<EditableType, string> = {
   objectId: 'var(--t-oid)',
   null: 'var(--t-null)',
   regex: 'var(--t-regex)',
+  uuid: 'var(--t-oid)',
+  binary: 'var(--t-object)',
+  timestamp: 'var(--t-date)',
+  code: 'var(--t-regex)',
   array: 'var(--t-object)',
   object: 'var(--t-object)'
 }
@@ -31,6 +35,10 @@ const TYPE_SHORT: Record<EditableType, string> = {
   objectId: 'oid',
   null: 'null',
   regex: 'regex',
+  uuid: 'uuid',
+  binary: 'bin',
+  timestamp: 'ts',
+  code: 'code',
   array: 'arr',
   object: 'obj'
 }
@@ -63,6 +71,7 @@ export function FieldChip({ value, listId, onChange, placeholder = 'field', disa
         spellCheck={false}
         disabled={disabled}
         placeholder={placeholder}
+        aria-label={placeholder[0].toUpperCase() + placeholder.slice(1)}
         title={title ?? (value || 'Field name (dot notation for nested fields)')}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -95,7 +104,7 @@ export interface Choice<T extends string> {
 }
 
 /** Native select dressed as an inline word chip. Options may be grouped. */
-export function ChipSelect<T extends string>({ value, groups, onChange, title, className }: { value: T; groups: { label?: string; options: Choice<T>[] }[]; onChange: (v: T) => void; title?: string; className?: string }): ReactElement {
+export function ChipSelect<T extends string>({ value, groups, onChange, title, className, label }: { value: T; groups: { label?: string; options: Choice<T>[] }[]; onChange: (v: T) => void; title?: string; className?: string; label?: string }): ReactElement {
   const opts = (o: Choice<T>[]): ReactNode =>
     o.map((c) => (
       <option key={c.value} value={c.value} title={c.title}>
@@ -104,7 +113,7 @@ export function ChipSelect<T extends string>({ value, groups, onChange, title, c
     ))
   return (
     <span className={cls('vqb-pick', className)}>
-      <select value={value} title={title} onChange={(e) => onChange(e.target.value as T)}>
+      <select value={value} title={title} aria-label={label} onChange={(e) => onChange(e.target.value as T)}>
         {groups.map((g, i) =>
           g.label ? (
             <optgroup key={g.label} label={g.label}>
@@ -191,13 +200,13 @@ const Eye = ({ off }: { off?: boolean }): ReactElement => (
 export function RowActions({ enabled, onEnabled, onDuplicate, onRemove, what }: { enabled: boolean; onEnabled: (on: boolean) => void; onDuplicate: () => void; onRemove: () => void; what: string }): ReactElement {
   return (
     <span className="vqb-acts">
-      <button className={cls('vqb-act', !enabled && 'off')} aria-pressed={!enabled} title={enabled ? `Turn this ${what} off` : `Turn this ${what} on`} onClick={() => onEnabled(!enabled)}>
+      <button className={cls('vqb-act', !enabled && 'off')} aria-pressed={!enabled} aria-label={`Turn this ${what} off`} title={enabled ? `Turn this ${what} off` : `Turn this ${what} on`} onClick={() => onEnabled(!enabled)}>
         <Eye off={!enabled} />
       </button>
-      <button className="vqb-act" title={`Duplicate ${what}`} onClick={onDuplicate}>
+      <button className="vqb-act" aria-label={`Duplicate ${what}`} title={`Duplicate ${what}`} onClick={onDuplicate}>
         <Icon name="duplicate" size={12} />
       </button>
-      <button className="vqb-act danger" title={`Delete ${what}`} onClick={onRemove}>
+      <button className="vqb-act danger" aria-label={`Delete ${what}`} title={`Delete ${what}`} onClick={onRemove}>
         <Icon name="trash" size={12} />
       </button>
     </span>

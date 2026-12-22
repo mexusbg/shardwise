@@ -1,7 +1,11 @@
 import { createContext, useContext, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent, ReactElement, ReactNode } from 'react'
-import { MONGO_TYPE_ALIASES } from '@shared/bsonValue'
+import { editText, MONGO_TYPE_ALIASES } from '@shared/bsonValue'
+import { getDataDateDisplay, resolveZone } from '@shared/dateFormat'
+import { QUICK_RANGES, quickRange } from '@shared/vqb/dateRanges'
+import type { QuickRangeId } from '@shared/vqb/dateRanges'
 import { OPERATOR_BY_ID, STRING_MATCH_OPS } from '@shared/vqb/operators'
+import { newGroup, newRule } from '@shared/vqb/types'
 import type { Group, GroupOp, Node, OperatorId, Rule } from '@shared/vqb/types'
 import type { QueryTab } from '../../state/store'
 import { Icon } from '../Icon'
@@ -67,6 +71,8 @@ const OP_GROUPS: { label: string; ops: [OperatorId, string, string][] }[] = [
       ['all', 'has all of', '$all']
     ]
   },
+  { label: 'Array', ops: [['size', 'has this many elements', '$size']] },
+  { label: 'Number', ops: [['mod', 'divided by', '$mod: [divisor, remainder]']] },
   {
     label: 'Text',
     ops: [
@@ -94,6 +100,15 @@ const OP_GROUPS: { label: string; ops: [OperatorId, string, string][] }[] = [
       ['notType', 'is not of type', '$not $type']
     ]
   },
+  {
+    label: 'Place',
+    ops: [
+      ['near', 'is near', '$near: nearest first; needs a 2dsphere index'],
+      ['withinCircle', 'is at most this far from', '$geoWithin $centerSphere'],
+      ['withinShape', 'is inside the shape', '$geoWithin $geometry'],
+      ['intersects', 'touches the shape', '$geoIntersects']
+    ]
+  },
   { label: 'Search', ops: [['text', 'matches text search', '$text']] }
 ]
 
@@ -109,6 +124,9 @@ const ARRAY_OPS: Choice<GroupOp>[] = [
   { value: 'elemMatch', label: 'has an element where', title: '$elemMatch' },
   { value: 'notElemMatch', label: 'has no element where', title: '$not: { $elemMatch }' }
 ]
+/** Not an operator of a condition: turns it into a group on the elements of the field. */
+const ELEMENT_CHOICE = 'elements'
+
 const RAILS = ['var(--leaf)', 'var(--t-number)', 'var(--t-bool)', 'var(--t-date)']
 
 const isArrayOp = (op: GroupOp): boolean => op === 'elemMatch' || op === 'notElemMatch'
@@ -187,7 +205,7 @@ function GroupBlock({ group: g, parent, depth }: { group: Group; parent?: Group;
           {arr ? (
             <>
               <FieldChip value={g.field ?? ''} listId={listId} placeholder="array field" onChange={(field) => set({ field })} />
-              <ChipSelect className="vqb-arrop" value={g.op} groups={[{ options: ARRAY_OPS }]} onChange={(op) => set({ op })} />
+              <ChipSelect className="vqb-arrop" label="Array condition" value={g.op} groups={[{ options: ARRAY_OPS }]} onChange={(op) => set({ op })} />
             </>
           ) : (
             <span className="vqb-hint">of the following</span>
@@ -222,13 +240,19 @@ function RuleRow({ rule: r, parent, index }: { rule: Rule; parent: Group; index:
   const inArray = isArrayOp(parent.op)
   const groups = OP_GROUPS.map((g) => ({
     label: g.label,
-    options: g.ops
+    options: (g.ops as [OperatorId | typeof ELEMENT_CHOICE, string, string][])
       .filter(([id]) => {
+        if (id === ELEMENT_CHOICE) return true
         const types = OPERATOR_BY_ID[id].types
         return id === r.op || !types || types.includes(r.valueType)
       })
+      .concat(g.label === 'Array' ? [[ELEMENT_CHOICE, 'has an element where…', '$elemMatch']] : [])
       .map(([value, label, title]) => ({ value, label, title }))
   })).filter((g) => g.options.length)
+  const setOp = (op: OperatorId | typeof ELEMENT_CHOICE): void => {
+    if (op !== ELEMENT_CHOICE) return set((x) => changeRuleOp(x, op))
+    edit((root) => updateNode(root, r.id, () => ({ ...newGroup('elemMatch', r.field), enabled: r.enabled, children: [newRule()] })))
+  }
   return (
     <div className={cls('vqb-rule', !r.enabled && 'disabled', err && 'error', over && 'drop-before')} {...drop}>
       <DragHandle mime={MIME_NODE} id={r.id} title="Drag to move this condition" />
@@ -246,11 +270,34 @@ function RuleRow({ rule: r, parent, index }: { rule: Rule; parent: Group; index:
             onChange={(field) => set((x) => seedRule(withKnownType({ ...x, field }, tab.docs ?? [], inArray ? (parent.field ?? '') : '')))}
           />
         )}
-        <ChipSelect className="vqb-op" value={r.op} groups={groups} title={OP_HINT[r.op]} onChange={(op) => set((x) => changeRuleOp(x, op))} />
+        <ChipSelect className="vqb-op" label="Operator" value={r.op} groups={groups} title={OP_HINT[r.op]} onChange={setOp} />
         {operand(r, set, err)}
+        {r.valueType === 'date' && ['one', 'two'].includes(OPERATOR_BY_ID[r.op].operand) && <QuickRange onPick={(id) => set((x) => ({ ...x, ...quickRangeRule(id) }))} />}
       </div>
       {err && <div className="vqb-error">{tab.vqb.errorMessage}</div>}
     </div>
+  )
+}
+
+/** The two ends of a quick range as the values of a "between" condition. */
+function quickRangeRule(id: QuickRangeId): Partial<Rule> {
+  const { from, to } = quickRange(id, resolveZone(getDataDateDisplay().zone))
+  return { op: 'range_gte_lt', value: editText(from), value2: editText(to) }
+}
+
+function QuickRange({ onPick }: { onPick: (id: QuickRangeId) => void }): ReactElement {
+  return (
+    <span className="vqb-quick" title="Fill in a usual range. The dates are fixed now: tomorrow, “Today” still means this day.">
+      <Icon name="history" size={11} />
+      <select value="" aria-label="Quick date range" onChange={(e) => e.target.value && onPick(e.target.value as QuickRangeId)}>
+        <option value="">Quick range</option>
+        {QUICK_RANGES.map((q) => (
+          <option key={q.id} value={q.id}>
+            {q.label}
+          </option>
+        ))}
+      </select>
+    </span>
   )
 }
 
@@ -261,8 +308,11 @@ function operand(r: Rule, set: (fn: (x: Rule) => Rule) => void, invalid: boolean
   const wide = r.valueType === 'date' || r.valueType === 'objectId' || r.valueType === 'array' || r.valueType === 'object'
   const input = (text: string, key: 'value' | 'value2', placeholder?: string): ReactElement => (
     <span className="vqb-in">
-      <ValueInput small type={r.valueType} text={text} invalid={invalid} placeholder={placeholder} onChange={(t) => patch({ [key]: t })} />
+      <ValueInput small type={r.valueType} text={text} invalid={invalid} placeholder={placeholder} label={placeholder === 'from' ? 'From' : placeholder === 'to' ? 'To' : 'Value'} onChange={(t) => patch({ [key]: t })} />
     </span>
+  )
+  const number = (text: string, key: 'value' | 'value2', label: string, placeholder: string): ReactElement => (
+    <input className={cls('input small mono vqb-number', invalid && 'invalid')} inputMode="numeric" aria-label={label} title={label} placeholder={placeholder} value={text} onChange={(e) => patch({ [key]: e.target.value })} />
   )
   switch (OPERATOR_BY_ID[r.op].operand) {
     case 'none':
@@ -301,18 +351,46 @@ function operand(r: Rule, set: (fn: (x: Rule) => Rule) => void, invalid: boolean
       return (
         <ChipSelect
           className="vqb-alias"
+          label="Type"
           value={r.value}
           groups={[{ options: (MONGO_TYPE_ALIASES.includes(r.value) ? MONGO_TYPE_ALIASES : [r.value, ...MONGO_TYPE_ALIASES]).map((t) => ({ value: t, label: t })) }]}
           onChange={(v) => patch({ value: v })}
         />
       )
+    case 'count':
+      return <span className="vqb-val">{number(r.value, 'value', 'Number of elements', '0')}</span>
+    case 'mod':
+      return (
+        <span className="vqb-val">
+          {number(r.value, 'value', 'Divisor', '2')}
+          <span className="vqb-word">leaves</span>
+          {number(r.value2, 'value2', 'Remainder', '0')}
+        </span>
+      )
+    case 'circle':
+      return (
+        <span className="vqb-val wide">
+          <input className={cls('input small mono grow', invalid && 'invalid')} aria-label="Longitude, latitude" title="Longitude first, then latitude" placeholder="23.32, 42.70" value={r.value} onChange={(e) => patch({ value: e.target.value })} />
+          <span className="vqb-word">{r.op === 'near' ? 'up to' : 'within'}</span>
+          {number(r.value2, 'value2', 'Distance in metres', r.op === 'near' ? 'any' : '1000')}
+          <span className="vqb-word">m</span>
+        </span>
+      )
+    case 'shape':
+      return (
+        <span className="vqb-val wide">
+          <span className="vqb-in">
+            <ValueInput small type="object" text={r.value} invalid={invalid} label="Shape as GeoJSON" placeholder="{ type: 'Polygon', coordinates: [ … ] }" onChange={(t) => patch({ value: t })} />
+          </span>
+        </span>
+      )
     case 'text':
       return (
         <>
           <span className="vqb-val">
-            <input className="input small grow" placeholder="words to search" value={r.value} onChange={(e) => patch({ value: e.target.value })} />
+            <input className="input small grow" aria-label="Words to search" placeholder="words to search" value={r.value} onChange={(e) => patch({ value: e.target.value })} />
           </span>
-          <input className="input small vqb-lang" placeholder="language" title="Text search language (optional)" value={r.textLanguage ?? ''} onChange={(e) => patch({ textLanguage: e.target.value || undefined })} />
+          <input className="input small vqb-lang" aria-label="Language" placeholder="language" title="Text search language (optional)" value={r.textLanguage ?? ''} onChange={(e) => patch({ textLanguage: e.target.value || undefined })} />
           <Toggle on={!!r.textCaseSensitive} onChange={(v) => patch({ textCaseSensitive: v || undefined })}>
             case sensitive
           </Toggle>
@@ -368,6 +446,7 @@ function Tokens({ rule: r, invalid, onChange }: { rule: Rule; invalid: boolean; 
       <input
         ref={input}
         className="vqb-token-input"
+        aria-label="Add a value"
         spellCheck={false}
         placeholder={tokens.length ? 'add…' : r.valueType === 'string' ? 'type a value, Enter to add' : 'values, Enter or comma to add'}
         value={draft}

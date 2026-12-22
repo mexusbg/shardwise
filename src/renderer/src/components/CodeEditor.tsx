@@ -7,6 +7,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewlineAndI
 import { javascript } from '@codemirror/lang-javascript'
 import { bracketMatching, foldEffect, foldedRanges, foldGutter, foldKeymap, syntaxHighlighting, unfoldEffect, HighlightStyle } from '@codemirror/language'
 import { completionKeymap } from '@codemirror/autocomplete'
+import { openSearchPanel, SearchQuery, setSearchQuery } from '@codemirror/search'
 import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { tags as t } from '@lezer/highlight'
 import type { EditorArea } from '@shared/api'
@@ -72,12 +73,16 @@ interface Props {
   invalid?: boolean
   className?: string
   autoFocus?: boolean
+  /** Name for screen readers. */
+  label?: string
   /** Autocomplete preference that applies (default: query editors). */
   area?: EditorArea
   /** Show only the first line, cut with an ellipsis, until the editor gets focus (query bar). */
   collapse?: boolean
   /** Ranges shown folded (full editors); applied again whenever the value or the ranges change. */
   folds?: { from: number; to: number }[]
+  /** Opens the search panel with this text whenever `n` changes (full editors). */
+  openSearch?: { text: string; n: number }
 }
 
 export function CodeEditor(p: Props): ReactElement {
@@ -123,7 +128,8 @@ export function CodeEditor(p: Props): ReactElement {
         ...historyKeymap,
         ...completionKeymap,
         ...foldKeymap,
-        indentWithTab
+        // One-line editors (query bar, small values) let Tab go to the next control.
+        ...(p.full ? [indentWithTab] : [])
       ]),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) latest.current.onChange?.(u.state.doc.toString())
@@ -135,6 +141,7 @@ export function CodeEditor(p: Props): ReactElement {
       // Read-only editors stay focusable (not `editable: false`): selecting, copying and Ctrl+F need keyboard focus.
       readOnlyComp.current.of(EditorState.readOnly.of(!!p.readOnly))
     ]
+    if (p.label) exts.push(EditorView.contentAttributes.of({ 'aria-label': p.label }))
     if (p.placeholder) exts.push(cmPlaceholder(p.placeholder))
     if (p.full) exts.push(lineNumbers(), foldGutter(), bracketFolding(), highlightActiveLine(), editorSearch())
     const style: Record<string, string> = {}
@@ -171,6 +178,15 @@ export function CodeEditor(p: Props): ReactElement {
       effects: readOnlyComp.current.reconfigure(EditorState.readOnly.of(!!p.readOnly))
     })
   }, [p.readOnly])
+
+  const searchRun = p.openSearch?.n
+  useEffect(() => {
+    const v = view.current
+    if (!v || !searchRun) return
+    v.focus()
+    openSearchPanel(v)
+    if (latest.current.openSearch?.text) v.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: latest.current.openSearch.text })) })
+  }, [searchRun])
 
   const collapsed = p.collapse && !focused ? (p.value.trim().includes('\n') ? 'collapsed more' : 'collapsed') : ''
   return (

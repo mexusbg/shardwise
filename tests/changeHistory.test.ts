@@ -12,7 +12,8 @@ import * as ops from '../src/main/mongo/ops'
 import { ConnectionManager } from '../src/main/mongo/manager'
 import { ChangeHistory } from '../src/main/changes/store'
 import { Restorer } from '../src/main/changes/restore'
-import { docIdText } from '../src/main/changes/recorder'
+import { docIdText, trackUndo } from '../src/main/changes/recorder'
+import { writeRaw } from '../src/main/mongo/rawBson'
 import { Comparisons } from '../src/main/compare/compare'
 import { Masking } from '../src/main/masking/masking'
 import { DocWriter } from '../src/main/transfer/importer'
@@ -389,6 +390,26 @@ describe('Update Documents dialog (updateDocuments)', () => {
     expect(await coll().countDocuments({ name: 'new', qty: 9 })).toBe(1)
   })
 
+  it('gives a document back byte by byte that a JavaScript object cannot hold', async () => {
+    // { _id, b: 1, "10": 2, "2": 3 }: number-like names out of order.
+    const raw = Buffer.from('24000000105f6964000900000010620001000000103130000200000010320003000000' + '00', 'hex')
+    raw.writeInt32LE(raw.length)
+    await writeRaw(coll(), [raw], { mode: 'insert', bypassDocumentValidation: true })
+    const { rec, undo } = trackUndo(h.forConn(connId))
+    expect(await ops.deleteDocuments(client, DB, 'items', { kind: 'ids', ids: [9] }, undefined, rec)).toBe(1)
+    expect(undo()).toMatchObject({ recorded: 1, batchId: expect.any(String) })
+    const r = await restorer.restore(connId, { batchIds: [undo().batchId!] }, false)
+    expect(r).toMatchObject({ restored: 1, failed: [] })
+    const back = (await coll().findOne({ _id: 9 as never }, { raw: true })) as unknown as Uint8Array
+    expect(Buffer.from(back).toString('hex')).toBe(raw.toString('hex'))
+  })
+
+  it('says that nothing was recorded', async () => {
+    const { rec, undo } = trackUndo(h.forConn(connId))
+    await ops.deleteDocuments(client, DB, 'items', { kind: 'all' }, { skipHistory: true }, rec)
+    expect(undo()).toEqual({ recorded: 0 })
+  })
+
   it('skips Change History when asked', async () => {
     const before = batches()
     await ops.updateDocuments(client, DB, 'items', { filter: {}, update: { $set: { x: 1 } }, multi: true, upsert: false }, { skipHistory: true }, h.forConn(connId))
@@ -401,6 +422,26 @@ describe('Delete Documents dialog (deleteDocuments)', () => {
     const n = await ops.deleteDocuments(client, DB, 'items', { kind: 'filter', filter: { qty: { $lte: 2 } } }, undefined, h.forConn(connId))
     expect(n).toBe(2)
     expect(recordsOf(latest().batchId)).toHaveLength(2)
+  })
+
+  it('gives a document back byte by byte that a JavaScript object cannot hold', async () => {
+    // { _id, b: 1, "10": 2, "2": 3 }: number-like names out of order.
+    const raw = Buffer.from('24000000105f6964000900000010620001000000103130000200000010320003000000' + '00', 'hex')
+    raw.writeInt32LE(raw.length)
+    await writeRaw(coll(), [raw], { mode: 'insert', bypassDocumentValidation: true })
+    const { rec, undo } = trackUndo(h.forConn(connId))
+    expect(await ops.deleteDocuments(client, DB, 'items', { kind: 'ids', ids: [9] }, undefined, rec)).toBe(1)
+    expect(undo()).toMatchObject({ recorded: 1, batchId: expect.any(String) })
+    const r = await restorer.restore(connId, { batchIds: [undo().batchId!] }, false)
+    expect(r).toMatchObject({ restored: 1, failed: [] })
+    const back = (await coll().findOne({ _id: 9 as never }, { raw: true })) as unknown as Uint8Array
+    expect(Buffer.from(back).toString('hex')).toBe(raw.toString('hex'))
+  })
+
+  it('says that nothing was recorded', async () => {
+    const { rec, undo } = trackUndo(h.forConn(connId))
+    await ops.deleteDocuments(client, DB, 'items', { kind: 'all' }, { skipHistory: true }, rec)
+    expect(undo()).toEqual({ recorded: 0 })
   })
 
   it('skips Change History when asked', async () => {

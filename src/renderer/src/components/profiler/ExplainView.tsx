@@ -4,7 +4,9 @@ import type { ReactElement, ReactNode } from 'react'
 import { shellText } from '@shared/bsonValue'
 import type { Doc } from '@shared/api'
 import type { AppliedQuery, ExplainVerbosity, QueryTab } from '../../state/store'
-import { runExplain } from '../../state/queryActions'
+import { runExplain, stopQuery } from '../../state/queryActions'
+import { RunStopButton } from '../query/RunButton'
+import { LimitButtons } from '../query/RunNotice'
 import { formatQuery } from '../../lib/queryText'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
@@ -31,6 +33,7 @@ function queryLabel(q?: AppliedQuery): string {
   if (hasKeys(q.sort)) s += `.sort(${inline(q.sort)})`
   if (q.skip) s += `.skip(${q.skip})`
   if (q.limit) s += `.limit(${q.limit})`
+  if (q.hint) s += `.hint(${typeof q.hint === 'string' ? JSON.stringify(q.hint) : inline(q.hint)})`
   return s
 }
 
@@ -331,9 +334,7 @@ export function ExplainView({ tab }: { tab: QueryTab }): ReactElement {
     <div className="xp">
       {loading && <div className="loading-bar" />}
       <div className="xp-toolbar">
-        <button className="btn primary small" onClick={() => runExplain(tab.id)} disabled={loading}>
-          <Icon name={loading ? 'refresh' : 'play'} size={11} /> {loading ? 'Explaining…' : 'Run Explain'}
-        </button>
+        <RunStopButton className="btn small" running={loading} startedAt={ex?.startedAt} what="the explain" label="Run Explain" runTitle="Explain the query of this tab" onRun={() => void runExplain(tab.id)} onStop={() => stopQuery(tab.id)} />
         <div className="segmented small" title="Verbosity">
           {VERBOSITY.map(([v, l]) => (
             <button key={v} className={(ex?.verbosity ?? 'executionStats') === v ? 'on' : ''} disabled={loading} onClick={() => runExplain(tab.id, v)}>
@@ -364,7 +365,7 @@ export function ExplainView({ tab }: { tab: QueryTab }): ReactElement {
           <Icon name="sparkle" size={12} /> Explain this plan with AI
         </button>
       </div>
-      {ex?.error && <div className="notice error selectable xp-error">{ex.error}</div>}
+      {ex?.error && <div className="notice error selectable xp-error" role="alert">{ex.error} {ex.timedOut && <LimitButtons tabId={tab.id} what="explain" />}</div>}
       {!result && !ex?.error && <div className="result-empty">{loading ? 'Explaining query…' : 'Run Explain to see how MongoDB executes this query.'}</div>}
       {result && mode === 'raw' && <CodeEditor value={rawText} readOnly full className="cm-json-view" />}
       {result && mode === 'visual' && parsed && (

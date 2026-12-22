@@ -1,5 +1,6 @@
 import type { CollationOptions, Document, Filter, MongoClient } from 'mongodb'
 import type { CopyResultSource } from '@shared/copyApi'
+import { hintOption } from '../mongo/ops'
 import type { SourceInfo } from './collections'
 import type { RawCursor } from './documents'
 import { brief } from './errors'
@@ -93,12 +94,13 @@ export async function openResult(client: MongoClient, s: CopyResultSource, batch
       ...collation,
       ...(given(s.projection) ? { projection: s.projection as Document } : {}),
       ...(sorted ? { sort: s.sort as never, allowDiskUse: true } : {}),
+      ...hintOption(s.hint),
       ...(s.skip ? { skip: s.skip } : {}),
       ...(s.limit ? { limit: s.limit } : {})
     })
   } else {
     sorted = s.pipeline.some((stage) => '$sort' in stage || '$sortByCount' in stage)
-    cursor = coll.aggregate(s.pipeline as Document[], { raw: true, batchSize, signal, ...collation, ...(s.allowDiskUse ? { allowDiskUse: true } : {}) })
+    cursor = coll.aggregate(s.pipeline as Document[], { raw: true, batchSize, signal, ...collation, ...(s.allowDiskUse ? { allowDiskUse: true } : {}), ...hintOption(s.hint) })
   }
   const started = new StartedCursor(cursor as RawCursor)
   try {

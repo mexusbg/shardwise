@@ -1,3 +1,4 @@
+import type { UuidOrder } from './uuid'
 import type { Collation } from './collation'
 import type { ConnProxyConfig } from './proxy'
 
@@ -53,6 +54,8 @@ export interface ConnOverrides {
   changeHistory?: boolean
   /** Collation new query tabs of this connection start with; null = none, missing = the preference. */
   defaultCollation?: Collation | null
+  /** Byte order of the UUIDs that old drivers wrote (subtype 3); missing = shown as stored. */
+  legacyUuid?: UuidOrder
 }
 
 export type AuthMechanism =

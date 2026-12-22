@@ -12,7 +12,7 @@ export function saveTab(t: AnyTab, configId: string): SavedTab {
       db: t.db,
       coll: t.coll,
       isView: t.isView,
-      query: { query: t.queryText, projection: t.projectionText, sort: t.sortText, skip: t.skipText, limit: t.limitText, collation: t.collationText },
+      query: { query: t.queryText, projection: t.projectionText, sort: t.sortText, skip: t.skipText, limit: t.limitText, collation: t.collationText, ...(t.hintText ? { hint: t.hintText } : {}) },
       view: t.view === 'explain' ? 'table' : t.view,
       pageSize: t.pageSize,
       ...label

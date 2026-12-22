@@ -1,4 +1,7 @@
 import { create } from 'zustand'
+import type { TableLayout } from '@shared/tableLayout'
+import type { DocIssue } from '@shared/docIssues'
+import type { QueryHint } from '@shared/api'
 import type {
   AppSettings,
   CollectionInfo,
@@ -26,6 +29,7 @@ import { toolTitle } from '@shared/toolNames'
 import { effectiveCollation, formatCollation } from '@shared/collation'
 import { applyDateSettings } from '../lib/datetime'
 import { applyUiSettings } from '../lib/uiPrefs'
+import { rememberedLayout } from '../lib/tableLayouts'
 import { rememberedView } from '../lib/viewMemory'
 import { noteConnectionUse } from '../lib/connectionUsage'
 import { noteRecentCollection } from '../lib/recents'
@@ -69,6 +73,7 @@ export interface AppliedQuery {
   limit: number
   /** null = none. */
   collation: Doc | null
+  hint?: QueryHint | null
 }
 
 export type ExplainVerbosity = 'queryPlanner' | 'executionStats' | 'allPlansExecution'
@@ -78,6 +83,9 @@ export interface ExplainState {
   verbosity: ExplainVerbosity
   result?: Doc
   error?: string
+  /** Ended by the time limit. */
+  timedOut?: boolean
+  startedAt?: number
   /** The query that was explained. */
   query?: AppliedQuery
 }
@@ -101,19 +109,32 @@ export interface QueryTab extends TabBase {
   limitText: string
   /** Collation as shell text (`{ locale: 'bg', strength: 2 }`); empty = none. */
   collationText: string
+  /** Index hint: a name, or keys / `{ $natural: 1 }` as a document; empty = none (src/shared/hint.ts). */
+  hintText: string
+  /** Time limit in ms the user chose for this tab after a query ran into one; 0 = none. */
+  timeLimitMS?: number
   pageSize: number
   page: number
   docs: Doc[] | null
+  /** What the documents cannot show exactly, by position in `docs`. */
+  issues?: Record<number, DocIssue[]>
   hasMore: boolean
   loading: boolean
-  error?: { part: 'query' | 'projection' | 'sort' | 'collation' | 'run'; message: string }
+  /** When the query, count or explain that is running now was started. */
+  runStartedAt?: number
+  /** The last run was stopped by the user after this many ms; the documents shown are older. */
+  stoppedAfterMS?: number
+  error?: { part: 'query' | 'projection' | 'sort' | 'collation' | 'hint' | 'run'; message: string; timedOut?: boolean }
   ms?: number
   count?: number | null
   counting?: boolean
   applied?: AppliedQuery
   view: ViewMode
   tablePath: string[]
-  hiddenColumns: string[]
+  /** Columns of the table view as the user arranged them; remembered per connection and collection. */
+  layout?: TableLayout
+  /** Find in the shown documents; undefined = closed. */
+  find?: { text: string; matchCase?: boolean; at: number }
   readOnly: boolean
   vqbOpen: boolean
   vqb: VqbState
@@ -555,6 +576,7 @@ export function openCollectionTab(connId: string, db: string, coll: string, isVi
     limitText: '',
     // The connection's default collation, else the one from Settings → Browsing data.
     collationText: formatCollation(effectiveCollation(cfg?.overrides?.defaultCollation, settings.defaultCollation)),
+    hintText: '',
     pageSize: cfg?.overrides?.pageSize || settings.pageSize || 50,
     page: 0,
     docs: null,
@@ -562,7 +584,7 @@ export function openCollectionTab(connId: string, db: string, coll: string, isVi
     loading: false,
     view,
     tablePath: [],
-    hiddenColumns: [],
+    layout: configId ? rememberedLayout(configId, db, coll) : undefined,
     // Tabs of read-only connections start (and stay) locked.
     readOnly: isView || !!live[connId]?.readOnly,
     vqbOpen: settings.filterBuilderOnOpen,

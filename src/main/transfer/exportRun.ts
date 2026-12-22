@@ -6,7 +6,7 @@ import { FieldFinder } from '@shared/delimited'
 import { expandNames, hasCounter, safeFileName, withCounter } from '@shared/fileNames'
 import { LossNotes } from '@shared/lossNotes'
 import type { ODoc } from '@shared/orderedDoc'
-import { collationOption, listCollections } from '../mongo/ops'
+import { collationOption, hintOption, listCollections } from '../mongo/ops'
 import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
 import { decodeBson, decodeId, idText } from './bsonCodec'
@@ -172,7 +172,7 @@ async function countFor(client: MongoClient, s: ExportSource, spec: ReadSpec): P
   const c = client.db(s.db).collection(s.coll)
   const filter = (spec.filter ?? {}) as Filter<Document>
   if (!Object.keys(filter).length && !spec.skip && !spec.limit) return c.estimatedDocumentCount()
-  return c.countDocuments(filter, { skip: spec.skip || undefined, limit: spec.limit || undefined, collation: collationOption(spec.collation) })
+  return c.countDocuments(filter, { skip: spec.skip || undefined, limit: spec.limit || undefined, collation: collationOption(spec.collation), ...hintOption(spec.hint) })
 }
 
 export async function runExport(job: Job, req: ExportRequest, ctx: ExportContext): Promise<string> {

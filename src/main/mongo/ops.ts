@@ -1,14 +1,23 @@
 import type { UpdateRequest, UpdateResult } from '@shared/api'
 import { updateProblem } from '@shared/updateDocuments'
-import type { CollationOptions, Document, Filter, MongoClient } from 'mongodb'
+import type { CollationOptions, Collection, Document, Filter, MongoClient } from 'mongodb'
 import { toCollation } from '@shared/collation'
 import { collectPaths, joinPath, parentPath } from '@shared/docPaths'
-import { shellText } from '@shared/bsonValue'
-import type { CollectionInfo, DatabaseInfo, Doc, DocScope, FieldOp, FindRequest, FindResult, IndexInfo, ProfileQuery, ProfilingStatus, WriteResult } from '@shared/api'
+import { isPlainDoc, shellText } from '@shared/bsonValue'
+import { getPath } from '@shared/docPaths'
+import { planWrite, sameValue } from '@shared/docEdit'
+import type { WritePlan } from '@shared/docEdit'
+import type { DocIssue } from '@shared/docIssues'
+import type { CollectionInfo, DatabaseInfo, Doc, DocScope, FieldOp, FindRequest, FindResult, IndexInfo, OpenedDocument, ProfileQuery, ProfilingStatus, QueryHint, SaveDocumentRequest, SaveDocumentResult, WriteResult } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import type { WriteOptions } from '@shared/changeHistoryApi'
-import { captureBefore, docIdText, readByIds, recordUpdated } from '../changes/recorder'
+import { captureBefore, docIdText, readByIds, recordUpdated, undoInfo } from '../changes/recorder'
 import type { ConnRecorder } from '../changes/recorder'
+import { decodeDoc, docVersion } from './rawDoc'
+import { checkExplain } from './runs'
+import type { RunOptions } from './runs'
+
+export type { OpenedDocument }
 
 /** Keep Int32 / Double / Long wrappers so edits can preserve the stored type. */
 export const RAW_TYPES = { promoteValues: false, promoteLongs: false } as const
@@ -17,6 +26,18 @@ export const RAW_TYPES = { promoteValues: false, promoteLongs: false } as const
 export function collationOption(v: unknown): CollationOptions | undefined {
   return toCollation(v) as CollationOptions | undefined
 }
+
+/** `hint` driver option; '' and {} mean none. */
+export function hintOption(v: QueryHint | null | undefined): { hint?: string | Document } {
+  if (!v || (typeof v === 'object' && !Object.keys(v).length)) return {}
+  return { hint: v }
+}
+
+const runOptions = (o: RunOptions): { signal?: AbortSignal; comment?: string; maxTimeMS?: number } => ({
+  ...(o.signal ? { signal: o.signal } : {}),
+  ...(o.comment ? { comment: o.comment } : {}),
+  ...(o.maxTimeMS ? { maxTimeMS: o.maxTimeMS } : {})
+})
 
 const isUnauthorized = (e: unknown): boolean => {
   const err = e as { code?: number; codeName?: string }
@@ -96,31 +117,53 @@ export async function estimatedCount(client: MongoClient, db: string, coll: stri
   }
 }
 
-export async function find(client: MongoClient, db: string, coll: string, req: FindRequest, maxTimeMS = 0): Promise<FindResult> {
+/** Documents as raw BSON decoded here, so that nothing is lost without being noticed (see rawDoc.ts). */
+export async function find(client: MongoClient, db: string, coll: string, req: FindRequest, limit: number | RunOptions = 0): Promise<FindResult> {
+  const o: RunOptions = typeof limit === 'number' ? { maxTimeMS: limit } : limit
   const collation = collationOption(req.collation)
   const t0 = performance.now()
-  const cursor = client
+  const raws = (await client
     .db(db)
     .collection(coll)
     .find(req.filter as Filter<Document>, {
-      ...RAW_TYPES,
+      raw: true,
       projection: req.projection ?? undefined,
       sort: (req.sort ?? undefined) as Document | undefined,
       skip: req.skip || undefined,
       limit: req.limit || undefined,
-      maxTimeMS: maxTimeMS || undefined,
-      collation
+      collation,
+      ...hintOption(req.hint),
+      ...runOptions(o)
     })
-  const docs = (await cursor.toArray()) as Doc[]
-  return { docs, ms: Math.round(performance.now() - t0) }
+    .toArray()) as unknown as Uint8Array[]
+  const ms = Math.round(performance.now() - t0)
+  const issues: Record<number, DocIssue[]> = {}
+  const docs = raws.map((r, i) => {
+    const d = decodeDoc(r)
+    if (d.issues.length) issues[i] = d.issues
+    return d.doc
+  })
+  return { docs, ms, ...(Object.keys(issues).length ? { issues } : {}) }
+}
+
+function usesAny(v: unknown, names: string[]): boolean {
+  if (Array.isArray(v)) return v.some((x) => usesAny(x, names))
+  return isPlainDoc(v) && Object.entries(v).some(([k, x]) => names.includes(k) || usesAny(x, names))
 }
 
 /** `collation` only matters with a filter: it decides which strings match. */
-export async function count(client: MongoClient, db: string, coll: string, filter: Doc, maxTimeMS = 0, collation?: Doc | null): Promise<number> {
+export async function count(client: MongoClient, db: string, coll: string, filter: Doc, limit: number | RunOptions = 0, collation?: Doc | null, hint?: QueryHint | null): Promise<number> {
+  const o: RunOptions = typeof limit === 'number' ? { maxTimeMS: limit } : limit
+  const { signal, ...rest } = runOptions(o)
+  // countDocuments is an aggregation, where these are not allowed.
+  if (usesAny(filter, ['$where', '$near', '$nearSphere'])) {
+    const cmd = { count: coll, query: filter, ...hintOption(hint), ...(toCollation(collation) ? { collation: collationOption(collation) } : {}), ...rest }
+    return Number((await client.db(db).command(cmd, { signal })).n)
+  }
   return client
     .db(db)
     .collection(coll)
-    .countDocuments(filter as Filter<Document>, { maxTimeMS: maxTimeMS || undefined, collation: collationOption(collation) })
+    .countDocuments(filter as Filter<Document>, { collation: collationOption(collation), ...hintOption(hint), ...runOptions(o) })
 }
 
 export async function sampleFields(client: MongoClient, db: string, coll: string, size: number): Promise<string[]> {
@@ -132,11 +175,16 @@ export async function sampleFields(client: MongoClient, db: string, coll: string
   return collectPaths(docs)
 }
 
+const readRaw = async (c: Collection, id: unknown): Promise<Uint8Array | null> => (await c.findOne({ _id: id } as Filter<Document>, { raw: true })) as unknown as Uint8Array | null
+
 export async function getDocument(client: MongoClient, db: string, coll: string, id: unknown): Promise<Doc | null> {
-  return (await client
-    .db(db)
-    .collection(coll)
-    .findOne({ _id: id } as Filter<Document>, RAW_TYPES)) as Doc | null
+  const raw = await readRaw(client.db(db).collection(coll), id)
+  return raw && decodeDoc(raw).doc
+}
+
+export async function openDocument(client: MongoClient, db: string, coll: string, id: unknown): Promise<OpenedDocument | null> {
+  const raw = await readRaw(client.db(db).collection(coll), id)
+  return raw && { ...decodeDoc(raw), version: docVersion(raw) }
 }
 
 const plural = (n: number, w: string): string => `${n.toLocaleString('en-US')} ${w}${n === 1 ? '' : 's'}`
@@ -164,9 +212,7 @@ export async function insertDocuments(client: MongoClient, db: string, coll: str
 
 export async function replaceDocument(client: MongoClient, db: string, coll: string, id: unknown, doc: Doc, rec?: ConnRecorder): Promise<WriteResult> {
   const { _id, ...rest } = doc
-  if (_id !== undefined && JSON.stringify(_id) !== JSON.stringify(id)) {
-    throw new Error('_id field cannot be changed')
-  }
+  if (_id !== undefined && !sameValue(_id, id)) throw new Error('_id field cannot be changed')
   const c = client.db(db).collection(coll)
   const batch = rec?.begin(db, coll, 'edit', 'Replace document') ?? null
   const before = await captureBefore(c, { _id: id }, batch)
@@ -174,6 +220,78 @@ export async function replaceDocument(client: MongoClient, db: string, coll: str
   if (r.matchedCount === 0) throw new Error('Document not found (it may have been deleted)')
   await recordUpdated(c, batch, before, 'replace')
   return { matched: r.matchedCount, modified: r.modifiedCount }
+}
+
+/** Larger documents are compared before the write only, not again by the write itself. */
+const MAX_GUARDED_BYTES = 2 * 1024 * 1024
+/** The server (or a compatible one) does not take the comparison with the whole document. */
+const NO_GUARD_CODES = new Set([2, 9, 14, 15, 17, 59, 115, 168, 303, 304, 10334, 17419])
+
+/** Top-level fields that differ between two states of a document. */
+function changedFields(a: Doc, b: Doc): string[] {
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !sameValue(a[k], b[k]))
+}
+
+/**
+ * Saves an edit: the difference between `base` and `next` as $set / $unset, or the whole document when names or
+ * the order of fields need it. The stored document must still be the one that was opened (for one value: still
+ * hold that value), otherwise nothing is written and the current state comes back.
+ */
+export async function saveDocument(client: MongoClient, db: string, coll: string, id: unknown, req: SaveDocumentRequest, rec?: ConnRecorder): Promise<SaveDocumentResult> {
+  const c = client.db(db).collection(coll)
+  const path = req.path ? req.path.split('.') : []
+  if (path[0] === '_id') throw new Error('_id field cannot be changed')
+  const next = req.next.v
+  if (!path.length && !sameValue((req.base.v as Doc)?._id, (next as Doc)?._id)) throw new Error('_id field cannot be changed')
+
+  for (let attempt = 0; ; attempt++) {
+    const raw = await readRaw(c, id)
+    const stored = raw && decodeDoc(raw)
+    const version = raw ? docVersion(raw) : undefined
+    const same = !!stored && (path.length ? sameValue(getPath(stored.doc, req.path!), req.base.v) : version === req.version)
+    if (!stored || (!same && !req.force)) {
+      const changed = path.length ? [req.path!] : stored ? changedFields(req.base.v as Doc, stored.doc) : []
+      return { state: 'conflict', current: stored?.doc ?? null, issues: stored?.issues ?? [], version, changed }
+    }
+    const plan = planWrite(req.base.v, next, stored.issues, path)
+    if (plan.kind === 'none') return { state: 'unchanged' }
+
+    const batch = rec?.begin(db, coll, 'edit', path.length ? `$set ${req.path}` : 'Edit document') ?? null
+    const before = await captureBefore(c, { _id: id }, batch)
+    // The write itself checks that nobody was faster, where the document can be compared exactly.
+    const guard = attempt === 0 && !stored.issues.length && raw!.length <= MAX_GUARDED_BYTES
+    const filter = { _id: id, ...(guard ? { $expr: { $eq: ['$$ROOT', { $literal: stored.doc }] } } : {}) } as Filter<Document>
+    let matched: number
+    try {
+      matched = await write(c, filter, plan, guard)
+    } catch (e) {
+      if (guard && NO_GUARD_CODES.has(Number((e as { code?: unknown }).code))) continue
+      throw e
+    }
+    // Either somebody changed it just now (the next round finds out) or the comparison is stricter than ours.
+    if (!matched) {
+      if (attempt < 2) continue
+      throw new Error('Document not found (it may have been deleted)')
+    }
+    await recordUpdated(c, batch, before, plan.kind === 'replace' ? 'replace' : 'update')
+    const now = await readRaw(c, id)
+    const after = now ? decodeDoc(now) : { doc: {}, issues: [] }
+    const appended = plan.kind === 'update' && plan.appended.length ? { appended: plan.appended.map((p) => p.join('.')) } : {}
+    return { state: 'saved', ...after, ...appended, undo: undoInfo(batch) }
+  }
+}
+
+async function write(c: Collection, filter: Filter<Document>, plan: Exclude<WritePlan, { kind: 'none' }>, guard: boolean): Promise<number> {
+  // The comparison is an exact one, whatever the default collation of the collection.
+  const options = guard ? { collation: { locale: 'simple' } } : {}
+  if (plan.kind === 'replace') {
+    // _id goes with it, so that it keeps its place; a different one was refused above.
+    return (await c.replaceOne(filter, plan.doc as Document, options)).matchedCount
+  }
+  const update: Document = {}
+  if (plan.set.length) update.$set = Object.fromEntries(plan.set.map((s) => [s.path.join('.'), s.value]))
+  if (plan.unset.length) update.$unset = Object.fromEntries(plan.unset.map((p) => [p.join('.'), '']))
+  return (await c.updateOne(filter, update, options)).matchedCount
 }
 
 /** Collation of a filter scope (strings match as in the query tab that chose the documents). */
@@ -296,7 +414,8 @@ export async function explain(
   db: string,
   coll: string,
   req: FindRequest,
-  verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution'
+  verbosity: 'queryPlanner' | 'executionStats' | 'allPlansExecution',
+  o: RunOptions = {}
 ): Promise<Doc> {
   const cursor = client
     .db(db)
@@ -306,9 +425,12 @@ export async function explain(
       sort: (req.sort ?? undefined) as Document | undefined,
       skip: req.skip || undefined,
       limit: req.limit || undefined,
-      collation: collationOption(req.collation)
+      collation: collationOption(req.collation),
+      ...hintOption(req.hint),
+      ...(o.signal ? { signal: o.signal } : {}),
+      ...(o.comment ? { comment: o.comment } : {})
     })
-  return (await cursor.explain(verbosity)) as Doc
+  return checkExplain(await cursor.explain(o.maxTimeMS ? { verbosity, maxTimeMS: o.maxTimeMS } : verbosity)) as Doc
 }
 
 export async function profilingStatus(client: MongoClient, db: string): Promise<ProfilingStatus> {

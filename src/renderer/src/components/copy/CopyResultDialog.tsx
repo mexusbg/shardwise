@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
 import { shellText } from '@shared/bsonValue'
+import { hintText } from '@shared/hint'
 import { isDestructive } from '@shared/copyApi'
 import type { CopyConflict, CopyResultRequest, CopyResultSource } from '@shared/copyApi'
 import { collNameProblem, conflictProblem, dbNameProblem, impactOf, targetInfos } from '@shared/copyTargets'
@@ -25,6 +26,7 @@ function sourceText(s: CopyResultSource): string {
   if (has(s.sort)) lines.push(`sort: ${shellText(s.sort)}`)
   if (s.skip) lines.push(`skip: ${s.skip}`)
   if (s.limit) lines.push(`limit: ${s.limit}`)
+  if (s.hint) lines.push(`index hint: ${hintText(s.hint)}`)
   if (has(s.collation)) lines.push(`collation: ${shellText(s.collation)}`)
   return lines.join('\n')
 }

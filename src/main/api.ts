@@ -10,6 +10,11 @@ import { appFetch } from './net/fetch'
 import type { ConnectionConfig } from '@shared/connection'
 import { ConnectionManager } from './mongo/manager'
 import * as ops from './mongo/ops'
+import { Binary } from 'bson'
+import { binaryBytes } from '@shared/uuid'
+import { referenceHandlers } from './mongo/references'
+import { QueryRuns } from './mongo/runs'
+import { trackUndo } from './changes/recorder'
 import { Store } from './store'
 import { promises as fs, readFileSync } from 'fs'
 import { secretStorageStatus } from './secretStorage'
@@ -91,6 +96,7 @@ export function createApi(
   const mongosh = new MongoshLauncher(mgr, async () => (await store.getSettings()).mongoshPath)
   /** Connect attempts still in progress, by the renderer's attempt id (Cancel in the progress dialog). */
   const attempts = new Map<string, AbortController>()
+  const runs = new QueryRuns((connId) => mgr.unguarded(connId))
 
   return {
     getSettings: () => store.getSettings(),
@@ -154,7 +160,10 @@ export function createApi(
       }
     },
     cancelConnect: (attemptId) => attempts.get(attemptId)?.abort(),
-    disconnect: (connId) => mgr.disconnect(connId),
+    disconnect: (connId) => {
+      runs.stopConnection(connId)
+      return mgr.disconnect(connId)
+    },
 
     listDatabases: (connId) => ops.listDatabases(mgr.get(connId), mgr.config(connId)),
     listCollections: (connId, db) => ops.listCollections(mgr.get(connId), db),
@@ -164,12 +173,14 @@ export function createApi(
     renameCollection: (connId, db, coll, n) => ops.renameCollection(mgr.get(connId), db, coll, n),
     dropDatabase: (connId, db) => ops.dropDatabase(mgr.get(connId), db),
 
-    find: async (connId, db, coll, req) => ops.find(mgr.get(connId), db, coll, req, await timeout(connId)),
-    count: async (connId, db, coll, filter, collation) => ops.count(mgr.get(connId), db, coll, filter, await timeout(connId), collation),
+    find: async (connId, db, coll, req, run) => runs.run(connId, run, await timeout(connId), (o) => ops.find(mgr.get(connId), db, coll, req, o)),
+    count: async (connId, db, coll, filter, collation, hint, run) => runs.run(connId, run, await timeout(connId), (o) => ops.count(mgr.get(connId), db, coll, filter, o, collation, hint)),
+    stopRun: (id) => runs.stop(id),
     sampleFields: (connId, db, coll, size) => ops.sampleFields(mgr.get(connId), db, coll, size),
     getDocument: (connId, db, coll, id) => ops.getDocument(mgr.get(connId), db, coll, id),
+    openDocument: (connId, db, coll, id) => ops.openDocument(mgr.get(connId), db, coll, id),
 
-    explain: (connId, db, coll, req, verbosity) => ops.explain(mgr.get(connId), db, coll, req, verbosity),
+    explain: async (connId, db, coll, req, verbosity, run) => runs.run(connId, run, await timeout(connId), (o) => ops.explain(mgr.get(connId), db, coll, req, verbosity, o)),
     profilingStatus: (connId, db) => ops.profilingStatus(mgr.get(connId), db),
     setProfiling: (connId, db, level, slowms, sampleRate) => ops.setProfiling(mgr.get(connId), db, level, slowms, sampleRate),
     readProfile: (connId, db, q) => ops.readProfile(mgr.get(connId), db, q),
@@ -179,13 +190,13 @@ export function createApi(
     listIndexes: (connId, db, coll) => ops.listIndexes(mgr.get(connId), db, coll),
     createIndex: (connId, db, coll, keys, options) => ops.createIndex(mgr.get(connId), db, coll, keys, options),
 
-    aggregate: async (connId, db, coll, pipeline, opts) => aggregation.aggregate(mgr.get(connId), db, coll, pipeline, { maxTimeMS: (await timeout(connId)) || undefined, ...opts }),
+    aggregate: async (connId, db, coll, pipeline, opts, run) => runs.run(connId, run, opts?.maxTimeMS ?? (await timeout(connId)), (o) => aggregation.aggregate(mgr.get(connId), db, coll, pipeline, opts, o)),
     checkForUpdates: () => checkLatestRelease(updateRepo(), app.getVersion(), appFetch, { platform: process.platform, arch: process.arch, appImage: !!process.env['APPIMAGE'] }),
     analyzeSample: async (connId, db, coll, size, opts) => {
       const res = await aggregation.aggregate(mgr.get(connId), db, coll, [{ $sample: { size } }], { maxTimeMS: (await timeout(connId)) || undefined })
       return analyzeSchema(res.docs, opts)
     },
-    explainAggregate: (connId, db, coll, pipeline, opts, verbosity) => aggregation.explainAggregate(mgr.get(connId), db, coll, pipeline, opts, verbosity),
+    explainAggregate: async (connId, db, coll, pipeline, opts, verbosity, run) => runs.run(connId, run, opts?.maxTimeMS ?? (await timeout(connId)), (o) => aggregation.explainAggregate(mgr.get(connId), db, coll, pipeline, opts, verbosity, o)),
     createView: (connId, db, name, viewOn, pipeline) => aggregation.createView(mgr.get(connId), db, name, viewOn, pipeline),
 
     indexDetails: (connId, db, coll) => indexes.indexDetails(mgr.get(connId), db, coll),
@@ -225,12 +236,28 @@ export function createApi(
     playgroundCancel: (runId) => playground.cancel(runId),
     readTextFile: (path) => fs.readFile(path, 'utf8'),
     writeTextFile: (path, text) => fs.writeFile(path, text, 'utf8'),
+    readBinaryFile: async (path) => {
+      const max = 16 * 1024 * 1024
+      if ((await fs.stat(path)).size > max) throw new Error('The file is larger than 16 MB, the limit of a document. Store it with GridFS instead.')
+      return new Binary(await fs.readFile(path))
+    },
+    writeBinaryFile: (path, data) => fs.writeFile(path, binaryBytes(data)),
 
     insertDocuments: (connId, db, coll, docs) => ops.insertDocuments(mgr.get(connId), db, coll, docs, changes.forConn(connId)),
     replaceDocument: (connId, db, coll, id, doc) => ops.replaceDocument(mgr.get(connId), db, coll, id, doc, changes.forConn(connId)),
-    updateField: (connId, db, coll, scope, op, opts) => ops.updateField(mgr.get(connId), db, coll, scope, op, opts, changes.forConn(connId)),
-    updateDocuments: (connId, db, coll, req, opts) => ops.updateDocuments(mgr.get(connId), db, coll, req, opts, changes.forConn(connId)),
-    deleteDocuments: (connId, db, coll, scope, opts) => ops.deleteDocuments(mgr.get(connId), db, coll, scope, opts, changes.forConn(connId)),
+    saveDocument: (connId, db, coll, id, req) => ops.saveDocument(mgr.get(connId), db, coll, id, req, changes.forConn(connId)),
+    updateField: async (connId, db, coll, scope, op, opts) => {
+      const { rec, undo } = trackUndo(changes.forConn(connId))
+      return { ...(await ops.updateField(mgr.get(connId), db, coll, scope, op, opts, rec)), undo: undo() }
+    },
+    updateDocuments: async (connId, db, coll, req, opts) => {
+      const { rec, undo } = trackUndo(changes.forConn(connId))
+      return { ...(await ops.updateDocuments(mgr.get(connId), db, coll, req, opts, rec)), undo: undo() }
+    },
+    deleteDocuments: async (connId, db, coll, scope, opts) => {
+      const { rec, undo } = trackUndo(changes.forConn(connId))
+      return { deleted: await ops.deleteDocuments(mgr.get(connId), db, coll, scope, opts, rec), undo: undo() }
+    },
 
     openFile: async (o) => {
       const props: OpenDialogOptions['properties'] = [o.directory ? 'openDirectory' : 'openFile']
@@ -315,6 +342,7 @@ export function createApi(
       return files.gridfsSetMetadata(connId, ...a)
     },
     ...searchHandlers(searches),
-    ...changeHistoryHandlers(changes)
+    ...changeHistoryHandlers(changes),
+    ...referenceHandlers(runs, (connId) => mgr.get(connId), timeout)
   }
 }

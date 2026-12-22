@@ -1,5 +1,6 @@
 import { Decimal128, Double, Int32, Long } from 'bson'
 import { bsonTypeOf, isPlainDoc } from './bsonValue'
+import { writeShell } from './shellSyntax'
 
 /**
  * Plain numbers in document text: `qty: 3, price: 221.21` instead of `NumberInt('3')`, `Double('221.21')`.
@@ -75,6 +76,25 @@ function arrayNumberType(a: unknown[]): unknown {
 }
 
 /**
+ * Index in `orig` of the element each element of `next` comes from. After elements were added or removed, what is
+ * unchanged at the beginning and at the end belongs together; the rest is matched by position.
+ */
+function counterparts(next: unknown[], orig: unknown[]): (number | undefined)[] {
+  if (next.length === orig.length) return next.map((_, i) => i)
+  const same = (a: unknown, b: unknown): boolean => writeShell(plainNumbers(a)) === writeShell(plainNumbers(b))
+  const max = Math.min(next.length, orig.length)
+  let head = 0
+  while (head < max && same(next[head], orig[head])) head++
+  let tail = 0
+  while (tail < max - head && same(next[next.length - 1 - tail], orig[orig.length - 1 - tail])) tail++
+  return next.map((_, i) => {
+    if (i < head) return i
+    if (i >= next.length - tail) return orig.length - (next.length - i)
+    return i < orig.length - tail ? i : undefined
+  })
+}
+
+/**
  * Bare numbers in `next` (the edited document) take the type of the value at the same path in `original`:
  * an Int32 stays an Int32, a Double stays a Double even when it reads `5`, and so on. Numbers written with a
  * type (`NumberLong('5')`) and numbers in new fields are left as they are.
@@ -84,7 +104,8 @@ export function restoreNumberTypes(next: unknown, original: unknown): unknown {
   if (Array.isArray(next)) {
     const orig = Array.isArray(original) ? original : []
     const common = arrayNumberType(orig)
-    return next.map((x, i) => restoreNumberTypes(x, i < orig.length ? orig[i] : common))
+    const from = counterparts(next, orig)
+    return next.map((x, i) => restoreNumberTypes(x, from[i] === undefined ? common : orig[from[i]]))
   }
   if (isPlainDoc(next)) {
     const orig = isPlainDoc(original) ? original : {}
