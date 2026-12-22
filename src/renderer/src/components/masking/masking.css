@@ -219,10 +219,12 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 10px 0 12px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 38px;
+  padding: 4px 10px 4px 12px;
   border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
 .mk-preview-empty {
   flex: 1;

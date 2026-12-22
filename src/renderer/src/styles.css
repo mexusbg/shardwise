@@ -2068,6 +2068,10 @@ body:has(.modal) .toasts {
   transform: translateX(-50%);
   max-width: min(440px, calc(100vw - 240px));
 }
+/* Older messages wait until the dialog closes, so that they do not cover it; errors stay. */
+body:has(.modal) .toast:not(.error):not(:last-child) {
+  display: none;
+}
 .toast {
   display: flex;
   align-items: flex-start;

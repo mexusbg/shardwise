@@ -351,7 +351,7 @@ const SUGGESTIONS = {
   none: ['How do I model a one-to-many relationship?', 'Explain the ESR rule for compound indexes']
 }
 
-function Empty({ target, status }: { target: AiTarget | null; status: AiStatus | null }): ReactElement {
+function Empty({ target, status, chosen }: { target: AiTarget | null; status: AiStatus | null; chosen: boolean }): ReactElement {
   return (
     <div className="as-empty">
       <div className="as-empty-icon">
@@ -363,7 +363,9 @@ function Empty({ target, status }: { target: AiTarget | null; status: AiStatus |
           ? 'Questions go with the active tab’s database and collection. Proposed queries open in a query tab or the aggregation editor.'
           : target
             ? 'Open a collection to give the assistant context, or ask about any database on this connection.'
-            : 'Connect to a server to let the assistant look at your data. General MongoDB questions work without one.'}
+            : chosen
+              ? 'No tab is chosen: the assistant knows nothing about your data. General MongoDB questions work without it.'
+              : 'Connect to a server to let the assistant look at your data. General MongoDB questions work without one.'}
       </div>
       {status?.configured !== false && (
         <div className="as-suggestions">
@@ -554,7 +556,7 @@ export function AssistantPanel(): ReactElement {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
         }}
       >
-        {messages.length === 0 ? <Empty target={target} status={status} /> : messages.map((m) => <MessageView key={m.id} m={m} />)}
+        {messages.length === 0 ? <Empty target={target} status={status} chosen={!!context} /> : messages.map((m) => <MessageView key={m.id} m={m} />)}
       </div>
 
       <div className="as-compose">
