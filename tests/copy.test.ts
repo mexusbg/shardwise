@@ -419,7 +419,8 @@ describe('documents arrive byte for byte', () => {
       const local = new Copies({ get: (id) => (id === connB ? watched : mgr.get(id)) }, (p) => p.state !== 'running' && waiters.get('fat')?.(p))
       await local.start(req({ source: { connId: connA, db: 'fat' }, target: { connId: connB, db: 'fat' }, opts: { batchSize: 1000 } }))
       expect((await end).done).toBe(8)
-      expect(sizes).toEqual([3, 3, 2])
+      // Sent on connections of their own, so the order can differ.
+      expect(sizes.sort()).toEqual([2, 3, 3])
     } finally {
       await watched.close()
     }

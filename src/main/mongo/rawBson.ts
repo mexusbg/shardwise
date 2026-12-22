@@ -81,6 +81,20 @@ export function readId(doc: Buffer): unknown {
   }
 }
 
+/**
+ * An `_id` element as `{ _id: value }` for a command, or undefined when the driver would not send the same bytes (a
+ * string that is not valid UTF-8): the server would look for another value.
+ */
+export function idQuery(id: Buffer): Map<string, unknown> | undefined {
+  try {
+    const doc = wrap(id)
+    const map = orderedDoc(doc)
+    return doc.equals(BSON.serialize(map)) ? map : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** The document with a new ObjectId as `_id`, in the place of the old one (first when it had none); nothing else changes. */
 export function withNewId(doc: Buffer): Buffer {
   const id = idElement(doc)

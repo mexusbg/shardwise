@@ -1,4 +1,5 @@
 import { setMaxListeners } from 'events'
+import { MongoCursorExhaustedError } from 'mongodb'
 import type { Document, Filter, MongoClient } from 'mongodb'
 import type { Doc, JobProgress } from '@shared/api'
 import type {
@@ -19,7 +20,7 @@ import { connectionHostLabel } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
 import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
-import { collectionInfo, collectionInfos, creationOptions, orderViews, tryCreate, validDbName, validName, viewPipeline } from './collections'
+import { collectionInfo, collectionInfos, creationOptions, isSame, mapReads, orderViews, tryCreate, validDbName, validName, viewPipeline, viewReads } from './collections'
 import type { SourceInfo } from './collections'
 import { ByteBudget, copyDocuments, newCounts, WRITES_PER_COLLECTION } from './documents'
 import type { CopiedCounts, RawCursor } from './documents'
@@ -27,12 +28,14 @@ import { brief, isAccessError, reason } from './errors'
 import { createIndexSpecs, indexSpecs } from './indexes'
 import type { IndexCounts } from './indexes'
 import { JobRunner } from './jobRunner'
-import { checkResultSource, describeResultSource, openResult } from './result'
+import { canReadById, checkResultSource, describeResultSource, openResult } from './result'
+import { readById, RETRY_PAUSES, SourceLost, SourceRetry, sourceTrouble, stopped } from './resume'
 import { deploymentRelation, probeDeployment } from './sameDeployment'
 import type { Relation } from './sameDeployment'
 import { copySecurity, securityPlan } from './security'
 import { isMongos, keyText, readSharding } from './sharding'
 import { checkCount, checkIdentity, CollectionFailed, estimate, noteOptionsLeft, prepareTarget } from './target'
+import type { PreparedTarget } from './target'
 
 export { creationOptions } from './collections'
 export { isAccessError, isDuplicateId } from './errors'
@@ -98,12 +101,40 @@ async function inParallel<T>(items: T[], atOnce: number, stop: AbortController, 
   if (failed) throw (failed as { error: unknown }).error
 }
 
+const IN_ORDER = 'A capped collection keeps its documents in the order they were written, so it cannot be read on from the middle'
+
+/** Why a copy cannot go on with a second read of its source, or null when it can. `source`: a reason on that side. */
+function noSecondRead(mode: 'insert' | 'upsert' | 'newIds', t: PreparedTarget, source: string | null): string | null {
+  if (mode === 'newIds') return 'The copied documents have new _ids, so going on would add them again'
+  if (t.type === 'timeseries') return 'A time series collection has no unique _id, so going on would add measurements again'
+  return source ?? (t.capped ? IN_ORDER : null)
+}
+
+/** What was lost, what the target holds now and what to do about it. */
+function lostText(e: SourceLost, label: string, t: PreparedTarget, conflict: CopyConflict, c: CopiedCounts, never: string | null): string {
+  const n = c.inserted + c.replaced
+  if (!handled(c)) return `${e.message}. Nothing was copied into ${label} yet. Copy again when the source can be reached`
+  const added = c.replaced ? `${fmt(c.inserted)} documents were added to ${label} and ${fmt(c.replaced)} replaced` : `${plural(n, 'document')} ${n === 1 ? 'was' : 'were'} added to ${label}`
+  const state = t.fresh || t.emptied ? `${label} is incomplete: it holds the ${plural(n, 'document')} copied so far` : n ? `The copy is incomplete: ${added}` : `Nothing was added to ${label}`
+  const twice = !t.fresh && !t.emptied && (conflict === 'newIds' || t.type === 'timeseries')
+  const next = !never
+    ? `Copy again with "${COPY_CONFLICT_LABELS[conflict === 'replace' && !t.fresh ? 'replace' : 'merge']}" to add the rest`
+    : t.fresh || t.emptied
+      ? `Copy again with "${COPY_CONFLICT_LABELS[t.emptied ? 'empty' : 'drop']}"`
+      : twice && n
+        ? `Delete the added documents before you copy again, or they will be there twice`
+        : 'Copy again to add the rest'
+  return `${e.message}. ${state}. ${never ? `${never}. ` : ''}${next}`
+}
+
 export class Copies {
   private runner: JobRunner
 
   constructor(
     private mgr: CopyConnections,
-    emit: (p: JobProgress) => void
+    emit: (p: JobProgress) => void,
+    /** Pauses before a lost source is read again (ms). */
+    private pauses: readonly number[] = RETRY_PAUSES
   ) {
     this.runner = new JobRunner(emit)
   }
@@ -151,7 +182,7 @@ export class Copies {
       })
     }
     const colls = entries.filter((e) => e.type !== 'view')
-    const views = orderViews(entries.filter((e) => e.type === 'view'))
+    const views = orderViews(entries.filter((e) => e.type === 'view'), (name) => viewReads(srcInfos.get(name)!.options))
     // Views and time series collections bring their own system collections; the copy creates those anew.
     const systemCollections = [...srcInfos.keys()].filter((n) => system(n) && n !== 'system.views' && !n.startsWith('system.buckets.')).sort()
     return { entries: [...colls, ...views], targetDbExists: tgtInfos.size > 0, missing, systemCollections }
@@ -164,7 +195,7 @@ export class Copies {
     const tgt = this.mgr.get(target.connId)
     const tdb = tgt.db(target.db)
     const [infos, sharded, sameServer] = await Promise.all([collectionInfos(tdb, 'target'), isMongos(tgt), this.relation(source, target)])
-    const found: CopyTargetCheck['found'] = {}
+    const found: CopyTargetCheck['found'] = []
     for (const name of new Set(names)) {
       const info = infos.get(name)
       if (!info) continue
@@ -176,7 +207,7 @@ export class Copies {
             .estimatedDocumentCount({ maxTimeMS: 5000 })
             .catch(() => -1)
       const s = sharded && !view ? await readSharding(tgt, target.db, name, info.options) : null
-      found[name] = { type: info.type, count, ...(s ? { shardKey: s === 'unreadable' ? '?' : keyText(s.key) } : {}) }
+      found.push({ name, type: info.type, count, ...(s ? { shardKey: s === 'unreadable' ? '?' : keyText(s.key) } : {}) })
     }
     return { names: [...infos.keys()].filter((n) => !n.startsWith('system.')), found, sameServer }
   }
@@ -185,6 +216,12 @@ export class Copies {
   private where({ connId, db }: Side): string {
     const c = this.mgr.config?.(connId)
     return c ? `${c.name} (${connectionHostLabel(c)}), database ${db}` : `database ${db}`
+  }
+
+  /** "Production (db1:27017)". */
+  private server(connId: string): string {
+    const c = this.mgr.config?.(connId)
+    return c ? `${c.name} (${connectionHostLabel(c)})` : 'connection'
   }
 
   /** Runs a job with a time-stamped log whose last line says how it ended. */
@@ -202,7 +239,10 @@ export class Copies {
         job.check()
         job.addLog(`Done in ${duration(Date.now() - started)}: ${text}`)
         return text
-      } catch (e) {
+      } catch (err) {
+        // Reads that are not repeated, e.g. of the target.
+        const cursorLost = sourceTrouble(err) === 'ended' || err instanceof MongoCursorExhaustedError
+        const e = cursorLost && !job.signal.aborted ? new Error('A connection was lost while reading. Copy again') : err
         const after = duration(Date.now() - started)
         job.addLog(job.signal.aborted || (e as Error)?.name === 'AbortError' ? `Cancelled after ${after}` : `Stopped after ${after}: ${(e as Error)?.message ?? String(e)}`)
         throw e
@@ -302,13 +342,20 @@ export class Copies {
       const copyOne = async (e: CopyPlanEntry): Promise<void> => {
         const label = ns(req.target.db, e.target)
         const info = srcInfos.get(e.source)
-        if (!info) throw new Error(`${ns(req.source.db, e.source)} is no longer there`)
+        const source = ns(req.source.db, e.source)
+        if (!info) throw new CollectionFailed(`${source} is no longer there`)
         const conflict = conflictOf(e)
         const filter = filterOf(e)
         const from = sdb.collection(e.source)
+        const retry = new SourceRetry({ job, stop: stop.signal, source: this.server(req.source.connId), what: e.source, pauses: this.pauses, resumed: tell })
         const read = (limit?: number): RawCursor =>
           from.find((filter ?? {}) as Filter<Document>, { raw: true, batchSize: o.batchSize, signal: stop.signal, ...(limit ? { limit, maxTimeMS: 10_000 } : {}) }) as unknown as RawCursor
         const existing = tgtInfos.get(e.target)
+        const sourceThere = async (): Promise<void> => {
+          if (isSame(await retry.persist(() => collectionInfo(sdb, e.source)), info)) return
+          throw new CollectionFailed(`${source} was dropped or replaced on the source after the copy began; ${existing ? `${label} on the target was left as it is` : `${label} was not created`}`)
+        }
+        await sourceThere()
         const t = await prepareTarget({
           job,
           client: tgt,
@@ -320,13 +367,18 @@ export class Copies {
           type: o.collectionOptions ? info.type : 'collection',
           // A slow filter is no reason to stop; a source that cannot be read is.
           readable: () =>
-            read(1)
-              .next()
-              .catch((err: { code?: unknown }) => {
-                if (err.code !== 50) throw err
-              })
+            retry.persist(() =>
+              read(1)
+                .next()
+                .catch((err: { code?: unknown }) => {
+                  if (err.code !== 50) throw err
+                })
+            ),
+          sourceThere,
+          stop: stop.signal
         })
         tell()
+        let changed = false
         if (t.fresh && o.collectionOptions) noteOptionsLeft(job, e.source, info.options)
         if (!t.fresh && !t.emptied) job.addLog(`${label} exists${o.documents ? `: ${COPY_CONFLICT_LABELS[conflict].toLowerCase()}` : ''}`)
         const target = tdb.collection(e.target)
@@ -339,13 +391,24 @@ export class Copies {
             for (const k of Object.keys(counts) as (keyof CopiedCounts)[]) totals[k] += counts[k]
           }
           const t0 = Date.now()
+          const mode = t.fresh || t.emptied || conflict === 'merge' ? 'insert' : conflict === 'newIds' ? 'newIds' : t.type === 'timeseries' ? 'insert' : 'upsert'
+          const never = noSecondRead(mode, t, info.type !== 'collection' ? 'A time series collection cannot be read on from the middle' : info.options.capped ? IN_ORDER : null)
           try {
             await copyDocuments({
               job,
               from: e.source,
-              cursor: read(),
+              open: () => read(),
+              resume: never
+                ? null
+                : async (after) => {
+                    // An empty new collection of that name would look like the end of the documents.
+                    const now = await collectionInfo(sdb, e.source)
+                    if (!isSame(now, info)) throw new SourceLost(`${source} was dropped or replaced on the source during the copy`)
+                    return readById(from, filter ?? {}, { batchSize: o.batchSize, signal: stop.signal }, after)
+                  },
+              retry,
               target,
-              mode: t.fresh || t.emptied || conflict === 'merge' ? 'insert' : conflict === 'newIds' ? 'newIds' : t.type === 'timeseries' ? 'insert' : 'upsert',
+              mode,
               // Capped collections return their documents in the order they were written.
               writers: info.options.capped || t.capped ? 1 : WRITES_PER_COLLECTION,
               budget,
@@ -358,28 +421,35 @@ export class Copies {
           } catch (err) {
             add()
             if (handled(counts)) job.addLog(`${e.source} → ${label}: stopped, ${countsText(counts)}`)
-            throw err
+            if (!(err instanceof SourceLost)) throw err
+            const text = lostText(err, label, t, conflict, counts, never)
+            // Only this collection cannot go on; a source that stays away ends the whole copy.
+            throw never && colls.length > 1 ? new CollectionFailed(text) : new Error(text)
           }
           add()
           job.addLog(`${e.source} → ${label}: ${resultText(counts, Date.now() - t0)}`)
           const wrong = await checkCount(job, target, t, counts.inserted)
           if (wrong) {
-            totals.changed++
+            changed = true
             failed(wrong)
           }
         }
         if (o.indexes && t.emptied) job.addLog(`${label}: indexes left as they are`)
         else if (o.indexes) {
-          const made = await createIndexSpecs(job, tdb, e.target, await indexSpecs(sdb, e.source), !!info.options.collation || t.collation)
+          const specs = await retry.persist(() => indexSpecs(sdb, e.source)).catch((err) => {
+            throw err instanceof SourceLost ? new Error(`${err.message}. The indexes of ${label} were not created${o.documents ? '; its documents are complete' : ''}. Copy the indexes alone to add them`) : err
+          })
+          const made = await createIndexSpecs(job, tdb, e.target, specs, !!info.options.collation || t.collation)
           if (made.created) job.addLog(`${label}: ${indexesWord(made.created)} created`)
           totals.indexes += made.created
           totals.indexesFailed += made.failed
         }
         const gone = await checkIdentity(tdb, e.target, t)
         if (gone) {
-          totals.changed++
+          changed = true
           failed(gone)
         }
+        if (changed) totals.changed++
         totals.colls++
       }
 
@@ -400,17 +470,20 @@ export class Copies {
       })
       job.check()
 
+      const renamed = (name: string): string => rename.get(name) ?? name
+      const created: { label: string; reads: string[] }[] = []
       for (const e of views) {
         job.check()
         job.update({ message: `Creating view ${e.target}…` })
-        const info = srcInfos.get(e.source)!
         const label = ns(req.target.db, e.target)
         const conflict = conflictOf(e)
         const existing = tgtInfos.get(e.target) ?? (await collectionInfo(tdb, e.target))
-        const viewOn = String(info.options.viewOn ?? '')
-        const opts: Doc = { viewOn: rename.get(viewOn) ?? viewOn, pipeline: (await viewPipeline(sdb, e.source)) ?? info.options.pipeline ?? [] }
-        if (info.options.collation) opts.collation = info.options.collation
         try {
+          const info = await collectionInfo(sdb, e.source)
+          if (info?.type !== 'view') throw new Error(`${ns(req.source.db, e.source)} was dropped or replaced on the source after the copy began`)
+          const viewOn = String(info.options.viewOn ?? '')
+          const opts: Doc = { viewOn: renamed(viewOn), pipeline: mapReads((await viewPipeline(sdb, e.source)) ?? info.options.pipeline ?? [], renamed) }
+          if (info.options.collation) opts.collation = info.options.collation
           if (existing) {
             if (conflict !== 'drop' && conflict !== 'replace') {
               job.addLog(`${label} exists; view skipped`)
@@ -423,14 +496,26 @@ export class Copies {
               continue
             }
             await tryCreate(tdb, e.target, opts)
+            if (stop.signal.aborted) throw stopped(stop.signal)
             await tdb.collection(e.target).drop()
           }
           await tdb.createCollection(e.target, opts as never)
           totals.views++
           job.addLog(`View ${label} on ${opts.viewOn as string}`)
+          created.push({ label, reads: viewReads(opts) })
         } catch (err) {
+          job.check()
           totals.viewsFailed++
           failed(`View ${label} failed: ${reason(err)}`)
+        }
+      }
+
+      if (created.length) {
+        // Such a view is created all the same, but finds nothing there.
+        const there = await collectionInfos(tdb, 'target').catch(() => null)
+        for (const v of there ? created : []) {
+          const missing = v.reads.filter((n) => !there!.has(n))
+          if (missing.length) job.addLog(`${v.label} reads ${missing.join(', ')}, which ${missing.length === 1 ? 'does' : 'do'} not exist in ${req.target.db}`)
         }
       }
 
@@ -568,20 +653,51 @@ export class Copies {
     return this.run(`Copy ${source.kind === 'find' ? 'query' : 'pipeline'} result of ${ns(source.db, source.coll)} → ${label}`, async (job, stop) => {
       job.addLog(`From ${this.where(source)}, collection ${source.coll}: ${describeResultSource(source)}`)
       job.addLog(`To ${this.where(target)}, collection ${target.coll}`)
-      job.update({ message: `Copying into ${label}…` })
       // Opened before the target is touched: a query that fails must not cost the target its documents.
-      const result = await openResult(src, source, batchSize, stop.signal)
+      const tell = (): void => job.update({ message: `Copying into ${label}…` })
+      const retry = new SourceRetry({ job, stop: stop.signal, source: this.server(source.connId), what: ns(source.db, source.coll), pauses: this.pauses, resumed: tell })
+      const sdb = src.db(source.db)
+      // Undefined when the user may not list the collections.
+      const { info, ...result } = await retry.persist(async () => ({
+        info: await collectionInfo(sdb, source.coll).catch((e) => {
+          if (!isAccessError(e as Error)) throw e
+          return undefined
+        }),
+        ...(await openResult(src, source, batchSize, stop.signal))
+      }))
+      let first: RawCursor | null = result.cursor
       try {
-        const t = await prepareTarget({ job, client: tgt, db: tdb, name: target.coll, existing, conflict, options: {}, type: 'collection', readable: async () => {} })
+        const sourceThere = async (): Promise<void> => {
+          const from = ns(source.db, source.coll)
+          if (info === null) throw new CollectionFailed(`${from} does not exist on the source; ${label} on the target was left as it is`)
+          if (info && !isSame(await retry.persist(() => collectionInfo(sdb, source.coll)), info)) throw new CollectionFailed(`${from} was dropped or replaced on the source after the copy began; ${label} on the target was left as it is`)
+        }
+        const t = await prepareTarget({ job, client: tgt, db: tdb, name: target.coll, existing, conflict, options: {}, type: 'collection', readable: async () => {}, sourceThere, stop: stop.signal })
         const counts = newCounts()
         const t0 = Date.now()
         const inserts = t.fresh || t.emptied || conflict === 'merge'
+        const mode = conflict === 'newIds' ? 'newIds' : inserts || t.type === 'timeseries' ? 'insert' : 'upsert'
+        const never = noSecondRead(mode, t, canReadById(source, info) ? null : 'This result cannot be read on from the middle')
         await copyDocuments({
           job,
           from: 'Result',
-          cursor: result.cursor,
+          open: async () => {
+            const c = first ?? (await openResult(src, source, batchSize, stop.signal)).cursor
+            first = null
+            return c
+          },
+          resume:
+            never || source.kind !== 'find'
+              ? null
+              : async (after) => {
+                  const now = await collectionInfo(sdb, source.coll)
+                  if (!info || !isSame(now, info)) throw new SourceLost(`${ns(source.db, source.coll)} was dropped or replaced on the source during the copy`)
+                  const projection = source.projection as Document | null | undefined
+                  return readById(sdb.collection(source.coll), (source.filter ?? {}) as Document, { batchSize, signal: stop.signal, ...(projection ? { projection } : {}) }, after)
+                },
+          retry,
           target: tdb.collection(target.coll),
-          mode: conflict === 'newIds' ? 'newIds' : inserts || t.type === 'timeseries' ? 'insert' : 'upsert',
+          mode,
           writers: result.sorted || t.capped ? 1 : WRITES_PER_COLLECTION,
           budget: new ByteBudget(),
           stop: stop.signal,
@@ -591,7 +707,7 @@ export class Copies {
           onProgress: (n) => job.update({ done: n })
         }).catch((e) => {
           if (handled(counts)) job.addLog(`${label}: stopped, ${countsText(counts)}`)
-          throw e
+          throw e instanceof SourceLost ? new Error(lostText(e, label, t, conflict, counts, never)) : e
         })
         job.addLog(`${label}: ${resultText(counts, Date.now() - t0)}`)
         const wrong = [await checkCount(job, tdb.collection(target.coll), t, counts.inserted), await checkIdentity(tdb, target.coll, t)].filter((x) => x !== null)
@@ -599,7 +715,7 @@ export class Copies {
           job.noteProblem(w)
           job.addLog(w)
         }
-        job.problems = counts.failed + wrong.length
+        job.problems = counts.failed + (wrong.length ? 1 : 0)
         const parts = [`${plural(counts.inserted + counts.replaced, 'document')} copied`]
         if (counts.skipped) parts.push(`${fmt(counts.skipped)} duplicates skipped`)
         if (counts.failed) parts.push(`${fmt(counts.failed)} failed`)
