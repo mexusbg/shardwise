@@ -162,3 +162,31 @@
 .obj-more {
   align-self: flex-start;
 }
+.empty-list {
+  max-height: 220px;
+  margin: 0 0 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.empty-list table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.empty-list th,
+.empty-list td {
+  padding: 4px 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.empty-list th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-2);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.empty-list .num {
+  text-align: right;
+  white-space: nowrap;
+}

@@ -29,6 +29,7 @@ import { toolItem } from '../tools/collectionTools'
 import type { ToolId } from '../tools/collectionTools'
 import { openExportDialog, openImportDialog } from '../transfer/TransferDialogs'
 import { dropCollections, dropDatabases, SYSTEM_DBS } from './dropDialogs'
+import { canEmpty, emptyCollectionsDialog } from './emptyDialog'
 
 const nameRule = (v: string): string | null => {
   if (!v.trim()) return 'Name is required'
@@ -217,6 +218,18 @@ export function collMenu(connId: string, db: string, c: CollectionInfo): MenuIte
     { label: 'Copy name', icon: 'copy', onClick: () => api.copyText(c.name) },
     { label: 'Rename…', icon: 'edit', disabled: isView || ro, hint: viewHint, onClick: () => void renameCollection(connId, db, c.name) },
     SEPARATOR,
+    ...(isView
+      ? []
+      : [
+          {
+            label: 'Delete all documents…',
+            icon: 'trash',
+            danger: true,
+            disabled: ro || !canEmpty(c),
+            hint: ro ? readOnlyHint(ro) : canEmpty(c) ? undefined : 'The server needs this collection',
+            onClick: () => emptyCollectionsDialog(connId, db, [c.name])
+          }
+        ]),
     { label: isView ? 'Drop view…' : 'Drop collection…', icon: 'trash', danger: true, disabled: ro, hint: readOnlyHint(ro), onClick: () => void dropCollections(connId, db, [c]) }
   ]
 }
@@ -227,6 +240,7 @@ export function multiCollMenu(connId: string, db: string, colls: CollectionInfo[
   const names = colls.map((c) => c.name)
   const n = names.length
   const tables = colls.filter((c) => c.type !== 'view').map((c) => c.name)
+  const toEmpty = colls.filter(canEmpty).map((c) => c.name)
   return [
     { label: `Open ${n} collections`, icon: 'table', onClick: () => colls.forEach((c) => openCollectionTab(connId, db, c.name, c.type === 'view')) },
     SEPARATOR,
@@ -237,6 +251,14 @@ export function multiCollMenu(connId: string, db: string, colls: CollectionInfo[
     { label: `${TOOL_NAMES.toSql}…`, icon: 'sql', disabled: !tables.length, onClick: () => openMigrationTab(connId, db, { direction: 'toSql', collections: tables }) },
     SEPARATOR,
     { label: 'Copy names', icon: 'copy', onClick: () => api.copyText(names.join('\n')) },
+    {
+      label: `Delete all documents of ${toEmpty.length} collections…`,
+      icon: 'trash',
+      danger: true,
+      disabled: ro || !toEmpty.length,
+      hint: ro ? readOnlyHint(ro) : toEmpty.length ? undefined : 'Views hold no documents',
+      onClick: () => emptyCollectionsDialog(connId, db, toEmpty)
+    },
     { label: `Drop ${n} collections…`, icon: 'trash', danger: true, disabled: ro, hint: readOnlyHint(ro), onClick: () => void dropCollections(connId, db, colls) }
   ]
 }
