@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SavedTab } from '@shared/api'
-import { popClosed, pushClosed, reinsert } from '@shared/closedTabs'
+import { popClosed, pushClosed, reinsert, replaceClosed, waitingTabs } from '@shared/closedTabs'
 import type { ClosedBatch } from '@shared/closedTabs'
 import { addRecent, parseRecents, RECENTS_KEPT } from '@shared/recents'
 import { toolTitle } from '@shared/toolNames'
@@ -22,6 +22,17 @@ describe('closed tabs', () => {
     expect(s.map((b) => b.tabs.length)).toEqual([2, 1])
     expect(pushClosed(s, batch('1', '2', '3', '4', '5'), 3).map((b) => b.tabs.length)).toEqual([5])
     expect(pushClosed(s, { tabs: [], active: -1 })).toEqual(s)
+  })
+
+  it('never forgets tabs that wait for their connection', () => {
+    const waits: ClosedBatch = { ...batch('w1', 'w2'), waiting: true }
+    const s = [batch('1', '2'), batch('3', '4'), batch('5')].reduce((l, b) => pushClosed(l, b, 3), [waits])
+    expect(s.map((b) => b.tabs.map((t) => t.tab.db))).toEqual([['w1', 'w2'], ['3', '4'], ['5']])
+    expect(waitingTabs(s).map((t) => t.db)).toEqual(['w1', 'w2'])
+    // One of them could be opened: the other one goes on waiting.
+    const left = replaceClosed(s, waits, waits.tabs.slice(1))
+    expect(left[0]).toMatchObject({ waiting: true, active: -1, tabs: [{ tab: { db: 'w2' } }] })
+    expect(replaceClosed(left, left[0], [])).toEqual(s.slice(1))
   })
 
   it('puts reopened tabs back where they were', () => {

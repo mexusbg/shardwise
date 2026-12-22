@@ -27,7 +27,7 @@ import {
   switchTab,
   tabElementId,
   tabLabel,
-  unsavedScripts
+  unsavedWork
 } from './state/tabs'
 import { currentTarget } from './state/target'
 import { AssistantPanel, useAssistant } from './components/ai/AssistantPanel'
@@ -363,14 +363,14 @@ export function App(): ReactElement {
     const offLost = onEvent('connection:lost', ({ connId, error }) => {
       const tabs = useStore.getState().tabs.filter((t) => t.connId === connId).length
       toast(`Connection ${connName(connId)} lost: ${error}`, 'error', tabs ? { label: 'Reopen its tabs', onClick: () => void reopenClosedTabs() } : undefined)
-      void disconnect(connId)
+      void disconnect(connId, true)
     })
     const offMenu = onEvent('menu:command', ({ id }) => {
       if (COMMAND_IDS.has(id)) runCommand(id as CommandId)
     })
     // Closing the window with unsaved scripts: the main process then asks (see 'will-prevent-unload').
     const beforeUnload = (e: BeforeUnloadEvent): void => {
-      if (unsavedScripts(useStore.getState().tabs).length) e.preventDefault()
+      if (unsavedWork()) e.preventDefault()
     }
     window.addEventListener('beforeunload', beforeUnload)
     // Keyboard shortcuts: lib/commands.ts (installed by useAppCommands); tabs register their own commands.
