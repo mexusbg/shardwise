@@ -33,7 +33,7 @@
   flex: none;
 }
 .as-head-icon {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .as-context {
   display: inline-flex;
@@ -266,7 +266,7 @@
   height: 44px;
   border-radius: 12px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   margin-bottom: 4px;
 }
 .as-suggestions {

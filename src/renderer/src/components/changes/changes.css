@@ -29,7 +29,7 @@
   background: var(--bg-2);
 }
 .chv-head > svg {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .chv-title {
   font-weight: 600;
@@ -257,7 +257,7 @@
   white-space: nowrap;
 }
 .chv-src.src-restore {
-  color: var(--accent);
+  color: var(--accent-2);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .chv-src.src-mcp {

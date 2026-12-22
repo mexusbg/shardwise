@@ -190,7 +190,7 @@
   background: var(--bg-2);
 }
 .qm-head-icon {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .qm-title {
   font-weight: 600;
@@ -212,7 +212,7 @@
 }
 .segmented button.on .qm-count {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .qm-count:empty {
   display: none;
@@ -410,7 +410,7 @@ tr.current .qm-preview {
   line-height: 16px;
 }
 .qm-kind-badge.find {
-  color: var(--accent);
+  color: var(--accent-2);
   background: var(--accent-soft);
 }
 .qm-kind-badge.aggregate {

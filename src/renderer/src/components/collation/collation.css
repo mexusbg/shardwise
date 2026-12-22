@@ -24,7 +24,7 @@
   border-style: solid;
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   font-weight: 600;
 }
 .coll-chip.invalid {

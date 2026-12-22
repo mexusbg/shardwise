@@ -510,7 +510,7 @@
 .mk-run-kind.on {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .mk-run-kind.danger.on {
   border-color: var(--danger);
@@ -587,7 +587,6 @@
 .rs-op {
   flex: none;
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
   border-radius: 7px;
   background: var(--bg);
   padding: 6px 8px 8px 9px;
@@ -615,7 +614,7 @@
   padding: 0 4px;
   border-radius: 9px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   font-size: 11px;
   font-weight: 700;
   line-height: 18px;

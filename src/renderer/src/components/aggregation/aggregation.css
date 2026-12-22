@@ -204,7 +204,7 @@
   padding: 1px 6px;
   border-radius: 10px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -267,7 +267,7 @@
 }
 .agg-add:hover {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-2);
   background: var(--accent-soft);
 }
 
@@ -308,7 +308,7 @@
   padding: 1px 7px;
   border-radius: 4px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   font-weight: 600;
 }
 .agg-editor-head .check {
@@ -618,7 +618,7 @@
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
 }
 .agg-viewbar > svg {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .agg-viewbar code {
   font-family: var(--mono);

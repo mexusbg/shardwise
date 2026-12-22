@@ -10,7 +10,7 @@
   outline: none;
 }
 .gfs-small {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .gfs-head {
@@ -24,7 +24,7 @@
   background: var(--bg-2);
 }
 .gfs-head-icon {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .gfs-title {
   font-weight: 600;
@@ -107,7 +107,7 @@
   border-collapse: separate;
   border-spacing: 0;
   table-layout: fixed;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .gfs-table th {
   position: sticky;
@@ -117,7 +117,7 @@
   padding: 0 10px;
   text-align: left;
   font-weight: 600;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-2);
   background: var(--bg-2);
   border-bottom: 1px solid var(--border);
@@ -134,7 +134,7 @@
   background: var(--bg-hover);
 }
 .gfs-table th.sorted {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .gfs-sort {
   margin-left: 5px;
@@ -172,7 +172,7 @@
 .gfs-table .c-size {
   width: 84px;
   text-align: right;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .gfs-table th.c-size {
   text-align: right;
@@ -206,7 +206,7 @@
   padding: 0 4px;
   border-radius: 4px;
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
   line-height: 17px;
   text-align: center;
@@ -291,7 +291,7 @@
   max-height: 180px;
   overflow: auto;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
   background: var(--bg-input);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -366,7 +366,7 @@
   overflow: auto;
   padding: 8px 10px;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   background: var(--bg-input);
   border: 1px solid var(--border);
@@ -413,7 +413,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-2);
 }
 .gfs-upload-file svg {

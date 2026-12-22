@@ -321,7 +321,7 @@
   padding-top: 2px;
 }
 .pg-log.info .pg-log-level {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .pg-log.warn {
   background: var(--warn-soft);

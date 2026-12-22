@@ -15,30 +15,30 @@
   --border: #d9dde4;
   --border-strong: #c3c9d3;
   --text: #1d2129;
-  --text-2: #5a6270;
-  --text-3: #646b78;
+  --text-2: #505866;
+  --text-3: #5c6370;
   --accent: #1f6feb;
   --accent-2: #155bd0;
   --accent-text: #ffffff;
   --accent-soft: rgba(31, 111, 235, 0.12);
-  --danger: #d1242f;
-  --danger-soft: rgba(209, 36, 47, 0.1);
+  --danger: #bd1c27;
+  --danger-soft: rgba(189, 28, 39, 0.1);
   --danger-text: #ffffff;
   --border-input: #868f9c;
-  --ok: #1a7f37;
-  --warn: #9a6700;
+  --ok: #14692d;
+  --warn: #855800;
   --warn-soft: rgba(212, 167, 44, 0.16);
   --shadow: 0 8px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
   --scroll: #c8cdd6;
 
-  --t-string: #0a7a3d;
+  --t-string: #086b35;
   --t-number: #0b5cad;
-  --t-bool: #8a3ffc;
-  --t-date: #a3510a;
+  --t-bool: #7a2df0;
+  --t-date: #944808;
   --t-oid: #b3266b;
-  --t-null: #646b78;
-  --t-object: #5a6270;
-  --t-regex: #9a6700;
+  --t-null: #5c6370;
+  --t-object: #505866;
+  --t-regex: #855800;
   --t-binary: #6b5b95;
   --leaf: #5b5bd6;
 }
@@ -54,14 +54,14 @@
     --border: #393d44;
     --border-strong: #4a4f58;
     --text: #e3e6eb;
-    --text-2: #a7aeb9;
-    --text-3: #959ca8;
+    --text-2: #b4bac4;
+    --text-3: #a0a7b3;
     --accent: #4c8dff;
-    --accent-2: #6aa0ff;
+    --accent-2: #7dacff;
     --accent-text: #0b1220;
     --accent-soft: rgba(76, 141, 255, 0.16);
-    --danger: #ff6b6b;
-    --danger-soft: rgba(255, 107, 107, 0.12);
+    --danger: #ff8080;
+    --danger-soft: rgba(255, 128, 128, 0.12);
     --danger-text: #1a0b0b;
     --border-input: #6e7581;
     --ok: #4cc38a;
@@ -75,8 +75,8 @@
     --t-bool: #c4a7ff;
     --t-date: #ffb86b;
     --t-oid: #ff8fc8;
-    --t-null: #959ca8;
-    --t-object: #a7aeb9;
+    --t-null: #a0a7b3;
+    --t-object: #b4bac4;
     --t-regex: #e3b341;
     --t-binary: #b9a7e8;
     --leaf: #8b8dff;
@@ -93,14 +93,14 @@
   --border: #393d44;
   --border-strong: #4a4f58;
   --text: #e3e6eb;
-  --text-2: #a7aeb9;
-  --text-3: #959ca8;
+  --text-2: #b4bac4;
+  --text-3: #a0a7b3;
   --accent: #4c8dff;
-  --accent-2: #6aa0ff;
+  --accent-2: #7dacff;
   --accent-text: #0b1220;
   --accent-soft: rgba(76, 141, 255, 0.16);
-  --danger: #ff6b6b;
-  --danger-soft: rgba(255, 107, 107, 0.12);
+  --danger: #ff8080;
+  --danger-soft: rgba(255, 128, 128, 0.12);
   --danger-text: #1a0b0b;
   --border-input: #6e7581;
   --ok: #4cc38a;
@@ -114,8 +114,8 @@
   --t-bool: #c4a7ff;
   --t-date: #ffb86b;
   --t-oid: #ff8fc8;
-  --t-null: #959ca8;
-  --t-object: #a7aeb9;
+  --t-null: #a0a7b3;
+  --t-object: #b4bac4;
   --t-regex: #e3b341;
   --t-binary: #b9a7e8;
   --leaf: #8b8dff;
@@ -148,6 +148,12 @@ select,
 button {
   font: inherit;
   color: inherit;
+}
+
+/* Chromium's own placeholder grey is too pale on the light theme. */
+::placeholder {
+  color: var(--text-3);
+  opacity: 1;
 }
 
 /* Links: Chromium's default dark blue is unreadable on the dark theme. --accent-2 keeps 4.5:1 on panels in both
@@ -282,7 +288,7 @@ input:-webkit-autofill:focus {
 .btn.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 
 .input,
@@ -372,7 +378,7 @@ textarea.input:focus {
 }
 .segmented button.on {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   font-weight: 600;
 }
 .segmented.small button {
@@ -519,6 +525,12 @@ textarea.input:focus {
 .splitter.dragging {
   background: var(--accent-soft);
 }
+/* Every splitter can be moved with the arrow keys once it has the focus. */
+[role='separator'][tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  background: var(--accent-soft);
+}
 /* Left edge of the Filter Builder. */
 .vqb-splitter {
   position: absolute;
@@ -528,12 +540,71 @@ textarea.input:focus {
   width: 6px;
   margin: 0;
 }
+/* Tab strips in row 1, views in row 2. With two groups App.tsx sets three columns: left, splitter, right. */
 .content {
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.content.resizing {
+  cursor: col-resize;
+}
+/* An iframe-less page still has editors that would start selecting text while the splitter is dragged. */
+.content.resizing .tab-pane {
+  pointer-events: none;
+}
+.split-resizer {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  margin: 0;
+  background: var(--border);
+}
+.tab-pane {
+  grid-row: 2;
+  grid-column: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  outline: none;
+}
+.tab-pane:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.tab-pane-body {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+/* Where a dragged tab can be dropped to get two groups. Below the strips, which take drops themselves. */
+.split-zones {
+  position: absolute;
+  inset: 34px 0 0;
+  display: flex;
+  z-index: 20;
+}
+.split-zone {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed transparent;
+}
+.split-zone span {
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+}
+.split-zone.over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .statusbar {
   display: flex;
@@ -562,14 +633,41 @@ textarea.input:focus {
 .tree-filter {
   margin: 0 8px 6px;
 }
+.tree-filter-box {
+  position: relative;
+}
+.tree-filter-box .input {
+  width: 100%;
+  padding-right: 26px;
+}
+.tree-filter-box .btn {
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+.tree-filter-status {
+  padding: 4px 2px 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.tree-filter-status:empty {
+  display: none;
+}
+.tree-filter-status.warn {
+  color: var(--warn);
+}
 .tree {
   flex: 1;
   overflow: auto;
   padding-bottom: 12px;
 }
-/* Focusable for type-to-jump; the selected row already shows where the keys go. */
+/* The tree itself has the focus; the ring is drawn on the row the keys act on. */
 .tree:focus {
   outline: none;
+}
+.tree:focus-visible .tree-row.current {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .tree-row {
   display: flex;
@@ -585,6 +683,19 @@ textarea.input:focus {
 }
 .tree-row.selected {
   background: var(--bg-active);
+}
+.tree-row.selected .count,
+.tree-row.selected .twisty {
+  color: var(--text-2);
+}
+.tree-row.note {
+  font-size: 12px;
+}
+.tree-row.note:hover {
+  background: none;
+}
+.tree-row.note.error {
+  color: var(--danger);
 }
 .tree-row .twisty {
   width: 16px;
@@ -619,7 +730,7 @@ textarea.input:focus {
   margin-left: 6px;
   padding: 0 5px;
   border-radius: 8px;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 16px;
   color: var(--warn);
   background: var(--warn-soft);
@@ -734,6 +845,7 @@ textarea.input:focus {
 .tab {
   display: flex;
   align-items: center;
+  flex: none;
   gap: 6px;
   padding: 0 6px 0 12px;
   max-width: 260px;
@@ -745,9 +857,34 @@ textarea.input:focus {
 .tab:hover {
   background: var(--bg-hover);
 }
-.tab.active {
+.tab.shown {
   background: var(--bg);
   color: var(--text);
+}
+/* The other group's shown tab: a quieter line, so it stays clear which group the keys act on. */
+.tab.shown:not(.active)::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--border-strong);
+}
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.tab.drop-before {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.tabbar.drop-end {
+  box-shadow: inset -3px 0 0 var(--accent);
+}
+.tab-detail {
+  color: var(--text-3);
+  font-size: 11px;
+  flex-shrink: 4;
 }
 .tab.active::after {
   content: '';
@@ -762,8 +899,10 @@ textarea.input:focus {
   opacity: 0;
 }
 .tab:hover .close,
-.tab.active .close {
-  opacity: 0.8;
+.tab:focus-within .close,
+.tab:focus .close,
+.tab.shown .close {
+  opacity: 1;
 }
 .tab .conn-dot {
   width: 8px;
@@ -773,14 +912,18 @@ textarea.input:focus {
 }
 
 .welcome {
-  flex: 1;
+  grid-row: 1 / 3;
+  grid-column: 1 / -1;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  overflow: auto;
+  padding: 20px;
 }
 .welcome-card {
   text-align: center;
-  max-width: 460px;
+  /* Auto margins centre it and still let a tall card scroll from its top. */
+  margin: auto;
+  width: 100%;
+  max-width: 640px;
   line-height: 1.6;
   color: var(--text-2);
 }
@@ -800,9 +943,68 @@ textarea.input:focus {
   font-size: 22px;
   margin: 12px 0 6px;
 }
-.welcome-card .row {
-  justify-content: center;
-  margin-top: 16px;
+.welcome-card h2 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.start-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(360px, 100%);
+  margin: 16px auto 0;
+}
+.start-step {
+  height: 34px;
+  text-align: left;
+}
+.start-step kbd {
+  font-family: var(--font);
+  font-size: 11px;
+  opacity: 0.85;
+}
+.start-recents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  margin-top: 24px;
+  text-align: left;
+}
+.start-recents section {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.start-recent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.start-recent:hover {
+  background: var(--bg-hover);
+}
+.start-recent:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.start-recent > svg {
+  flex: none;
+}
+.start-where {
+  margin-left: auto;
+  flex-shrink: 3;
+  font-size: 12px;
+  color: var(--text-3);
 }
 
 /* ---------- Query tab ---------- */
@@ -974,7 +1176,7 @@ textarea.input:focus {
 .path-crumbs button {
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-2);
   cursor: pointer;
   padding: 0 2px;
 }
@@ -1015,12 +1217,12 @@ textarea.input:focus {
   background: var(--bg-hover);
 }
 .grid th.sorted {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .grid th .sort-ind {
   margin-left: 6px;
   font-size: 10px;
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .grid th .sort-ind sup {
   font-size: 9px;
@@ -1235,7 +1437,7 @@ textarea.input:focus {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-2);
   font-family: var(--font);
   font-size: 12px;
   cursor: pointer;
@@ -1292,7 +1494,7 @@ textarea.text-value-edit {
   min-height: 120px;
   resize: vertical;
   padding: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
   tab-size: 2;
@@ -1392,7 +1594,7 @@ textarea.text-value-edit {
 .drop-over {
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .drag-handle {
   cursor: grab;
@@ -1412,7 +1614,7 @@ textarea.text-value-edit {
 .link {
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-2);
   cursor: pointer;
   padding: 0;
   font-size: 12px;
@@ -1447,6 +1649,7 @@ textarea.text-value-edit {
   max-width: calc(100vw - 60px);
   display: flex;
   flex-direction: column;
+  outline: none;
 }
 .modal-head {
   display: flex;
@@ -1456,6 +1659,27 @@ textarea.text-value-edit {
   border-bottom: 1px solid var(--border);
   font-weight: 700;
   font-size: 14px;
+}
+/* What a drop will hit: server, database, collections, documents. */
+.drop-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 14px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.drop-facts dt {
+  color: var(--text-2);
+}
+.drop-facts dd {
+  margin: 0;
+  user-select: text;
+}
+.drop-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 180px;
+  overflow: auto;
 }
 .modal-body {
   padding: 16px;
@@ -1487,7 +1711,7 @@ textarea.text-value-edit {
   border-bottom: 2px solid transparent;
 }
 .side-tabs button.on {
-  color: var(--accent);
+  color: var(--accent-2);
   border-bottom-color: var(--accent);
   font-weight: 600;
 }
@@ -1514,11 +1738,30 @@ textarea.text-value-edit {
 .list-row.selected {
   background: var(--bg-active);
 }
+.list-row.selected .muted,
+.list-row.selected .faint {
+  color: var(--text-2);
+}
+.conn-list:focus {
+  outline: none;
+}
+.conn-list:focus-visible .list-row.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.conn-colors {
+  gap: 4px;
+}
 /* Star (favourite) toggle of a saved connection: faint until the row is hovered, filled when starred. */
 .conn-star {
   flex: none;
   display: inline-flex;
-  padding: 2px;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px;
+  padding: 0;
   border: 0;
   border-radius: 3px;
   background: none;
@@ -1636,7 +1879,7 @@ textarea.conn-comment {
   flex: none;
   border-radius: 8px;
   background: var(--bg-2);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .cnp-heading {
   min-width: 0;
@@ -1749,6 +1992,10 @@ textarea.conn-comment {
   position: fixed;
   z-index: 200;
   min-width: 200px;
+  max-width: min(420px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  outline: none;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1766,16 +2013,27 @@ textarea.conn-comment {
   white-space: nowrap;
   position: relative;
 }
+.ctx-item:focus {
+  outline: none;
+}
 .ctx-item:hover:not(.disabled),
+.ctx-item:focus:not(.disabled),
 .ctx-item.open {
   background: var(--accent);
   color: var(--accent-text);
 }
 .ctx-item.disabled {
-  opacity: 0.45;
+  color: var(--text-3);
 }
-.ctx-item.danger:not(:hover) {
+.ctx-item.disabled:focus {
+  background: var(--bg-hover);
+}
+.ctx-item.danger:not(:hover):not(:focus):not(.disabled) {
   color: var(--danger);
+}
+.ctx-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ctx-item .short {
   margin-left: auto;
@@ -1799,24 +2057,59 @@ textarea.conn-comment {
   flex-direction: column;
   gap: 8px;
   z-index: 300;
-  max-width: 440px;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+}
+/* A dialog has its buttons at the bottom right: messages must not lie over them. */
+body:has(.modal) .toasts {
+  bottom: auto;
+  top: 12px;
 }
 .toast {
-  padding: 10px 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: none;
+  padding: 8px 8px 8px 12px;
   border-radius: 8px;
   background: var(--bg);
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
-  border-left: 4px solid var(--accent);
   user-select: text;
   animation: fade 0.15s ease-out;
   overflow-wrap: anywhere;
 }
-.toast.success {
-  border-left-color: var(--ok);
+.toast-icon {
+  flex: none;
+  margin-top: 4px;
+  color: var(--accent-2);
 }
-.toast.error {
-  border-left-color: var(--danger);
+.toast.success .toast-icon {
+  color: var(--ok);
+}
+.toast.error .toast-icon {
+  color: var(--danger);
+}
+.toast-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 3px 0;
+}
+.toast-times {
+  color: var(--text-3);
+}
+.toast-action,
+.toast-close {
+  flex: none;
+}
+.toast-all {
+  align-self: flex-end;
+  flex: none;
+  background: var(--bg);
 }
 
 .jobs {
@@ -2077,7 +2370,7 @@ textarea.conn-comment {
   color: var(--text);
 }
 .pref-nav button.on > svg {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .pref-nav-text {
   display: flex;
@@ -2089,7 +2382,7 @@ textarea.conn-comment {
   color: inherit;
 }
 .pref-nav-blurb {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
   white-space: nowrap;
   overflow: hidden;
@@ -2101,7 +2394,7 @@ textarea.conn-comment {
   border-radius: 8px;
   font-size: 10px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .pref-nav.searching button:not(.hit) {
   opacity: 0.45;
@@ -2117,7 +2410,7 @@ textarea.conn-comment {
   align-items: center;
   gap: 12px;
   margin-bottom: 6px;
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .pref-page-head h2 {
   margin: 0;
@@ -2197,7 +2490,7 @@ textarea.conn-comment {
 }
 .pref-sample {
   margin-top: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
   word-break: break-all;
 }
@@ -2265,7 +2558,7 @@ textarea.conn-comment {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--accent);
+  color: var(--accent-2);
   text-decoration: none;
   font-weight: 500;
 }
@@ -2284,24 +2577,23 @@ textarea.conn-comment {
   width: min(380px, calc(100vw - 32px));
   padding: 14px 16px;
   border: 1px solid var(--border-strong);
-  border-left: 3px solid var(--accent);
   border-radius: 8px;
   background: var(--bg);
   box-shadow: var(--shadow);
 }
 .update-card-icon {
-  color: var(--accent);
+  color: var(--accent-2);
   margin-top: 1px;
 }
 .update-card-text {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.45;
 }
 .update-card-text b {
-  font-size: 13.5px;
+  font-size: 14px;
 }
 .update-card-actions {
   grid-column: 2;
@@ -2541,8 +2833,11 @@ body
   max-width: 45%;
   font-size: 12px;
 }
+.qo-more:empty {
+  display: none;
+}
 .qo-empty,
-.qo-more {
+.qo-more:not(:empty) {
   padding: 8px;
   font-size: 12px;
 }

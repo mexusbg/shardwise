@@ -82,7 +82,7 @@ function Preview({ file, preview, loading, error, onDownload }: { file: GridFsFi
       <div className="muted">{preview.truncated && IMAGE_RE.test(preview.mime) ? 'Image too large to preview' : 'No preview for this file type'}</div>
       <div className="faint mono">{preview.mime}</div>
       <button className="btn small" onClick={onDownload}>
-        <Icon name="export" size={13} /> Download
+        <Icon name="import" size={13} /> Download
       </button>
     </div>
   )
@@ -353,7 +353,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
       setFocus(key)
     }
     showMenu(e, [
-      { label: list.length > 1 ? `Download ${list.length} Files…` : 'Download…', icon: 'export', onClick: () => void download(list) },
+      { label: list.length > 1 ? `Download ${list.length} Files…` : 'Download…', icon: 'import', onClick: () => void download(list) },
       { label: 'Rename…', icon: 'edit', disabled: list.length > 1, onClick: () => void rename(f) },
       { label: 'Edit Metadata…', icon: 'json', disabled: list.length > 1, onClick: () => void editMetadata(f) },
       { separator: true },
@@ -411,7 +411,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
         </button>
         <span className="spacer" />
         <button className="btn primary small" onClick={() => void upload()}>
-          <Icon name="import" size={13} /> Upload…
+          <Icon name="export" size={13} /> Upload…
         </button>
       </div>
 
@@ -440,7 +440,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
           <>
             <span className="gfs-small muted">{chosen.length} selected</span>
             <button className="btn small" onClick={() => void download(chosen)}>
-              <Icon name="export" size={13} /> Download
+              <Icon name="import" size={13} /> Download
             </button>
             <button className="btn small danger" onClick={() => void remove(chosen)}>
               <Icon name="trash" size={13} /> Delete
@@ -514,7 +514,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
               )}
               {!query && (
                 <button className="btn small primary" onClick={() => void upload()}>
-                  <Icon name="import" size={13} /> Upload files to {bucket || 'fs'}
+                  <Icon name="export" size={13} /> Upload files to {bucket || 'fs'}
                 </button>
               )}
             </div>
@@ -534,7 +534,7 @@ export function GridFsView({ tab }: { tab: ToolTab }): ReactElement {
             </div>
             <div className="gfs-detail-actions">
               <button className="btn small" onClick={() => void download([focused])}>
-                <Icon name="export" size={13} /> Download
+                <Icon name="import" size={13} /> Download
               </button>
               <button className="btn small" onClick={() => void rename(focused)}>
                 <Icon name="edit" size={13} /> Rename
