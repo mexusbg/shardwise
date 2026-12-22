@@ -1,7 +1,8 @@
 import { bsonTypeOf, convertValue, editText, isEditableType, parseTyped } from '../bsonValue'
 import type { EditableType } from '../bsonValue'
 import { getPath, hasPath } from '../docPaths'
-import { OPERATOR_BY_ID } from './operators'
+import { ruleText } from './filter'
+import { hasValueType, OPERATOR_BY_ID } from './operators'
 import { newRule, nid } from './types'
 import type { Group, GroupOp, Node, Rule } from './types'
 
@@ -163,7 +164,7 @@ export function knownFieldType(docs: Record<string, unknown>[], path: string): E
 
 /** After the field name changes: preselect the known type while the user has not typed a value yet. */
 export function withKnownType(r: Rule, docs: Record<string, unknown>[], prefix = ''): Rule {
-  if (r.value !== '' || r.value2 !== '' || ['exists', 'notExists', 'isNull', 'notNull', 'type', 'notType', 'text'].includes(r.op)) return r
+  if (r.value !== '' || r.value2 !== '' || !hasValueType(r.op)) return r
   const t = knownFieldType(docs, prefix ? `${prefix}.${r.field}` : r.field)
   return t && t !== r.valueType ? changeRuleType(r, t) : r
 }
@@ -175,7 +176,8 @@ export function ruleFromField(path: string, value: unknown, hasValue: boolean, d
     const t = bsonTypeOf(value)
     if (!isEditableType(t) || t === 'array' || t === 'object') return { ...r, op: 'exists' }
     if (t === 'null') return { ...r, op: 'isNull' }
-    return { ...r, valueType: t, value: editText(value) }
+    const text = ruleText(value)
+    return text === null ? { ...r, op: 'exists' } : { ...r, valueType: t, value: text }
   }
   const known = knownFieldType(docs, path)
   if (known) return { ...r, valueType: known }
@@ -207,13 +209,14 @@ export function changeRuleType(r: Rule, to: EditableType): Rule {
 export function changeRuleOp(r: Rule, op: Rule['op']): Rule {
   const was = OPERATOR_BY_ID[r.op].operand
   const now = OPERATOR_BY_ID[op].operand
-  let { value, valueType } = r
+  let { value, value2, valueType } = r
+  const typed = (o: string): boolean => ['one', 'two', 'list'].includes(o)
   if (was !== now) {
     if (now === 'type') value = 'string'
-    else if (was === 'type' || was === 'text' || now === 'text') value = ''
+    else if (!typed(was) || !typed(now)) value = value2 = ''
     else if (was === 'list') value = value.split('\n').find((l) => l.trim()) ?? ''
   }
   const types = OPERATOR_BY_ID[op].types
   if (types && !types.includes(valueType)) valueType = 'string'
-  return { ...r, op, value, valueType }
+  return { ...r, op, value, value2, valueType }
 }

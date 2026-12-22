@@ -32,11 +32,11 @@ export function NestedBar({ collapsed, onChange }: { collapsed: boolean; onChang
       <span className="faint" style={{ fontSize: 12 }}>
         Nested values
       </span>
-      <div className="segmented small">
-        <button className={collapsed ? 'on' : ''} onClick={() => onChange(true)} title="Fold the objects and arrays inside each document">
+      <div className="segmented small" role="group" aria-label="Nested values">
+        <button className={collapsed ? 'on' : ''} aria-pressed={collapsed} onClick={() => onChange(true)} title="Fold the objects and arrays inside each document">
           <Icon name="chevronRight" size={12} /> Collapsed
         </button>
-        <button className={collapsed ? '' : 'on'} onClick={() => onChange(false)} title="Show nested objects and arrays in full">
+        <button className={collapsed ? '' : 'on'} aria-pressed={!collapsed} onClick={() => onChange(false)} title="Show nested objects and arrays in full">
           <Icon name="chevronDown" size={12} /> Expanded
         </button>
       </div>

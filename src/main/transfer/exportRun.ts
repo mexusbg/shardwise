@@ -1,12 +1,12 @@
 import { basename, join } from 'path'
 import type { Document, Filter, MongoClient } from 'mongodb'
-import type { Doc, ExportRequest, TransferFormat } from '@shared/api'
+import type { CollectionInfo, Doc, ExportRequest, TransferFormat } from '@shared/api'
 import { ejsonText } from '@shared/bsonText'
 import { FieldFinder } from '@shared/delimited'
 import { expandNames, hasCounter, safeFileName, withCounter } from '@shared/fileNames'
 import { LossNotes } from '@shared/lossNotes'
 import type { ODoc } from '@shared/orderedDoc'
-import { collationOption, listCollections } from '../mongo/ops'
+import { collationOption, hintOption, listCollections } from '../mongo/ops'
 import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
 import { decodeBson, decodeId, idText } from './bsonCodec'
@@ -72,17 +72,40 @@ export function checkExport(req: ExportRequest, taskId?: string): void {
   if (req.bson?.oplog && !req.bson.wholeServer) throw new Error('The oplog can be added to a dump of the whole server only')
 }
 
+/** Users who may read only some collections can list them by name. */
+export async function collectionsOf(client: MongoClient, db: string): Promise<CollectionInfo[]> {
+  return listCollections(client, db).catch(async () => {
+    const list = await client.db(db).listCollections({}, { nameOnly: true, authorizedCollections: true }).toArray()
+    return list.map((c) => ({ name: c.name, type: (c.type ?? 'collection') as CollectionInfo['type'] }))
+  })
+}
+
+/** What an export cannot find: a collection that is gone reads like an empty one and would replace the last good file. */
+export function missingText(db: string, wanted: string[], infos: CollectionInfo[]): string | null {
+  if (!infos.length && !wanted.length) return `Database ${db} does not exist or has no collections, so no file was written`
+  const missing = wanted.filter((c) => !infos.some((i) => i.name === c))
+  if (!missing.length) return null
+  return `${missing.map((c) => `${db}.${c}`).join(', ')} ${missing.length === 1 ? 'does' : 'do'} not exist, so no file was written`
+}
+
 /** Collections of the request, the ones of further databases as they are now. */
 export async function exportSources(client: MongoClient, req: ExportRequest, log: (line: string) => void = () => {}): Promise<ExportSource[]> {
   const out: ExportSource[] = []
   if (req.collections.length) {
-    const infos = req.pipeline ? [] : await listCollections(client, req.db).catch(() => [])
+    // An aggregation can also run on the database.
+    const named = req.collections.filter(Boolean)
+    const infos = named.length ? await collectionsOf(client, req.db) : []
+    const missing = named.length ? missingText(req.db, named, infos) : null
+    if (missing) throw new Error(missing)
     const plain = new Set(infos.filter((i) => i.type === 'collection').map((i) => i.name))
     out.push(...req.collections.map((coll) => ({ db: req.db, coll, plain: plain.has(coll) })))
   }
   for (const db of new Set(req.moreDatabases ?? [])) {
     if (db === req.db && req.collections.length) continue
-    const infos = (await listCollections(client, db)).filter((i) => !i.name.startsWith('system.'))
+    const all = await collectionsOf(client, db)
+    const missing = missingText(db, [], all)
+    if (missing) throw new Error(missing)
+    const infos = all.filter((i) => !i.name.startsWith('system.'))
     const views = infos.filter((i) => i.type === 'view')
     if (views.length) log(`Note: views of ${db} are not exported: ${views.map((v) => v.name).join(', ')}`)
     out.push(...infos.filter((i) => i.type !== 'view').map((i) => ({ db, coll: i.name, plain: i.type === 'collection' })))
@@ -149,7 +172,7 @@ async function countFor(client: MongoClient, s: ExportSource, spec: ReadSpec): P
   const c = client.db(s.db).collection(s.coll)
   const filter = (spec.filter ?? {}) as Filter<Document>
   if (!Object.keys(filter).length && !spec.skip && !spec.limit) return c.estimatedDocumentCount()
-  return c.countDocuments(filter, { skip: spec.skip || undefined, limit: spec.limit || undefined, collation: collationOption(spec.collation) })
+  return c.countDocuments(filter, { skip: spec.skip || undefined, limit: spec.limit || undefined, collation: collationOption(spec.collation), ...hintOption(spec.hint) })
 }
 
 export async function runExport(job: Job, req: ExportRequest, ctx: ExportContext): Promise<string> {
@@ -170,8 +193,9 @@ export async function runExport(job: Job, req: ExportRequest, ctx: ExportContext
   const base: ReadSpec = req.pipeline ? { pipeline: req.pipeline } : { ...query }
 
   if (!req.pipeline && !req.incremental) {
-    const totals = await Promise.all(sources.map((s) => countFor(client, s, base).catch(() => 0)))
-    job.update({ total: totals.reduce((a, b) => a + b, 0), done: 0 })
+    const totals = await Promise.all(sources.map((s) => countFor(client, s, base).catch(() => null)))
+    // One count that failed leaves the total unknown.
+    job.update({ total: totals.reduce((a, b) => (a === null || b === null ? null : a + b), 0) ?? undefined, done: 0 })
   }
 
   let exported = 0
@@ -212,6 +236,8 @@ export async function runExport(job: Job, req: ExportRequest, ctx: ExportContext
       let n: number
       try {
         n = await writeOne(job, req, ctx, s, spec, file.temp, exported)
+        // Dropping a collection can end the read without an error.
+        if (s.coll && !(await isThere(client, s))) throw new Error(`${label(s)} was dropped during the export, so its file was not written`)
       } catch (e) {
         await files.discard(file)
         throw e
@@ -229,6 +255,16 @@ export async function runExport(job: Job, req: ExportRequest, ctx: ExportContext
   if (req.incremental && nothingNew === sources.length) return 'Nothing new since the last export: no file written'
   return `Exported ${plural(exported, 'document')}`
 }
+
+const isThere = async (client: MongoClient, s: ExportSource): Promise<boolean> =>
+  client
+    .db(s.db)
+    .listCollections({ name: s.coll }, { nameOnly: true, authorizedCollections: true })
+    .toArray()
+    .then(
+      (l) => l.length > 0,
+      () => true
+    )
 
 const label = (s: { db: string; coll: string }): string => (s.coll ? `${s.db}.${s.coll}` : s.db)
 

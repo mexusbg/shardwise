@@ -14,6 +14,8 @@ const fmt = (n: number): string => n.toLocaleString()
 
 /** Failures shrink to one line after this long, so that the panel does not cover the tree for good. */
 const COLLAPSE_AFTER_MS = 20_000
+/** Once nothing runs any more, the panel closes by itself; the jobs stay one click away in the status bar. */
+const CLOSE_AFTER_MS = { done: 5_000, failed: COLLAPSE_AFTER_MS + 5_000 }
 
 const OUTCOME_ICON: Record<Exclude<JobOutcome, 'running'>, string> = { done: 'check', problems: 'warn', error: 'warn', cancelled: 'close' }
 const OUTCOME_LABEL: Record<JobOutcome, string> = { running: 'Running', done: 'Finished', problems: 'Finished with problems', error: 'Failed', cancelled: 'Cancelled' }
@@ -187,12 +189,17 @@ function useAnnouncements(jobs: Record<string, JobProgress>): { polite: string; 
   return said
 }
 
+/** The background jobs: a button in the status bar, and above it the cards while something runs or was just finished. */
 export function JobsPanel(): ReactElement {
   const jobs = useStore((s) => s.jobs)
   const list = Object.values(jobs)
   const running = list.some((j) => j.state === 'running')
   const said = useAnnouncements(jobs)
-  const [small, setSmall] = useState(false)
+  const [open, setOpen] = useState(true)
+  /** Opened by the user, or in use: it does not close by itself. */
+  const [kept, setKept] = useState(false)
+  const [inUse, setInUse] = useState(false)
+  const known = useRef(new Set<string>())
   const tracks = useRef(new Map<string, JobTrack>())
   const [now, setNow] = useState(() => Date.now())
   for (const j of list) tracks.current.set(j.jobId, trackJob(tracks.current.get(j.jobId), j, Date.now()))
@@ -215,8 +222,27 @@ export function JobsPanel(): ReactElement {
     }
   }, [jobs])
 
+  // A new job shows itself, also when the panel was closed before.
+  useEffect(() => {
+    const fresh = Object.keys(jobs).filter((id) => !known.current.has(id))
+    known.current = new Set(Object.keys(jobs))
+    if (!known.current.size) setKept(false)
+    if (fresh.length) setOpen(true)
+  }, [jobs])
+
   const finished = list.filter((j) => j.state !== 'running')
   const sum = summary(list)
+  const closeAfter = running || kept || inUse || !open || !list.length ? null : sum.outcome === 'done' ? CLOSE_AFTER_MS.done : CLOSE_AFTER_MS.failed
+  useEffect(() => {
+    if (closeAfter === null) return
+    const t = setTimeout(() => setOpen(false), closeAfter)
+    return () => clearTimeout(t)
+  }, [closeAfter, list.length])
+  const toggle = (): void => {
+    setKept(!open)
+    setInUse(false)
+    setOpen(!open)
+  }
   return (
     <>
       <div className="tr-sr" role="status">
@@ -225,27 +251,29 @@ export function JobsPanel(): ReactElement {
       <div className="tr-sr" role="alert">
         {said.urgent}
       </div>
-      {list.length > 0 && small && (
-        <section className="jobs tr-jobs-small" aria-label="Background jobs">
-          <button className="btn small" aria-expanded={false} title="Show the jobs" onClick={() => setSmall(false)}>
-            <OutcomeIcon outcome={sum.outcome} />
-            {sum.text}
-            <Icon name="chevronUp" size={12} />
-          </button>
-        </section>
+      {list.length > 0 && (
+        <button className="tr-jobs-button" aria-expanded={open} title={open ? 'Hide the jobs' : 'Show the jobs'} onClick={toggle}>
+          <OutcomeIcon outcome={sum.outcome} />
+          {sum.text}
+          <Icon name={open ? 'chevronDown' : 'chevronUp'} size={12} />
+        </button>
       )}
-      {list.length > 0 && !small && (
-        <section className="jobs tr-jobs" aria-label="Background jobs">
-          <div className="tr-jobs-head">
-            {finished.length > 0 && (
+      {list.length > 0 && open && (
+        <section
+          className="jobs tr-jobs"
+          aria-label="Background jobs"
+          onPointerEnter={() => setInUse(true)}
+          onPointerLeave={() => setInUse(false)}
+          onFocus={() => setInUse(true)}
+          onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setInUse(false)}
+        >
+          {finished.length > 1 && (
+            <div className="tr-jobs-head">
               <button className="btn small" onClick={() => finished.forEach((j) => dismissJob(j.jobId))}>
                 Clear finished
               </button>
-            )}
-            <button className="btn icon small" title="Shrink to one line" aria-label="Shrink the jobs to one line" onClick={() => setSmall(true)}>
-              <Icon name="chevronDown" size={13} />
-            </button>
-          </div>
+            </div>
+          )}
           {list.map((j) => (
             <Job key={j.jobId} j={j} track={tracks.current.get(j.jobId)!} now={Math.max(now, j.endedAt ?? 0)} />
           ))}

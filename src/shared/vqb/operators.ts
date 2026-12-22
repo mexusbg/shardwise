@@ -2,7 +2,7 @@ import type { EditableType } from '../bsonValue'
 import type { GroupOp, OperatorId } from './types'
 
 /** What kind of value input an operator needs. */
-export type OperandKind = 'one' | 'two' | 'list' | 'none' | 'type' | 'text'
+export type OperandKind = 'one' | 'two' | 'list' | 'none' | 'type' | 'text' | 'count' | 'mod' | 'circle' | 'shape'
 
 export interface OperatorDef {
   id: OperatorId
@@ -41,10 +41,19 @@ export const OPERATORS: OperatorDef[] = [
   { id: 'notNull', label: 'is not null', operand: 'none' },
   { id: 'type', label: 'has type', operand: 'type' },
   { id: 'notType', label: 'is not of type', operand: 'type' },
-  { id: 'text', label: 'text search ($text)', operand: 'text' }
+  { id: 'text', label: 'text search ($text)', operand: 'text' },
+  { id: 'size', label: 'has this many elements', operand: 'count' },
+  { id: 'mod', label: 'divided by leaves', operand: 'mod' },
+  { id: 'near', label: 'is near', operand: 'circle' },
+  { id: 'withinCircle', label: 'is within a distance of', operand: 'circle' },
+  { id: 'withinShape', label: 'is inside a shape', operand: 'shape' },
+  { id: 'intersects', label: 'touches a shape', operand: 'shape' }
 ]
 
 export const OPERATOR_BY_ID = Object.fromEntries(OPERATORS.map((o) => [o.id, o])) as Record<OperatorId, OperatorDef>
+
+/** The value has a type of its own (a badge to choose it); the other operators take one fixed kind of value. */
+export const hasValueType = (op: OperatorId): boolean => ['one', 'two', 'list'].includes(OPERATOR_BY_ID[op].operand)
 
 export const operatorsFor = (t: EditableType): OperatorDef[] =>
   OPERATORS.filter((o) => !o.types || o.types.includes(t))

@@ -57,6 +57,23 @@ describe('toDelimited', () => {
     expect(toDelimited([{ a: '=1+1', n: new Int32(-1) }], { guardFormulas: true })).toBe("a,n\n'=1+1,-1\n")
   })
 
+  it('guards column names too, and leaves signed numbers alone', () => {
+    const notes = new LossNotes()
+    expect(toDelimited([{ '=cmd()': 1, '-5': 2 }], { guardFormulas: true }, notes)).toBe("'=cmd(),-5\n1,2\n")
+    expect(notes.count('formulaGuard')).toBe(1)
+    expect(toDelimited([{ a: 1 }], { guardFormulas: true, headerNames: { a: '@a' } })).toBe("'@a\n1\n")
+    for (const v of ['-5', '+1.5', '-1,25', '-1.234,5', '-2e10', '+359881234567', '5-3', 'a=b']) expect(toDelimited([{ v }], { guardFormulas: true, header: false, delimiter: ';' }), v).toBe(`${v}\n`)
+    for (const v of ['-1+2', '+a1', '-', '--1', '＝1+1', '＠x']) expect(toDelimited([{ v }], { guardFormulas: true, header: false }), v).toBe(`'${v}\n`)
+    expect(toDelimited([{ v: '\n=1' }], { guardFormulas: true, header: false })).toBe(`"'\n=1"\n`)
+    expect(toDelimited([{ '=a': '=1' }])).toBe('=a\n=1\n')
+  })
+
+  it('a copy for spreadsheets is guarded; numbers and dates stay as they are', () => {
+    const doc = { t: '=HYPERLINK("x")', n: new Int32(-5), d: new Double(-1.5), l: Long.fromNumber(-7), m: Decimal128.fromString('-2.50'), w: new Date(Date.UTC(1960, 0, 1)), s: '-5' }
+    expect(toDelimited([doc], SPREADSHEET_CLIPBOARD).split('\r\n')[1]).toBe(`"'=HYPERLINK(""x"")"\t-5\t-1.5\t-7\t-2.50\t1960-01-01T00:00:00.000Z\t-5`)
+    expect(toDelimited([{ '+a': 1 }], SPREADSHEET_CLIPBOARD)).toBe("'+a\r\n1\r\n")
+  })
+
   it('guesses the delimiter', () => {
     expect(sniffDelimiter('a;b;c\n1,5;2;3\n')).toBe(';')
     expect(sniffDelimiter('a\tb\nx, y\tz\n')).toBe('\t')
@@ -115,6 +132,12 @@ describe('typed values from text', () => {
     expect(canon(autoValue('0.1'))).toBe('{"$numberDouble":"0.1"}')
     expect(canon(autoValue('1.5e+300'))).toBe('{"$numberDouble":"1.5e+300"}')
     expect(canon(autoValue('1,5', { decimalComma: true }))).toBe('{"$numberDouble":"1.5"}')
+    // With a decimal comma, dots and spaces group digits only where a comma shows it.
+    for (const s of ['192.168.100.200', '888 123 456', '1.234', '1.234.567', '12 345']) expect(autoValue(s, { decimalComma: true }), s).toBe(s)
+    expect(canon(autoValue('1.234,56', { decimalComma: true }))).toBe('{"$numberDouble":"1234.56"}')
+    expect(canon(autoValue('1 234,5', { decimalComma: true }))).toBe('{"$numberDouble":"1234.5"}')
+    expect(canon(autoValue('-1234', { decimalComma: true }))).toBe('{"$numberInt":"-1234"}')
+    expect(canon(convertText('1.234', 'number', { decimalComma: true }))).toBe('{"$numberInt":"1234"}')
     expect(autoValue('03.04.2026', { dateOrder: 'dmy', zone: 'utc' })).toEqual(new Date(Date.UTC(2026, 3, 3)))
   })
 })

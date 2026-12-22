@@ -337,7 +337,7 @@
 .vqb .vqb-flag.on {
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 
 /* ---------- groups: a depth-coloured rail, no boxes ---------- */
@@ -602,7 +602,7 @@
   align-items: center;
   height: 24px;
   border-radius: 6px;
-  color: var(--accent);
+  color: var(--accent-2);
 }
 .vqb .vqb-pick:hover {
   background: var(--accent-soft);
@@ -876,8 +876,8 @@
   margin-right: 2px;
 }
 .vqb .vqb-act {
-  width: 20px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -971,7 +971,7 @@
 }
 .vqb .vqb-add:hover {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
 }
 
 /* nested groups: add buttons only while that group is hovered or focused */
@@ -1006,12 +1006,12 @@
   border-style: solid;
   border-color: var(--accent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-2);
   opacity: 1;
   animation: vqb-glow 1.4s ease-in-out infinite;
 }
 .vqb .vqb-drop.over > svg {
-  color: var(--accent);
+  color: var(--accent-2);
 }
 @keyframes vqb-glow {
   0%,
@@ -1120,4 +1120,43 @@
 .vqb .vqb-slice.invalid {
   border-color: var(--danger);
   background: var(--danger-soft);
+}
+
+/* ---------- fixed kinds of values, quick date ranges ---------- */
+
+.vqb .vqb-number {
+  width: 76px;
+}
+.vqb .vqb-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--vqb-line);
+  border-radius: 6px;
+  color: var(--text-2);
+}
+.vqb .vqb-quick:hover {
+  color: var(--text);
+  border-color: var(--text-3);
+}
+.vqb .vqb-quick select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.vqb .vqb-quick select option {
+  background: var(--bg);
+  color: var(--text);
+}
+.vqb .vqb-quick:has(select:focus-visible) {
+  box-shadow: var(--vqb-ring);
+}
+.vqb .vqb-quick select:focus {
+  outline: none;
 }

@@ -527,6 +527,7 @@ export interface ShellOptions {
   allowDiskUse?: boolean
   maxTimeMS?: number
   collation?: Doc | null
+  hint?: string | Doc | null
 }
 
 /** `db.getCollection('…').aggregate([...], { … })` for the enabled stages. */
@@ -535,6 +536,7 @@ export function shellCommand(coll: string, stages: Stage[], o: ShellOptions = {}
   if (o.allowDiskUse) opts.allowDiskUse = true
   if (o.maxTimeMS) opts.maxTimeMS = o.maxTimeMS
   if (o.collation && Object.keys(o.collation).length) opts.collation = o.collation
+  if (o.hint) opts.hint = o.hint
   const optText = Object.keys(opts).length ? `, ${formatValue(opts)}` : ''
   const name = coll.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
   return `db.getCollection('${name}').aggregate(${pipelineText(stages)}${optText})`

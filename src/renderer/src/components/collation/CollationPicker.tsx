@@ -253,11 +253,14 @@ export function CollationButton({ tab }: { tab: QueryTab }): ReactElement {
               ? `Invalid collation: ${text}`
               : 'Collation: none — binary order (all capitals before lowercase). Click to sort and match by language, e.g. Bulgarian, or ignore case.'
         }
+        aria-label={value ? `Collation: ${collationLabel(value)}` : 'Collation'}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         data-testid="collation-chip"
       >
         <Icon name="collation" size={value || invalid ? 12 : 15} />
-        {value ? collationLabel(value) : invalid ? 'invalid' : null}
+        {value ? collationLabel(value) : invalid ? 'invalid' : <span className="q-word">Collation</span>}
       </button>
       {open && createPortal(<CollationPopover tab={tab} anchor={btn} close={() => setOpen(false)} />, document.body)}
     </>

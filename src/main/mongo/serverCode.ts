@@ -4,9 +4,9 @@ import type { Doc } from '@shared/api'
 import { shellText } from '@shared/bsonValue'
 import { MAX_RESULT_DOCS } from '@shared/pipeline'
 import type { MapReduceRequest, MapReduceResult, StoredFunction } from '@shared/serverCode'
-import { inOwnSession } from './cancel'
 import { parseFunction } from './mapReduceConvert'
 import { RAW_TYPES } from './ops'
+import type { RunOptions } from './runs'
 
 const SYSTEM_JS = 'system.js'
 
@@ -53,7 +53,7 @@ export async function deleteFunction(client: MongoClient, db: string, name: stri
   if (!r.deletedCount) throw new Error(`${name} was already deleted`)
 }
 
-export async function runMapReduce(client: MongoClient, db: string, coll: string, req: MapReduceRequest, maxTimeMS: number, signal?: AbortSignal): Promise<MapReduceResult> {
+export async function runMapReduce(client: MongoClient, db: string, coll: string, req: MapReduceRequest, run: RunOptions = {}): Promise<MapReduceResult> {
   parseFunction(req.map, 'Map')
   parseFunction(req.reduce, 'Reduce')
   if (req.finalize?.trim()) parseFunction(req.finalize, 'Finalize')
@@ -68,10 +68,11 @@ export async function runMapReduce(client: MongoClient, db: string, coll: string
     ...(req.sort && Object.keys(req.sort).length ? { sort: req.sort } : {}),
     ...(req.limit ? { limit: req.limit } : {}),
     out: out.kind === 'inline' ? { inline: 1 } : { [out.kind]: out.coll, ...(out.db && out.db !== db ? { db: out.db } : {}) },
-    ...(maxTimeMS ? { maxTimeMS } : {})
+    ...(run.maxTimeMS ? { maxTimeMS: run.maxTimeMS } : {}),
+    ...(run.comment ? { comment: run.comment } : {})
   }
   const t0 = performance.now()
-  const r = await inOwnSession(client, signal, (session) => client.db(db).command(command, { ...RAW_TYPES, session, ...(signal ? { signal } : {}) }))
+  const r = await client.db(db).command(command, { ...RAW_TYPES, ...(run.signal ? { signal: run.signal } : {}) })
   const docs = (r.results ?? []) as Doc[]
   return { docs: docs.slice(0, MAX_RESULT_DOCS), truncated: docs.length > MAX_RESULT_DOCS, ms: Math.round(performance.now() - t0) }
 }

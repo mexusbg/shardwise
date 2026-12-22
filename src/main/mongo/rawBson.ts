@@ -9,7 +9,7 @@ import { BSON, ObjectId } from 'mongodb'
  */
 
 /** Length of an element's value by BSON type; `at` is the offset of the value. */
-function valueLength(b: Buffer, type: number, at: number): number {
+export function valueLength(b: Buffer, type: number, at: number): number {
   switch (type) {
     case 0x01: // double
     case 0x09: // date
@@ -63,8 +63,20 @@ export function idElement(doc: Buffer): Buffer | undefined {
   return undefined
 }
 
+/** The top-level fields of a document, each with the bytes of its element. */
+export function* topElements(doc: Buffer): Generator<{ name: string; element: Buffer }> {
+  const end = doc.readInt32LE(0) - 1
+  let at = 4
+  while (at < end) {
+    const value = doc.indexOf(0, at + 1) + 1
+    const next = value + valueLength(doc, doc[at], value)
+    yield { name: doc.toString('utf8', at + 1, value - 1), element: doc.subarray(at, next) }
+    at = next
+  }
+}
+
 /** A document made of already encoded elements. */
-function wrap(...elements: Buffer[]): Buffer {
+export function wrap(...elements: Buffer[]): Buffer {
   const size = elements.reduce((n, e) => n + e.length, 5)
   const head = Buffer.alloc(4)
   head.writeInt32LE(size)
@@ -76,6 +88,20 @@ export function readId(doc: Buffer): unknown {
   try {
     const id = idElement(doc)
     return id && BSON.deserialize(wrap(id), { bsonRegExp: true })._id
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * An `_id` element as `{ _id: value }` for a command, or undefined when the driver would not send the same bytes (a
+ * string that is not valid UTF-8): the server would look for another value.
+ */
+export function idQuery(id: Buffer): Map<string, unknown> | undefined {
+  try {
+    const doc = wrap(id)
+    const map = orderedDoc(doc)
+    return doc.equals(BSON.serialize(map)) ? map : undefined
   } catch {
     return undefined
   }

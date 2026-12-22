@@ -1,19 +1,24 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactElement } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { bsonTypeOf, cellText, editText, isEditableType, shellText } from '@shared/bsonValue'
+import { bsonTypeOf, cellText, editText, isInlineType, shellText } from '@shared/bsonValue'
 import { joinPath } from '@shared/docPaths'
+import { findInDocs, matchPath } from '@shared/findInDocs'
 import type { Doc } from '@shared/api'
 import { useDateSettingsKey } from '../../lib/datetime'
 import type { QueryTab } from '../../state/store'
-import { patchTab } from '../../state/store'
 import { showMenu } from '../ContextMenu'
 import type { MenuItem } from '../ContextMenu'
 import { Icon } from '../Icon'
 import { canWrite, copyDocs, deleteSelected, duplicateDocument, editDocumentDialog, editValueDialog, saveInPlace } from '../editing/dialogs'
-import { docMenu, FieldValue, isContainer, sameResultTab, selectRow, startFieldDrag, typeLabel } from './common'
+import { canEditDoc, docMenu, FieldValue, isContainer, isLocked, sameResultTab, selectRow, startFieldDrag, typeLabel } from './common'
 import { CellEditor } from './CellEditor'
 import { NestedBar, useNestedCollapsed } from './NestedBar'
+import { FindBar } from './FindBar'
+import { useViewTab } from './viewTab'
+import { matchCommand } from '../../lib/commands'
+import { UuidOrderContext, useUuidOrderOf } from '../../lib/uuidOrder'
+import './views.css'
 
 /** Fields shown per document or sub-document before "Show N more fields". */
 const FIRST_FIELDS = 25
@@ -44,9 +49,11 @@ function containerKeys(base: string, path: string, v: unknown, out: string[] = [
  * Documents as cards with one line per field (like MongoDB Compass): sub-documents and arrays open in place, long
  * documents show their first fields until "Show more". Values edit in place with a double click.
  */
-export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): ReactElement {
+export const ListView = memo(function ListView({ tab: given }: { tab: QueryTab }): ReactElement {
   // Date values depend on the date settings, which are not part of the tab.
   useDateSettingsKey()
+  const uuids = useUuidOrderOf(given.connId)
+  const [tab, patch] = useViewTab(given)
   const docs = tab.docs ?? []
   const scrollRef = useRef<HTMLDivElement>(null)
   const [collapsed, setCollapsed] = useNestedCollapsed('shardwise.listView.nested')
@@ -91,8 +98,8 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
   const startEdit = (docIndex: number, key: string, path: string, v: unknown): void => {
     if (isContainer(v) || path === '_id' || path.startsWith('_id.')) return
     if (!canWrite(tab)) return
-    if (!isEditableType(bsonTypeOf(v))) return editValueDialog(tab, docIndex, path)
-    setEdit({ key, docIndex, path, text: editText(v) })
+    if (!isInlineType(bsonTypeOf(v))) return editValueDialog(tab, docIndex, path)
+    setEdit({ key, docIndex, path, text: editText(v, uuids) })
   }
 
   const finishEdit = (text: string | null): void => {
@@ -105,7 +112,7 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
 
   /** The tab with only this document selected (card buttons act on that one). */
   const only = (docIndex: number): QueryTab => {
-    if (!(tab.selection.length === 1 && tab.selection[0] === docIndex)) patchTab(tab.id, { selection: [docIndex] })
+    if (!(tab.selection.length === 1 && tab.selection[0] === docIndex)) patch({ selection: [docIndex] })
     return { ...tab, selection: [docIndex] }
   }
 
@@ -121,6 +128,62 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
         ]
       : []
     showMenu(e, docMenu(t, docIndex, path, extra))
+  }
+
+  // ---- find ----------------------------------------------------------------
+
+  const find = tab.find
+  const hits = useMemo(() => (find?.text ? findInDocs(docs, find.text, { matchCase: find.matchCase, uuids }) : []), [docs, find?.text, find?.matchCase, uuids])
+  const hitKeys = useMemo(() => new Set(hits.map((h) => `${h.row}|${matchPath(h)}`)), [hits])
+  const hit = find && hits.length ? hits[Math.min(find.at, hits.length - 1)] : undefined
+  useEffect(() => {
+    if (!hit) return
+    const doc = docs[hit.row]
+    const base = docKey(doc, hit.row)
+    // Opens what the match is inside of, also behind "Show more fields".
+    const opened: string[] = []
+    const more: string[] = []
+    let v: unknown = doc
+    let path = ''
+    hit.segs.forEach((seg, i) => {
+      const all = entries(v)
+      if (all.length > FIRST_FIELDS + 1 && all.findIndex(([, s]) => String(s) === seg) >= FIRST_FIELDS) more.push(`${base}|${path}`)
+      v = (v as Doc)[seg]
+      path = joinPath(path, seg)
+      if (i < hit.segs.length - 1) opened.push(`${base}|${path}`)
+    })
+    if (opened.length) setOpen(opened, true)
+    if (more.length) setShowAll((s) => new Set([...s, ...more]))
+    virt.scrollToIndex(hit.row, { align: 'start' })
+    // The document is drawn and measured first.
+    const t = setTimeout(() => scrollRef.current?.querySelector('.find-at')?.scrollIntoView({ block: 'nearest' }), 60)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hit])
+
+  // ---- keyboard ------------------------------------------------------------
+
+  const focusDoc = (i: number): void => {
+    if (i < 0 || i >= docs.length) return
+    virt.scrollToIndex(i)
+    patch({ selection: [i] })
+    setTimeout(() => scrollRef.current?.querySelector<HTMLElement>(`[data-doc="${i}"]`)?.focus({ preventScroll: true }), 30)
+  }
+  const onCardKey = (e: React.KeyboardEvent, i: number): void => {
+    if (e.target !== e.currentTarget) return
+    const command = matchCommand(e.nativeEvent, ['table.edit', 'table.delete', 'table.copyValue', 'table.find', 'table.selectAll'])
+    if (command === 'table.edit') void editDocumentDialog(only(i), i)
+    else if (command === 'table.delete') void deleteSelected(tab.selection.includes(i) ? tab : only(i), i)
+    else if (command === 'table.copyValue') void copyDocs(tab.selection.includes(i) ? [...tab.selection].sort((a, b) => a - b).map((x) => docs[x]) : [docs[i]], tab.connId)
+    else if (command === 'table.find') patch({ find: tab.find ?? { text: '', at: 0 } })
+    else if (command === 'table.selectAll') patch({ selection: docs.map((_, x) => x) })
+    else if (e.key === 'ArrowDown') focusDoc(i + 1)
+    else if (e.key === 'ArrowUp') focusDoc(i - 1)
+    else if (e.key === 'Home') focusDoc(0)
+    else if (e.key === 'End') focusDoc(docs.length - 1)
+    else if (e.key === ' ') selectRow(tab, i, { ctrlKey: true, metaKey: false, shiftKey: false }, patch)
+    else return
+    e.preventDefault()
   }
 
   const fields = (docIndex: number, base: string, path: string, v: unknown, depth: number): ReactElement => {
@@ -139,7 +202,7 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
           return (
             <div key={label}>
               <div
-                className="lv-field"
+                className={`lv-field ${hitKeys.has(`${docIndex}|${p}`) ? 'find-hit' : ''} ${hit?.row === docIndex && matchPath(hit) === p ? 'find-at' : ''}`}
                 style={{ paddingLeft: depth * 18 }}
                 draggable={!editing}
                 onDragStart={(e) => startFieldDrag(e, p, x)}
@@ -150,13 +213,17 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
                 }}
                 onContextMenu={(e) => onContext(e, docIndex, base, p, x)}
               >
-                <span className="twisty" onClick={() => container && toggleIn(setFlipped, key)} onDoubleClick={(e) => e.stopPropagation()}>
-                  {container && <Icon name={open ? 'chevronDown' : 'chevronRight'} size={11} />}
-                </span>
+                {container ? (
+                  <button className="twisty" aria-expanded={open} aria-label={`${open ? 'Fold' : 'Open'} ${label}`} onClick={() => toggleIn(setFlipped, key)} onDoubleClick={(e) => e.stopPropagation()}>
+                    <Icon name={open ? 'chevronDown' : 'chevronRight'} size={11} />
+                  </button>
+                ) : (
+                  <span className="twisty" />
+                )}
                 <span className="lv-key" title={p}>
                   {label}:
                 </span>
-                <span className="lv-value" title={editing || isContainer(x) ? undefined : cellText(x)}>
+                <span className="lv-value" title={editing || isContainer(x) ? undefined : cellText(x, uuids)}>
                   {editing ? <CellEditor initial={editing.text} path={p} text={bsonTypeOf(x) === 'string'} onDone={finishEdit} /> : <FieldValue v={x} />}
                 </span>
                 <span className="lv-type">{typeLabel(x)}</span>
@@ -174,53 +241,65 @@ export const ListView = memo(function ListView({ tab }: { tab: QueryTab }): Reac
     )
   }
 
+  const locked = isLocked(tab)
   if (!docs.length) return <div className="result-empty">No documents</div>
 
   return (
-    <div className="col" style={{ flex: 1, minHeight: 0, gap: 0 }}>
-      <NestedBar collapsed={collapsed} onChange={chooseNested} />
-      <div className="lv" ref={scrollRef}>
-        <div style={{ position: 'relative', height: virt.getTotalSize() }}>
-          {virt.getVirtualItems().map((vi) => {
-            const i = vi.index
-            const d = docs[i]
-            const base = docKey(d, i)
-            const keys = containerKeys(base, '', d)
-            return (
-              <div key={vi.key} data-index={i} ref={virt.measureElement} className="lv-slot" style={{ transform: `translateY(${vi.start}px)` }}>
-                <div className={`lv-card ${tab.selection.includes(i) ? 'sel' : ''}`} onClick={(e) => selectRow(tab, i, e)} onContextMenu={(e) => onContext(e, i, base, '', d)}>
-                  <div className="lv-actions" onClick={(e) => e.stopPropagation()}>
-                    {keys.length > 0 && (
-                      <button className="btn ghost icon small" title={keys.every(isOpen) ? 'Collapse all fields' : 'Expand all fields'} onClick={() => setOpen(keys, !keys.every(isOpen))}>
-                        <Icon name={keys.every(isOpen) ? 'chevronUp' : 'chevronDown'} size={13} />
-                      </button>
-                    )}
-                    {!(tab.resultOf && 'why' in tab.resultOf) && (
-                      <button className="btn ghost icon small" title="Edit as JSON" onClick={() => void editDocumentDialog(only(i), i)}>
+    <UuidOrderContext.Provider value={uuids}>
+      <div className="col" style={{ flex: 1, minHeight: 0, gap: 0 }}>
+        {find && (
+          <FindBar
+            find={find}
+            count={hits.length}
+            onChange={(f) => patch({ find: f })}
+            onClose={() => {
+              patch({ find: undefined })
+              focusDoc(hit?.row ?? tab.selection[0] ?? 0)
+            }}
+          />
+        )}
+        <NestedBar collapsed={collapsed} onChange={chooseNested} />
+        <div className="lv" ref={scrollRef}>
+          <div style={{ position: 'relative', height: virt.getTotalSize() }}>
+            {virt.getVirtualItems().map((vi) => {
+              const i = vi.index
+              const d = docs[i]
+              const base = docKey(d, i)
+              const keys = containerKeys(base, '', d)
+              return (
+                <div key={vi.key} data-index={i} ref={virt.measureElement} className="lv-slot" style={{ transform: `translateY(${vi.start}px)` }}>
+                  <div className={`lv-card ${tab.selection.includes(i) ? 'sel' : ''}`} data-doc={i} tabIndex={0} role="group" aria-label={`Document ${(tab.applied?.skip ?? 0) + tab.page * tab.pageSize + i + 1}${tab.selection.includes(i) ? ', selected' : ''}`} onKeyDown={(e) => onCardKey(e, i)} onClick={(e) => selectRow(tab, i, e, patch)} onContextMenu={(e) => onContext(e, i, base, '', d)}>
+                    <div className="lv-actions" onClick={(e) => e.stopPropagation()}>
+                      {keys.length > 0 && (
+                        <button className="btn ghost icon small" aria-label={keys.every(isOpen) ? 'Collapse all fields' : 'Expand all fields'} title={keys.every(isOpen) ? 'Collapse all fields' : 'Expand all fields'} onClick={() => setOpen(keys, !keys.every(isOpen))}>
+                          <Icon name={keys.every(isOpen) ? 'chevronUp' : 'chevronDown'} size={13} />
+                        </button>
+                      )}
+                      <button className="btn ghost icon small" aria-label="Edit as JSON" title="Edit as JSON" disabled={!canEditDoc(tab)} onClick={() => void editDocumentDialog(only(i), i)}>
                         <Icon name="edit" size={13} />
                       </button>
-                    )}
-                    <button className="btn ghost icon small" title="Copy document" onClick={() => void copyDocs([d])}>
-                      <Icon name="copy" size={13} />
-                    </button>
-                    {!tab.resultOf && (
-                      <button className="btn ghost icon small" title="Duplicate…" onClick={() => void duplicateDocument(only(i), i)}>
-                        <Icon name="duplicate" size={13} />
+                      <button className="btn ghost icon small" aria-label="Copy document" title="Copy document" onClick={() => void copyDocs([d], tab.connId)}>
+                        <Icon name="copy" size={13} />
                       </button>
-                    )}
-                    {!tab.resultOf && (
-                      <button className="btn ghost icon small" title="Delete document…" onClick={() => void deleteSelected(only(i), i)}>
-                        <Icon name="trash" size={13} />
-                      </button>
-                    )}
+                      {!tab.resultOf && (
+                        <>
+                          <button className="btn ghost icon small" aria-label="Duplicate…" title="Duplicate…" disabled={locked} onClick={() => void duplicateDocument(only(i), i)}>
+                            <Icon name="duplicate" size={13} />
+                          </button>
+                          <button className="btn ghost icon small" aria-label="Delete document…" title="Delete document…" disabled={locked} onClick={() => void deleteSelected(only(i), i)}>
+                            <Icon name="trash" size={13} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {fields(i, base, '', d, 0)}
                   </div>
-                  {fields(i, base, '', d, 0)}
                 </div>
-              </div>
-            )
-          })}
+              )
+            })}
+          </div>
         </div>
       </div>
-    </div>
+    </UuidOrderContext.Provider>
   )
 }, sameResultTab)

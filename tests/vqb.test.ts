@@ -169,7 +169,7 @@ describe('filterToGroup', () => {
 
   it('returns null for unsupported constructs', () => {
     expect(filterToGroup(parseFilter('{$where: "1"}'))).toBeNull()
-    expect(filterToGroup(parseFilter('{a: {$size: 2}}'))).toBeNull()
+    expect(filterToGroup(parseFilter('{a: {$bitsAllSet: 2}}'))).toBeNull()
     expect(filterToGroup(parseFilter("{a: {$in: [1, 'x']}}"))).toBeNull()
   })
 

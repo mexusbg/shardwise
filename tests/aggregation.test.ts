@@ -75,7 +75,7 @@ describe('aggregation', () => {
       })
       expect(r.docs).toHaveLength(2)
       const opts = spy.mock.calls.at(-1)![1] as Record<string, unknown>
-      expect(opts).toMatchObject({ allowDiskUse: true, maxTimeMS: 5000, collation: { locale: 'en', strength: 2 }, promoteValues: false })
+      expect(opts).toMatchObject({ allowDiskUse: true, maxTimeMS: 5000, collation: { locale: 'en', strength: 2 }, raw: true })
       await aggregation.aggregate(client, DB, 'orders', [], { maxTimeMS: 0, collation: {} })
       const o2 = spy.mock.calls.at(-1)![1] as Record<string, unknown>
       expect(o2.maxTimeMS).toBeUndefined()

@@ -60,6 +60,7 @@ const DEFS = [
 
   // --- Collection tab ---
   { id: 'query.run', label: 'Run query', category: 'Collection tab', scope: 'query', keys: ['Mod-Enter', 'Mod-r', 'F5'], keywords: 'execute find' },
+  { id: 'query.stop', label: 'Stop the running query', category: 'Collection tab', scope: 'query', keys: ['Mod-.'], keywords: 'cancel abort kill' },
   { id: 'query.refresh', label: 'Refresh the current page', category: 'Collection tab', scope: 'query', keys: ['Mod-Shift-r'], keywords: 'reload' },
   { id: 'query.count', label: 'Count matching documents', category: 'Collection tab', scope: 'query', keys: ['Mod-Shift-c'] },
   { id: 'query.explain', label: 'Explain plan', category: 'Collection tab', scope: 'query', keys: ['Mod-Shift-x'], keywords: 'performance index' },
@@ -77,12 +78,17 @@ const DEFS = [
   { id: 'query.updateDocuments', label: 'Update documents…', category: 'Collection tab', scope: 'query', keys: ['Mod-Shift-u'], keywords: 'update many set modify bulk' },
   { id: 'query.showJson', label: 'Show the selected document as JSON', category: 'Collection tab', scope: 'query', keys: ['Mod-Shift-j'], keywords: 'document view read only open' },
   { id: 'query.toggleReadOnly', label: 'Toggle read-only lock', category: 'Collection tab', scope: 'query', keys: ['Mod-Shift-l'], keywords: 'lock protect' },
+  { id: 'query.findInResults', label: 'Find in the shown results', category: 'Collection tab', scope: 'query', keys: [], keywords: 'search value page' },
+  { id: 'query.columns', label: 'Choose and arrange columns', category: 'Collection tab', scope: 'query', keys: [], keywords: 'table layout hide show pin order flatten' },
   { id: 'query.openPipeline', label: 'Open in Pipeline Editor', category: 'Collection tab', scope: 'query', keys: [], keywords: 'aggregate aggregation' },
+  { id: 'query.openSchema', label: 'Analyze Schema of This Query', category: 'Collection tab', scope: 'query', keys: [], keywords: 'fields types analysis' },
 
   // --- Table view ---
   { id: 'table.edit', label: 'Edit the focused cell', category: 'Table view', scope: 'table', keys: ['Enter', 'F2'], keywords: 'change value step into' },
   { id: 'table.delete', label: 'Delete selected documents', category: 'Table view', scope: 'table', keys: ['Delete'], keywords: 'remove' },
   { id: 'table.copyValue', label: 'Copy the focused value', category: 'Table view', scope: 'table', keys: ['Mod-c'] },
+  { id: 'table.copyRows', label: 'Copy the selected rows for Excel', category: 'Table view', scope: 'table', keys: [], keywords: 'spreadsheet tab separated' },
+  { id: 'table.find', label: 'Find in the shown results', category: 'Table view', scope: 'table', keys: ['Mod-f'], keywords: 'search value' },
   { id: 'table.selectAll', label: 'Select all rows', category: 'Table view', scope: 'table', keys: ['Mod-a'] },
   { id: 'table.parent', label: 'Back to the parent level', category: 'Table view', scope: 'table', keys: ['Backspace'], keywords: 'step out up' },
 

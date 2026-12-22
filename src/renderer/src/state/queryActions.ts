@@ -3,7 +3,12 @@ import { knownFieldType } from '@shared/vqb/tree'
 import { groupToFilter, filterToGroup } from '@shared/vqb/filter'
 import { itemsToProjection, itemsToSort, projectionToItems, sortToItems } from '@shared/vqb/projectionSort'
 import { VqbValueError } from '@shared/vqb/types'
+import type { DocIssue } from '@shared/docIssues'
 import type { DefaultQueryScope, Doc, DocScope, QueryPayload, SavedQuery } from '@shared/api'
+import { parseHint } from '@shared/hint'
+import { isStopped, isTimeLimit, runErrorText } from '@shared/queryRuns'
+import type { RunRef } from '@shared/queryRuns'
+import { sameValue } from '@shared/docEdit'
 import { api } from '../lib/api'
 import { formatQuery, parseCollationPart, parseQueryParts, QueryTextError, tryParse } from '../lib/queryText'
 import { errorText, getTab, patchTab, toast, useStore } from './store'
@@ -28,13 +33,21 @@ async function castQuery(tab: QueryTab, filter: Doc): Promise<{ filter: Doc; cas
 
 /** The tab's query bar as a history / saved-query payload. */
 export function findPayload(tab: QueryTab): Extract<QueryPayload, { kind: 'find' }> {
-  return { kind: 'find', query: tab.queryText, projection: tab.projectionText, sort: tab.sortText, skip: tab.skipText, limit: tab.limitText, collation: tab.collationText }
+  return { kind: 'find', query: tab.queryText, projection: tab.projectionText, sort: tab.sortText, skip: tab.skipText, limit: tab.limitText, collation: tab.collationText, ...(tab.hintText.trim() ? { hint: tab.hintText } : {}) }
+}
+
+function hintPart(text: string): AppliedQuery['hint'] {
+  try {
+    return parseHint(text)
+  } catch (e) {
+    throw new QueryTextError('hint', errorText(e))
+  }
 }
 
 /** Parsed query bar (filter not yet auto-cast); throws QueryTextError. */
 function parseTab(tab: QueryTab): AppliedQuery {
   const p = parseQueryParts(tab.queryText, tab.projectionText, tab.sortText)
-  return { ...p, skip: intOr(tab.skipText, 0), limit: intOr(tab.limitText, 0), collation: parseCollationPart(tab.collationText) }
+  return { ...p, skip: intOr(tab.skipText, 0), limit: intOr(tab.limitText, 0), collation: parseCollationPart(tab.collationText), hint: hintPart(tab.hintText) }
 }
 
 /** Add a run to the query history (fire and forget). */
@@ -62,6 +75,71 @@ const intOr = (s: string, d: number): number => {
 /** Latest run per tab: an older run finishing later (slow query, quick paging) must not overwrite newer results. */
 const runSeq = new Map<string, number>()
 
+// ---------------------------------------------------------------------------
+// Runs that can be stopped
+// ---------------------------------------------------------------------------
+
+type RunKind = 'find' | 'count' | 'explain'
+
+/** The run of each kind that a tab waits for. */
+const activeRuns = new Map<string, Partial<Record<RunKind, string>>>()
+
+/** Starts a run; one of the same kind that still goes on is ended on the server, nobody waits for it any more. */
+function startRun(tabId: string, kind: RunKind): RunRef {
+  const runs = activeRuns.get(tabId) ?? {}
+  if (runs[kind]) void api.stopRun(runs[kind]).catch(() => {})
+  const id = crypto.randomUUID()
+  activeRuns.set(tabId, { ...runs, [kind]: id })
+  const limit = getTab(tabId)?.timeLimitMS
+  return limit === undefined ? { id } : { id, maxTimeMS: limit }
+}
+
+function endRun(tabId: string, kind: RunKind, id: string): void {
+  const runs = activeRuns.get(tabId)
+  if (runs?.[kind] !== id) return
+  const { [kind]: _done, ...rest } = runs
+  if (Object.keys(rest).length) activeRuns.set(tabId, rest)
+  else activeRuns.delete(tabId)
+}
+
+function stopRuns(tabId: string, kinds: readonly RunKind[] = ['find', 'count', 'explain']): void {
+  const runs = activeRuns.get(tabId)
+  if (!runs) return
+  const rest = { ...runs }
+  for (const kind of kinds) {
+    if (runs[kind]) void api.stopRun(runs[kind]).catch(() => {})
+    delete rest[kind]
+  }
+  if (Object.keys(rest).length) activeRuns.set(tabId, rest)
+  else activeRuns.delete(tabId)
+}
+
+/** Ends what the tab waits for, here and on the server. */
+export function stopQuery(tabId: string): void {
+  // Results on their way no longer count.
+  runSeq.set(tabId, (runSeq.get(tabId) ?? 0) + 1)
+  stopRuns(tabId)
+  patchTab(tabId, (t) => ({
+    ...(t.loading ? { loading: false, stoppedAfterMS: Date.now() - (t.runStartedAt ?? Date.now()) } : {}),
+    counting: false,
+    ...(t.explain?.loading ? { explain: { ...t.explain, loading: false, error: 'Stopped.' } } : {})
+  }))
+}
+
+// Closing a tab ends its queries.
+useStore.subscribe((s, before) => {
+  if (s.tabs === before.tabs || !activeRuns.size) return
+  for (const id of [...activeRuns.keys()]) if (!s.tabs.some((t) => t.id === id)) stopRuns(id)
+})
+
+/** Sets the time limit of this tab after a query ran into one, and runs again. 0 = none. */
+export function runWithLimit(tabId: string, ms: number, what: RunKind = 'find'): void {
+  patchTab(tabId, { timeLimitMS: ms })
+  if (what === 'count') void countDocuments(tabId)
+  else if (what === 'explain') void runExplain(tabId)
+  else void runQuery(tabId, getTab(tabId)?.page ?? 0)
+}
+
 /** Run the tab's query (from the text fields) and show the given page. */
 export async function runQuery(tabId: string, page = 0, opts: { keepApplied?: boolean } = {}): Promise<void> {
   const tab = getTab(tabId)
@@ -69,20 +147,25 @@ export async function runQuery(tabId: string, page = 0, opts: { keepApplied?: bo
   const seq = (runSeq.get(tabId) ?? 0) + 1
   runSeq.set(tabId, seq)
   const stale = (): boolean => runSeq.get(tabId) !== seq
+  // Paging keeps a running count: it is the count of the same query.
+  const paging = !!opts.keepApplied && !!tab.applied
+  stopRuns(tabId, paging ? ['find'] : ['find', 'count'])
   let applied: AppliedQuery
-  if (opts.keepApplied && tab.applied) {
+  if (paging && tab.applied) {
     applied = tab.applied
   } else {
     try {
       applied = parseTab(tab)
     } catch (e) {
       // An earlier run still in flight is superseded, so stop its loading state too.
-      if (e instanceof QueryTextError) patchTab(tabId, { loading: false, error: { part: e.part, message: e.message } })
-      else patchTab(tabId, { loading: false, error: { part: 'run', message: errorText(e) } })
+      if (e instanceof QueryTextError) patchTab(tabId, { loading: false, counting: false, error: { part: e.part, message: e.message } })
+      else patchTab(tabId, { loading: false, counting: false, error: { part: 'run', message: errorText(e) } })
       return
     }
+    patchTab(tabId, { loading: true, runStartedAt: Date.now(), stoppedAfterMS: undefined, error: undefined })
     const c = await castQuery(tab, applied.filter)
-    if (stale()) return
+    // Closed or run again in the meantime.
+    if (stale() || !getTab(tabId)) return
     applied = { ...applied, filter: c.filter }
     patchTab(tabId, { casts: c.casts })
   }
@@ -94,21 +177,30 @@ export async function runQuery(tabId: string, page = 0, opts: { keepApplied?: bo
     return
   }
   const newQuery = !opts.keepApplied
-  patchTab(tabId, { loading: true, error: undefined, ...(newQuery ? { count: null } : {}) })
+  patchTab(tabId, (t) => ({ loading: true, ...(newQuery ? { counting: false } : {}), stoppedAfterMS: undefined, runStartedAt: newQuery ? t.runStartedAt : Date.now(), error: undefined, ...(newQuery ? { count: null } : {}) }))
+  const run = startRun(tabId, 'find')
   try {
-    const r = await api.find(tab.connId, tab.db, tab.coll, {
-      filter: applied.filter,
-      projection: applied.projection,
-      sort: applied.sort,
-      skip,
-      limit: limit + 1,
-      collation: applied.collation
-    })
+    const r = await api.find(
+      tab.connId,
+      tab.db,
+      tab.coll,
+      {
+        filter: applied.filter,
+        projection: applied.projection,
+        sort: applied.sort,
+        skip,
+        limit: limit + 1,
+        collation: applied.collation,
+        hint: applied.hint
+      },
+      run
+    )
     if (stale()) return
     const hasMore = r.docs.length > limit && (!applied.limit || applied.skip + (page + 1) * tab.pageSize < applied.skip + applied.limit)
     if (newQuery) recordFindRun(tab, r.ms, r.docs.length > limit ? undefined : r.docs.length)
     patchTab(tabId, (t) => ({
       docs: r.docs.slice(0, limit),
+      issues: r.issues,
       hasMore,
       page,
       ms: r.ms,
@@ -121,7 +213,9 @@ export async function runQuery(tabId: string, page = 0, opts: { keepApplied?: bo
       ...(newQuery ? { count: null } : {})
     }))
   } catch (e) {
-    if (!stale()) patchTab(tabId, { loading: false, error: { part: 'run', message: errorText(e) } })
+    if (!stale() && !isStopped(e)) patchTab(tabId, { loading: false, error: { part: 'run', message: runErrorText(e), ...(isTimeLimit(e) ? { timedOut: true } : {}) } })
+  } finally {
+    endRun(tabId, 'find', run.id)
   }
 }
 
@@ -129,9 +223,10 @@ export async function countDocuments(tabId: string): Promise<number | null> {
   const tab = getTab(tabId)
   if (!tab) return null
   const filter = tab.applied?.filter ?? {}
-  patchTab(tabId, { counting: true })
+  patchTab(tabId, (t) => ({ counting: true, ...(t.loading ? {} : { runStartedAt: Date.now() }) }))
+  const run = startRun(tabId, 'count')
   try {
-    let n = await api.count(tab.connId, tab.db, tab.coll, filter, tab.applied?.collation ?? null)
+    let n = await api.count(tab.connId, tab.db, tab.coll, filter, tab.applied?.collation ?? null, tab.applied?.hint ?? null, run)
     const a = tab.applied
     if (a) {
       n = Math.max(0, n - a.skip)
@@ -145,9 +240,14 @@ export async function countDocuments(tabId: string): Promise<number | null> {
     patchTab(tabId, { count: n, counting: false })
     return n
   } catch (e) {
+    // Stopped, or replaced by a newer count that shows its own state.
+    if (isStopped(e)) return null
     patchTab(tabId, { counting: false })
-    toast(`Count failed: ${errorText(e)}`, 'error')
+    if (isTimeLimit(e)) toast(`Not counted. ${runErrorText(e)}`, 'error', { label: 'Count without a limit', onClick: () => runWithLimit(tabId, 0, 'count') })
+    else toast(`Count failed: ${runErrorText(e)}`, 'error')
     return null
+  } finally {
+    endRun(tabId, 'count', run.id)
   }
 }
 
@@ -227,12 +327,20 @@ export function syncTextToVqb(tabId: string, part: 'query' | 'projection' | 'sor
   }
 }
 
-export function replaceDocInPage(tabId: string, index: number, doc: Doc): void {
+/** Position of a document in the page by its _id; -1 when it is not there (any more). */
+export function indexOfId(tab: QueryTab, id: unknown): number {
+  return (tab.docs ?? []).findIndex((d) => d._id !== undefined && sameValue(d._id, id))
+}
+
+/** `issues`: of the new document; left as they are when not given. */
+export function replaceDocInPage(tabId: string, index: number, doc: Doc, issues?: DocIssue[]): void {
   patchTab(tabId, (t) => {
     if (!t.docs) return {}
     const docs = [...t.docs]
     docs[index] = doc
-    return { docs, rev: t.rev + 1 }
+    if (!issues) return { docs, rev: t.rev + 1 }
+    const { [index]: _old, ...rest } = t.issues ?? {}
+    return { docs, issues: issues.length ? { ...rest, [index]: issues } : rest, rev: t.rev + 1 }
   })
 }
 
@@ -242,12 +350,16 @@ export async function reloadDoc(tabId: string, index: number): Promise<void> {
   const id = tab?.docs?.[index]?._id
   if (!tab || id === undefined) return
   try {
-    const fresh = await api.getDocument(tab.connId, tab.db, tab.coll, id)
+    const fresh = await api.openDocument(tab.connId, tab.db, tab.coll, id)
     if (fresh) {
       // Re-apply projection client-side would be complex; re-run page when a projection is active.
       if (tab.applied?.projection) await refreshPage(tabId)
-      else replaceDocInPage(tabId, index, fresh)
-    }
+      else {
+        const now = getTab(tabId)
+        const at = now ? indexOfId(now, id) : -1
+        if (at >= 0) replaceDocInPage(tabId, at, fresh.doc, fresh.issues)
+      }
+    } else await refreshPage(tabId)
   } catch (e) {
     toast(errorText(e), 'error')
   }
@@ -266,13 +378,13 @@ export const SCOPE_LABEL: Record<DefaultQueryScope, string> = {
 }
 
 function currentQuery(tab: QueryTab): SavedQuery {
-  return { query: tab.queryText, projection: tab.projectionText, sort: tab.sortText, skip: tab.skipText, limit: tab.limitText, collation: tab.collationText }
+  return { query: tab.queryText, projection: tab.projectionText, sort: tab.sortText, skip: tab.skipText, limit: tab.limitText, collation: tab.collationText, ...(tab.hintText.trim() ? { hint: tab.hintText } : {}) }
 }
 
 function applySaved(tabId: string, q: SavedQuery, scope?: DefaultQueryScope): void {
   // Defaults saved before collation support keep the tab's collation (the preference / connection default).
   const collation = typeof q.collation === 'string' ? { collationText: q.collation } : {}
-  patchTab(tabId, { queryText: q.query, projectionText: q.projection, sortText: q.sort, skipText: q.skip, limitText: q.limit, ...collation, defaultScope: scope, error: undefined })
+  patchTab(tabId, { queryText: q.query, projectionText: q.projection, sortText: q.sort, skipText: q.skip, limitText: q.limit, ...collation, hintText: q.hint ?? '', defaultScope: scope, error: undefined })
   syncTextToVqb(tabId, 'query')
   syncTextToVqb(tabId, 'projection')
   syncTextToVqb(tabId, 'sort')
@@ -358,13 +470,19 @@ export async function runExplain(tabId: string, verbosity?: ExplainVerbosity): P
     if (e instanceof QueryTextError) patchTab(tabId, { error: { part: e.part, message: e.message } })
     return
   }
+  const run = startRun(tabId, 'explain')
+  patchTab(tabId, (t) => ({ explain: { loading: true, startedAt: Date.now(), verbosity: verbosity ?? t.explain?.verbosity ?? 'executionStats', query: q, result: t.explain?.result } }))
   q = { ...q, filter: (await castQuery(tab, q.filter)).filter }
   const v = verbosity ?? tab.explain?.verbosity ?? 'executionStats'
-  patchTab(tabId, { explain: { loading: true, verbosity: v, query: q, result: tab.explain?.result } })
+  const mine = (): boolean => activeRuns.get(tabId)?.explain === run.id
+  if (!mine()) return
+  patchTab(tabId, { explain: { loading: true, startedAt: Date.now(), verbosity: v, query: q, result: tab.explain?.result } })
   try {
-    const result = await api.explain(tab.connId, tab.db, tab.coll, { filter: q.filter, projection: q.projection, sort: q.sort, skip: q.skip, limit: q.limit, collation: q.collation }, v)
-    patchTab(tabId, { explain: { loading: false, verbosity: v, query: q, result } })
+    const result = await api.explain(tab.connId, tab.db, tab.coll, { filter: q.filter, projection: q.projection, sort: q.sort, skip: q.skip, limit: q.limit, collation: q.collation, hint: q.hint }, v, run)
+    if (mine()) patchTab(tabId, { explain: { loading: false, verbosity: v, query: q, result } })
   } catch (e) {
-    patchTab(tabId, { explain: { loading: false, verbosity: v, query: q, error: errorText(e) } })
+    if (mine() && !isStopped(e)) patchTab(tabId, { explain: { loading: false, verbosity: v, query: q, error: runErrorText(e), ...(isTimeLimit(e) ? { timedOut: true } : {}) } })
+  } finally {
+    endRun(tabId, 'explain', run.id)
   }
 }

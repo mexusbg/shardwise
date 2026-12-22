@@ -38,8 +38,9 @@ export function QueryHistoryButton({ tab }: { tab: QueryTab }): ReactElement {
   const btn = useRef<HTMLButtonElement>(null)
   return (
     <>
-      <button ref={btn} className={`btn icon ${open ? 'active' : ''}`} title="Query history & saved queries" onClick={() => setOpen((o) => !o)}>
+      <button ref={btn} className={`btn icon ${open ? 'active' : ''}`} aria-label="Query history and saved queries" aria-haspopup="dialog" aria-expanded={open} title="Query history & saved queries" onClick={() => setOpen((o) => !o)}>
         <Icon name="history" />
+        <span className="q-word">History</span>
       </button>
       {open && createPortal(<HistoryPopover tab={tab} anchor={btn} close={() => setOpen(false)} />, document.body)}
     </>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import type { CollectionInfo } from '@shared/api'
+import type { CollectionInfo, UndoInfo } from '@shared/api'
 import { countCollections, countText, emptyCollections } from '@shared/emptyCollections'
 import type { EmptyCount } from '@shared/emptyCollections'
 import { api } from '../../lib/api'
@@ -8,6 +8,7 @@ import { refreshPage } from '../../state/queryActions'
 import { guardWrite, refreshCollections, toast, useStore } from '../../state/store'
 import { historyWrites } from '../changes/changesClient'
 import { withHistoryFallback } from '../editing/dialogs'
+import { doneToast } from '../editing/undo'
 import { Modal, openModal } from '../Modal'
 import { TargetFacts } from '../objects/parts'
 
@@ -44,13 +45,20 @@ function EmptyBody({ connId, db, colls, onDone }: { connId: string; db: string; 
   const run = async (): Promise<void> => {
     if (running !== null) return
     setRunning(0)
+    let undo: UndoInfo | undefined
     const r = await emptyCollections(
       colls,
-      (coll) => withHistoryFallback((o) => historyWrites.deleteDocuments(connId, db, coll, { kind: 'all' }, history ? o : { ...o, skipHistory: true })),
+      async (coll) => {
+        const d = await withHistoryFallback((o) => historyWrites.deleteDocuments(connId, db, coll, { kind: 'all' }, history ? o : { ...o, skipHistory: true }))
+        undo = d?.undo
+        return d && d.deleted
+      },
       { onStart: (_c, i) => setRunning(i), stopped: () => stop.current }
     )
     onDone()
-    if (r.done.length) toast(`${r.deleted.toLocaleString()} document${r.deleted === 1 ? '' : 's'} deleted from ${r.done.length === 1 ? `${db}.${r.done[0]}` : `${r.done.length} collections of ${db}`}`, 'success')
+    const what = `${r.deleted.toLocaleString()} document${r.deleted === 1 ? '' : 's'} deleted from`
+    if (colls.length === 1 && r.done.length) doneToast({ connId, db, coll: colls[0] }, `${what} ${db}.${colls[0]}`, undo, r.deleted)
+    else if (r.done.length) toast(`${what} ${r.done.length === 1 ? `${db}.${r.done[0]}` : `${r.done.length} collections of ${db}`}`, 'success')
     if (r.failed.length) toast(`Not emptied: ${r.failed.map((f) => `${f.coll}: ${f.error}`).join('; ')}`, 'error')
     if (r.skipped.length) toast(`Left as they were: ${r.skipped.join(', ')}`)
     if (!useStore.getState().live[connId]) return

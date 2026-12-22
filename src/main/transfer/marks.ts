@@ -1,5 +1,5 @@
 import { createHash } from 'crypto'
-import { existsSync, promises as fs, readFileSync, renameSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { EJSON, ObjectId } from 'bson'
 import type { Collection, Document, Filter } from 'mongodb'
@@ -64,8 +64,9 @@ export class ExportMarks {
     throw new Error(`The positions of incremental exports cannot be read (${this.path}). Reset the position of the task, or delete the file, to start again.`)
   }
 
-  private async write(f: MarkFile): Promise<void> {
-    await fs.mkdir(dirname(this.path), { recursive: true })
+  /** Reading, changing and writing happen without a pause in between, so two exports that end together both count. */
+  private write(f: MarkFile): void {
+    mkdirSync(dirname(this.path), { recursive: true })
     const tmp = `${this.path}.${process.pid}.tmp`
     writeFileSync(tmp, JSON.stringify(f, null, 2), { mode: 0o600 })
     renameSync(tmp, this.path)
@@ -92,7 +93,7 @@ export class ExportMarks {
       list.splice(0, list.length, ...rest)
     }
     f.tasks[taskId] = list
-    await this.write(f)
+    this.write(f)
   }
 
   list(taskId: string): ExportMark[] {
@@ -110,7 +111,7 @@ export class ExportMarks {
     }
     if (!(taskId in f.tasks)) return
     delete f.tasks[taskId]
-    await this.write(f)
+    this.write(f)
   }
 }
 

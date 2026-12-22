@@ -12,7 +12,8 @@ import { historyWrites } from '../changes/changesClient'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
 import { confirmDialog, Modal, openModal } from '../Modal'
-import { canWrite, withHistoryFallback } from './dialogs'
+import { canWrite, targetName, withHistoryFallback } from './dialogs'
+import { doneToast } from './undo'
 import { defaultPreset, presetCollation, presetText, QueryScopeEditor, useMatchCount } from './QueryScopeEditor'
 import type { QueryPreset } from './QueryScopeEditor'
 
@@ -40,7 +41,7 @@ function UpdateDocuments({ tab, onDone }: { tab: QueryTab; onDone: () => void })
   const collation = presetCollation(tab, preset)
 
   const filter = tryParse('query', queryText)
-  const matches = useMatchCount(tab, filter, collation)
+  const { n: matches, error: countError } = useMatchCount(tab, filter, collation)
   const parsedUpdate = useMemo((): { value?: unknown; error?: string } => {
     try {
       return { value: parseShellValue(updateText) }
@@ -72,10 +73,10 @@ function UpdateDocuments({ tab, onDone }: { tab: QueryTab; onDone: () => void })
         title: 'Update every document?',
         message: (
           <>
-            The query is empty: the update applies to <b>all {matches !== null ? matches.toLocaleString() : ''} documents</b> of {tab.coll}.
+            The query is empty: the update applies to <b>{matches === null ? 'all documents' : `all ${plural(matches, 'document')}`}</b> of <b>{targetName(tab)}</b>.
           </>
         ),
-        confirmLabel: 'Update all',
+        confirmLabel: matches === null ? 'Update all documents' : `Update all ${plural(matches, 'document')}`,
         danger: true
       })
       if (!ok) return
@@ -87,7 +88,7 @@ function UpdateDocuments({ tab, onDone }: { tab: QueryTab; onDone: () => void })
       if (!r) return
       onDone()
       await refreshPage(tab.id)
-      toast(`${plural(r.matched, 'document')} matched, ${r.modified.toLocaleString()} modified${r.upserted ? `, ${r.upserted.toLocaleString()} inserted (upsert)` : ''}`, 'success')
+      doneToast(tab, `${plural(r.matched, 'document')} matched, ${r.modified.toLocaleString()} modified${r.upserted ? `, ${r.upserted.toLocaleString()} inserted (upsert)` : ''}`, r.undo, r.modified + r.upserted)
     } catch (e) {
       toast(errorText(e), 'error')
     } finally {
@@ -97,9 +98,10 @@ function UpdateDocuments({ tab, onDone }: { tab: QueryTab; onDone: () => void })
 
   return (
     <Modal
-      title={`Update Documents — ${tab.coll}`}
+      title={`Update Documents — ${targetName(tab)}`}
       icon="update"
       onClose={onDone}
+      dirty={updateText !== UPDATE_DOC && updateText !== UPDATE_PIPELINE}
       width={720}
       footer={
         <>
@@ -107,26 +109,33 @@ function UpdateDocuments({ tab, onDone }: { tab: QueryTab; onDone: () => void })
             <Icon name="check" size={13} /> Validate
           </button>
           <span className="spacer" />
-          <span className="faint ud-affected">
-            {problem ? '' : affected === null ? 'Counting…' : upsert && !affected ? 'No match: a new document is inserted' : `${plural(affected, 'document')} will be updated`}
+          <span className="faint ud-affected" role="status">
+            {problem ? '' : affected === null ? (countError ? `Not counted: ${countError}` : 'Counting…') : upsert && !affected ? 'No match: a new document is inserted' : `${plural(affected, 'document')} will be updated`}
           </span>
           <button className="btn" onClick={onDone}>
             Cancel
           </button>
           <button className="btn primary" disabled={!!problem || busy} title={problem ?? undefined} onClick={() => void run()}>
-            {busy ? 'Updating…' : 'Update'}
+            {busy ? 'Updating…' : affected ? `Update ${plural(affected, 'document')}` : 'Update'}
           </button>
         </>
       }
     >
-      <div className="segmented ud-tabs">
-        <button className={pane === 'query' ? 'on' : ''} onClick={() => setPane('query')}>
+      <div className="segmented ud-tabs" role="group" aria-label="Edit">
+        <button className={pane === 'query' ? 'on' : ''} aria-pressed={pane === 'query'} onClick={() => setPane('query')}>
           Query {filter === undefined && <Icon name="warn" size={11} />}
         </button>
-        <button className={pane === 'update' ? 'on' : ''} onClick={() => setPane('update')}>
+        <button className={pane === 'update' ? 'on' : ''} aria-pressed={pane === 'update'} onClick={() => setPane('update')}>
           Update {parsedUpdate.error && <Icon name="warn" size={11} />}
         </button>
       </div>
+
+      {/* The query is on the other pane while the update is written, so it is shown here too. */}
+      {pane === 'update' && (
+        <button className="ud-query mono" onClick={() => setPane('query')} title="Edit the query">
+          {queryText.replace(/\s+/g, ' ').trim() || '{}'}
+        </button>
+      )}
 
       {pane === 'query' ? (
         <QueryScopeEditor
@@ -148,7 +157,7 @@ function UpdateDocuments({ tab, onDone }: { tab: QueryTab; onDone: () => void })
       ) : (
         <div className="ud-pane">
           <div className="ud-label">{pipeline ? 'Aggregation pipeline run on the matching documents:' : 'Update run on the matching documents:'}</div>
-          <CodeEditor value={updateText} onChange={setUpdateText} fields={fields} full minHeight={150} maxHeight={260} invalid={!!parsedUpdate.error} onSubmit={() => void run()} autoFocus />
+          <CodeEditor label="Update" value={updateText} onChange={setUpdateText} fields={fields} full minHeight={150} maxHeight={260} invalid={!!parsedUpdate.error} onSubmit={() => void run()} autoFocus />
           <div className="row ud-row">
             <span className="faint">Update mode</span>
             <div className="segmented small">

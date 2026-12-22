@@ -49,7 +49,7 @@ describe('map-reduce as a pipeline gives the same result', () => {
     ['finalize with one value', req(COUNT, SUM, { finalize: 'function(k, r) { return { n: r, half: r / 2 } }' })],
     ['query, sort and limit', req(COUNT, SUM, { query: { on: true }, sort: { _id: 1 }, limit: 100 })]
   ])('%s', async (_name, r) => {
-    const mr = await code.runMapReduce(client, 'd', 'c', r, 0)
+    const mr = await code.runMapReduce(client, 'd', 'c', r)
     const c = convertMapReduce(r)
     if ('why' in c) throw new Error(c.why)
     const agg = await client.db('d').collection('c').aggregate(c.pipeline).toArray()
@@ -64,7 +64,7 @@ describe('map-reduce as a pipeline gives the same result', () => {
       await db.collection(c).deleteMany({})
       await db.collection<{ _id: string; value: number }>(c).insertMany([{ _id: 'k1', value: 1000 }, { _id: 'other', value: 5 }])
     }
-    expect((await code.runMapReduce(client, 'd', 'c', r('mr'), 0)).docs).toEqual([])
+    expect((await code.runMapReduce(client, 'd', 'c', r('mr'))).docs).toEqual([])
     const c = convertMapReduce(r('agg'))
     if ('why' in c) throw new Error(c.why)
     await db.collection('c').aggregate(c.pipeline).toArray()
@@ -110,7 +110,7 @@ describe('server code', () => {
     await code.saveFunction(client, 'd', 'twice', 'function (x) { return x + x }', 'function (x) { return x * 2 }')
     await expect(code.saveFunction(client, 'd', 'twice', 'function () {}', 'function (x) { return x * 2 }')).rejects.toThrow(/changed by someone else/)
     // The server really uses it.
-    const r = await code.runMapReduce(client, 'd', 'c', req('function() { emit(1, twice(this.w)) }'), 0)
+    const r = await code.runMapReduce(client, 'd', 'c', req('function() { emit(1, twice(this.w)) }'))
     expect(Number((r.docs[0] as { value: number }).value)).toBe(12000)
     await code.deleteFunction(client, 'd', 'twice')
     await expect(code.deleteFunction(client, 'd', 'twice')).rejects.toThrow(/already deleted/)
@@ -120,10 +120,10 @@ describe('server code', () => {
     const ro = readOnlyClient(client, () => 'prod')
     await expect(code.saveFunction(ro, 'd', 'f', 'function () {}', null)).rejects.toThrow(/read-only/)
     await expect(code.deleteFunction(ro, 'd', 'limit')).rejects.toThrow(/read-only/)
-    await expect(code.runMapReduce(ro, 'd', 'c', req(COUNT, SUM, { out: { kind: 'replace', coll: 'x' } }), 0)).rejects.toThrow(/read-only/)
+    await expect(code.runMapReduce(ro, 'd', 'c', req(COUNT, SUM, { out: { kind: 'replace', coll: 'x' } }))).rejects.toThrow(/read-only/)
   })
   it('reports errors of the server and wrong input', async () => {
-    await expect(code.runMapReduce(client, 'd', 'c', req('function() { emit(nope, 1) }'), 0)).rejects.toThrow(/nope is not defined/)
-    await expect(code.runMapReduce(client, 'd', 'c', req(COUNT, SUM, { out: { kind: 'merge', coll: ' ' } }), 0)).rejects.toThrow(/Name the collection/)
+    await expect(code.runMapReduce(client, 'd', 'c', req('function() { emit(nope, 1) }'))).rejects.toThrow(/nope is not defined/)
+    await expect(code.runMapReduce(client, 'd', 'c', req(COUNT, SUM, { out: { kind: 'merge', coll: ' ' } }))).rejects.toThrow(/Name the collection/)
   })
 })

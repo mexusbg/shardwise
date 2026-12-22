@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import type { Doc } from '@shared/api'
 import { readShell } from '@shared/collectionForm'
 import { formatValue, MAX_RESULT_DOCS } from '@shared/pipeline'
+import { isStopped, runErrorText } from '@shared/queryRuns'
 import { MAP_REDUCE_START } from '@shared/serverCode'
 import type { MapReduceConversion, MapReduceOut, MapReduceRequest, MapReduceResult } from '@shared/serverCode'
 import { api } from '../../lib/api'
@@ -86,7 +87,7 @@ export function MapReduceView({ tab }: { tab: ToolTab }): ReactElement {
   const [running, setRunning] = useState(false)
   const active = useRef<{ id: string; writes: boolean } | null>(null)
   useKeepInit(tab.id, { form })
-  useEffect(() => () => void (active.current && !active.current.writes && api.cancelRun(active.current.id).catch(() => {})), [])
+  useEffect(() => () => void (active.current && !active.current.writes && api.stopRun(active.current.id).catch(() => {})), [])
 
   const { req, problems } = useMemo(() => {
     const out: string[] = []
@@ -137,7 +138,7 @@ export function MapReduceView({ tab }: { tab: ToolTab }): ReactElement {
       if (!(await confirmed())) return
       setRunning(true)
       setMessage(null)
-      const r = await api.mapReduce(connId, db, coll, req, mine.id)
+      const r = await api.mapReduce(connId, db, coll, req, { id: mine.id })
       if (req.out.kind === 'inline') setResult(r)
       else {
         setResult(null)
@@ -145,8 +146,8 @@ export function MapReduceView({ tab }: { tab: ToolTab }): ReactElement {
         void refreshCollections(connId, db)
       }
     } catch (e) {
-      const stopped = errorText(e) === 'Stopped'
-      setMessage(stopped ? { kind: 'info', text: writes ? `Stopped. Check ${form.coll}: part of the result may be there.` : 'Stopped.' } : { kind: 'error', text: errorText(e) })
+      const stopped = isStopped(e)
+      setMessage(stopped ? { kind: 'info', text: writes ? `Stopped. Check ${form.coll}: part of the result may be there.` : 'Stopped.' } : { kind: 'error', text: runErrorText(e) })
     } finally {
       active.current = null
       setRunning(false)
@@ -175,7 +176,7 @@ export function MapReduceView({ tab }: { tab: ToolTab }): ReactElement {
           <Icon name="aggregate" size={13} /> Convert to pipeline…
         </button>
         {running ? (
-          <button className="btn small" onClick={() => active.current && void api.cancelRun(active.current.id).catch((e) => toast(errorText(e), 'error'))}>
+          <button className="btn small" onClick={() => active.current && void api.stopRun(active.current.id).catch((e) => toast(errorText(e), 'error'))}>
             <Icon name="close" size={13} /> Stop
           </button>
         ) : (

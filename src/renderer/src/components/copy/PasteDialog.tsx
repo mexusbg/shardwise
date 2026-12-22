@@ -4,7 +4,7 @@ import type { Doc } from '@shared/api'
 import type { CopyConflict, CopyItem, CopyOptions, CopyPlanEntry, CopyRequest, CopySecurityPlan, CopyTargetInfo } from '@shared/copyApi'
 import { COPY_CONFLICT_LABELS, DEFAULT_COLLECTIONS_AT_ONCE, deletesTargetData, isDestructive, MAX_COLLECTIONS_AT_ONCE } from '@shared/copyApi'
 import { api } from '../../lib/api'
-import { collNameProblem, conflictProblem, dbNameProblem, freeName, impactOf, wholeNumber } from '@shared/copyTargets'
+import { collNameProblem, conflictProblem, dbNameProblem, freeName, impactOf, targetInfos, wholeNumber } from '@shared/copyTargets'
 import type { PlannedCopy } from '@shared/copyTargets'
 import { tryParse } from '../../lib/queryText'
 import { connName, errorText, useStore } from '../../state/store'
@@ -69,7 +69,7 @@ function TypeIcon({ type }: { type: Row['type'] }): ReactElement {
 function TargetNow({ info, known }: { info?: CopyTargetInfo; known: boolean }): ReactElement {
   if (!known) return <span className="muted">…</span>
   if (!info) return <span className="cp-pill new">new</span>
-  return <span className="cp-pill warn">{info.type === 'view' ? 'view' : `${info.count < 0 ? '?' : fmt(info.count)} docs`}</span>
+  return <span className="cp-pill warn">{info.type === 'view' ? 'view' : `${info.count < 0 ? '?' : fmt(info.count)} ${info.count === 1 ? 'doc' : 'docs'}`}</span>
 }
 
 interface SecurityChoice {
@@ -77,6 +77,9 @@ interface SecurityChoice {
   roles: boolean
   passwords: Record<string, string>
 }
+
+/** A user may be called "constructor". */
+const passwordOf = (s: SecurityChoice, user: string): string => (Object.hasOwn(s.passwords, user) ? s.passwords[user] : '')
 
 /** Custom roles and users of the source database; a user is copied once it has a new password. */
 function SecuritySection({ plan, error, value, onChange }: { plan: CopySecurityPlan | null; error: string | null; value: SecurityChoice; onChange: (v: SecurityChoice) => void }): ReactElement {
@@ -119,7 +122,7 @@ function SecuritySection({ plan, error, value, onChange }: { plan: CopySecurityP
                         autoComplete="new-password"
                         aria-label={`New password for ${u.user}`}
                         placeholder="New password"
-                        value={value.passwords[u.user] ?? ''}
+                        value={passwordOf(value, u.user)}
                         onChange={(e) => onChange({ ...value, passwords: { ...value.passwords, [u.user]: e.target.value } })}
                       />
                     )}
@@ -247,10 +250,10 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
   }, [withSecurity, target, secKey])
   const secNow = secPlan?.key === secKey ? secPlan : null
 
-  const found = ready ? checked.check.found : {}
+  const found = targetInfos(ready ? checked.check : null)
   const conflictOf = (r: Row): CopyConflict => r.conflict ?? opts.conflict
   const planned = (r: Row): PlannedCopy => ({ target: r.target.trim(), type: r.type, count: r.count, conflict: conflictOf(r) })
-  const conflicts = effective.filter((r) => found[r.target.trim()])
+  const conflicts = effective.filter((r) => found.has(r.target.trim()))
   const blocked = conflicts.filter((r) => conflictOf(r) === 'abort')
   const impact = impactOf(effective.map(planned), found, opts.documents)
   const deletes = impact.some((i) => isDestructive(i.conflict))
@@ -276,7 +279,7 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
       if (seen.has(t)) return `Two collections would be copied to "${t}".`
       seen.add(t)
       if (intoSource && t === r.source) return `"${t}" would be copied onto itself; rename the target.`
-      const wrong = conflictProblem(planned(r), found[t], opts.documents)
+      const wrong = conflictProblem(planned(r), found.get(t), opts.documents)
       if (wrong) return wrong
     }
     if (filter === undefined) return 'The filter is not valid.'
@@ -298,11 +301,11 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
       const it: CopyItem = { source: r.source, target: r.target.trim() }
       if (r.conflict) it.conflict = r.conflict
       // A collection somebody creates in the meantime was not agreed to be deleted.
-      if (now && !found[it.target] && isDestructive(conflictOf(r))) it.conflict = 'abort'
+      if (now && !found.has(it.target) && isDestructive(conflictOf(r))) it.conflict = 'abort'
       if (single && filter && Object.keys(filter).length) it.filter = filter as Doc
       return it
     })
-    const users = secNow?.plan?.users.filter((u) => !u.exists && security.passwords[u.user]).map((u) => ({ user: u.user, password: security.passwords[u.user] })) ?? []
+    const users = secNow?.plan?.users.filter((u) => !u.exists && passwordOf(security, u.user)).map((u) => ({ user: u.user, password: passwordOf(security, u.user) })) ?? []
     return {
       source: { connId: src.connId, db: src.db },
       target: { connId: req.target.connId, db },
@@ -462,7 +465,7 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
             )}
             {rows && !rows.length && !loadError && <div className="cp-empty muted">{src.db} has no collections.</div>}
             {rows?.map((r, i) => {
-              const info = found[r.target.trim()]
+              const info = found.get(r.target.trim())
               const off = !r.checked || (r.type === 'view' && !opts.views)
               return (
                 <div key={r.source} role="row" className={`cp-row ${off ? 'off' : ''}`}>

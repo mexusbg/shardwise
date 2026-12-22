@@ -1,6 +1,6 @@
 import type { ObjectsApi } from '@shared/objectsApi'
 import type { ConnectionManager } from '../mongo/manager'
-import { CancelableRuns } from '../mongo/cancel'
+import type { QueryRuns } from '../mongo/runs'
 import { collectionStats } from '../mongo/collStats'
 import { createWanted, editIndex, findDuplicates } from '../mongo/indexEdit'
 import type { DroppedIndexes } from '../mongo/indexEdit'
@@ -21,7 +21,6 @@ export class Objects {
   private safety: IndexSafety
   private schemas: Schemas
   private marks: Marks
-  readonly runs = new CancelableRuns()
 
   constructor(
     private mgr: ConnectionManager,
@@ -45,7 +44,8 @@ export class Objects {
     for (const d of done) if (d.status === 'rejected') throw d.reason
   }
 
-  handlers(): Handlers {
+  /** `runs`: what the user can stop, shared with the queries. */
+  handlers(runs: QueryRuns): Handlers {
     const { mgr, safety } = this
     return {
       collectionStats: (connId, db, coll) => collectionStats(mgr.get(connId), db, coll),
@@ -67,11 +67,10 @@ export class Objects {
         if (!dataMembers(await hello(mgr.get(connId))).includes(member)) throw new Error(`${member} is not a member of this replica set`)
         return mgr.connect({ ...memberConfig(cfg, member), name: `${cfg.name} · ${member}` }, { member })
       },
-      cancelRun: (runId) => this.runs.cancel(runId),
       storedFunctions: (connId, db) => code.storedFunctions(mgr.get(connId), db),
       saveFunction: (connId, db, name, text, was) => code.saveFunction(mgr.get(connId), db, name, text, was),
       deleteFunction: (connId, db, name) => code.deleteFunction(mgr.get(connId), db, name),
-      mapReduce: (connId, db, coll, req, runId) => this.runs.run(runId, async (signal) => code.runMapReduce(mgr.get(connId), db, coll, req, await this.maxTimeMS(connId), signal)),
+      mapReduce: async (connId, db, coll, req, run) => runs.run(connId, run, await this.maxTimeMS(connId), (o) => code.runMapReduce(mgr.get(connId), db, coll, req, o)),
       mapReduceConvert: (req) => convertMapReduce(req),
       allUsers: (connId) => users.listAllUsers(mgr.get(connId)),
       roleHolders: (connId, role) => users.whoHasRole(mgr.get(connId), role),

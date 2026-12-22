@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { TEXT_ENCODING_LABELS } from '@shared/api'
 import type { CsvColumnType, FilePreview, ImportMode, ImportTargetInfo, PreviewOptions, TextEncoding, TransferFormat } from '@shared/api'
 import { cellText, shellText } from '@shared/bsonValue'
+import { idColumns } from '@shared/columnTypes'
 import { lookupPath } from '@shared/orderedDoc'
 import { collectionFor, columnOptions, detectFormat, IMPORT_DEFAULTS, importRequest, isDump, isTabular, readOptions } from '@shared/transferForm'
 import type { Existing, ImportForm } from '@shared/transferForm'
@@ -65,7 +66,7 @@ const MAX_TARGETS = 50
 
 const count = (n: number, one: string): string => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
 const docsText = (t: Target): string => (t.documents < 0 ? 'an unknown number of documents' : `about ${count(t.documents, 'document')}`)
-const lossText = (t: Target): string => [t.indexes.length ? `${t.indexes.length === 1 ? 'index' : 'indexes'} ${t.indexes.join(', ')}` : '', ...t.options].filter(Boolean).join('; ')
+const lossText = (t: Target): string => [t.indexesUnknown ? 'indexes that could not be listed' : t.indexes.length ? `${t.indexes.length === 1 ? 'index' : 'indexes'} ${t.indexes.join(', ')}` : '', ...t.options].filter(Boolean).join('; ')
 
 /** Asks before anything is deleted. The focus is on Cancel, so Enter does not delete. */
 function confirmReplace(server: string, targets: Target[], unchecked: number, drop: boolean): Promise<boolean> {
@@ -186,7 +187,7 @@ function CellOptionsFields({ f, set }: { f: ImportForm; set: (p: Partial<ImportF
         ]}
         onChange={(zone) => set({ zone })}
       />
-      <Check checked={f.decimalComma} onChange={(decimalComma) => set({ decimalComma })}>
+      <Check checked={f.decimalComma} onChange={(decimalComma) => set({ decimalComma })} hint="1.234 without a comma stays text in Auto columns, as it could be a code or an address. Choose Number for such a column.">
         Numbers use a decimal comma (1.234,56)
       </Check>
       <SelectField
@@ -282,6 +283,8 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
   const [together, setTogether] = useState(false)
   const [preview, setPreview] = useState<FilePreview | null>(null)
   const [typed, setTyped] = useState<FilePreview | null>(null)
+  /** Columns that look like ids, with the type set for them. */
+  const [guessed, setGuessed] = useState<Record<string, CsvColumnType>>({})
   const [previewErr, setPreviewErr] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [nsSel, setNsSel] = useState<string[] | null>(null)
@@ -354,6 +357,12 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
           (p) => {
             if (id !== seq.current) return
             setPreview(p)
+            // Ids would arrive as texts otherwise. What the user chose stays.
+            const ids = tabular ? idColumns(p.columns, p.sample) : {}
+            setGuessed(ids)
+            setForm((x) => (Object.keys(x.types).length ? x : { ...x, types: ids }))
+            // Whoever changes it afterwards is told by the job when it does not fit.
+            if (p.gzip !== undefined) setForm((x) => ({ ...x, dump: { ...x.dump, gzip: p.gzip! } }))
             const found = [...new Set((p.namespaces ?? []).map((n) => n.slice(0, n.indexOf('.'))))]
             if (found.length) {
               setOwnNames(found.length > 1 && !o.db)
@@ -373,6 +382,7 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
 
   const fileColumns = preview?.columns ?? []
   const canName = tabular && (!several || !f.header)
+  const guessedNow = Object.keys(guessed).filter((c) => f.types[c] === guessed[c])
   const chosenColumns = columnOptions(canName ? f : { ...f, names: {} }, fileColumns)
   const columnKey = JSON.stringify([chosenColumns, fileColumns])
   useEffect(() => {
@@ -409,8 +419,7 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
       sheet: undefined,
       names: {},
       types: {},
-      ...(as ? { delimiter: as.delimiter, encoding: 'utf-8' as const } : { encoding: 'auto' as const, ...(next === 'csv' && /\.tsv$/i.test(first) ? { delimiter: '\t' } : {}) }),
-      ...(next === 'bson-archive' ? { dump: { ...f.dump, gzip: /\.gz$/i.test(first) } } : {})
+      ...(as ? { delimiter: as.delimiter, encoding: 'utf-8' as const } : { encoding: 'auto' as const, ...(next === 'csv' && /\.tsv$/i.test(first) ? { delimiter: '\t' } : {}) })
     })
     if (!collTouched.current && !isDump(next) && !as) setColl(collectionFor(baseName(first)))
   }
@@ -622,6 +631,14 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
           ) : tabular ? (
             <>
               <SampleTable columns={fileColumns} preview={shown} f={f} set={set} names={canName} />
+              {guessedNow.length > 0 && (
+                <div className="trd-hint tr-gap" role="status">
+                  Read as ids because of their form: <span className="mono">{guessedNow.join(', ')}</span>.{' '}
+                  <button type="button" className="link" onClick={() => set({ types: { ...f.types, ...Object.fromEntries(guessedNow.map((c) => [c, 'string' as const])) } })}>
+                    Keep as text
+                  </button>
+                </div>
+              )}
               <div className="trd-hint tr-gap">
                 {count(fileColumns.length, 'column')}, first {Math.min(PREVIEW_ROWS, shown.sample.length)} rows as they will be stored.
                 {several && ' The types are used for every file, by column name.'}
@@ -765,7 +782,7 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
                     </div>
                   ))}
               {targets.length + unchecked > 5 && <div>and {(targets.length + unchecked - 5).toLocaleString()} more collections</div>}
-              {targets.length > 0 && !dump && <div>Only after the {several ? 'files' : 'file'} could be opened and read.</div>}
+              {targets.length > 0 && <div>Only after the {dump ? 'dump was' : several ? 'files were' : 'file was'} read to the end without damage.</div>}
               {targets.length > 0 && <div>A saved task does this on every run, without asking.</div>}
             </span>
           </div>

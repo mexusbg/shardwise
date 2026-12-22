@@ -1,4 +1,4 @@
-import type { Doc } from './api'
+import type { Doc, QueryHint } from './api'
 
 /**
  * Copy / paste of collections and databases, possibly across connections. Documents are streamed in batches;
@@ -113,8 +113,8 @@ export interface CopyTargetInfo {
 export interface CopyTargetCheck {
   /** Every collection and view of the target database. */
   names: string[]
-  /** Details of the requested names that exist. */
-  found: Record<string, CopyTargetInfo>
+  /** Details of the requested names that exist; a list, because any name is allowed, also `__proto__` (see `targetInfos`). */
+  found: ({ name: string } & CopyTargetInfo)[]
   /** Whether both connections reach the same server; `unknown`: the servers do not tell. */
   sameServer: 'same' | 'different' | 'unknown'
 }
@@ -132,8 +132,8 @@ export interface CopyIndexesRequest {
 
 /** A query or pipeline whose result is copied. */
 export type CopyResultSource = { connId: string; db: string; coll: string } & (
-  | { kind: 'find'; filter?: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null }
-  | { kind: 'aggregate'; pipeline: Doc[]; allowDiskUse?: boolean; collation?: Doc | null }
+  | { kind: 'find'; filter?: Doc; projection?: Doc | null; sort?: Doc | null; skip?: number; limit?: number; collation?: Doc | null; hint?: QueryHint | null }
+  | { kind: 'aggregate'; pipeline: Doc[]; allowDiskUse?: boolean; collation?: Doc | null; hint?: QueryHint | null }
 )
 
 export interface CopyResultRequest {

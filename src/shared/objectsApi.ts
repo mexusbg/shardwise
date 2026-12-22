@@ -3,6 +3,7 @@ import type { CollStats } from './collStats'
 import type { IndexUsageReport } from './indexAdvice'
 import type { DuplicateReport, IndexEditRequest, IndexEditResult, KeyPairs, SavedIndex, WantedIndex } from './indexEdit'
 import type { Mark, MarkTarget } from './marks'
+import type { RunRef } from './queryRuns'
 import type { CopyMode, RoleHolders, UserRef, UserRights } from './roleGraph'
 import type { SchemaReport } from './schema'
 import type { SchemaRequest, SchemaRunResult, SchemaSnapshot } from './schemaRun'
@@ -41,17 +42,12 @@ export interface ObjectsApi {
   /** Opens another connection, to this member only. */
   connectMember(connId: string, member: string): ConnectResult
 
-  // --- Pipelines ---
-  /** Stops a pipeline or its explain on the server; the call that started it fails with 'Stopped'. */
-  cancelRun(runId: string): void
-
   // --- JavaScript on the server ---
   storedFunctions(connId: string, db: string): StoredFunction[]
   /** `was`: the code the user started from, null for a new function. */
   saveFunction(connId: string, db: string, name: string, code: string, was: string | null): void
   deleteFunction(connId: string, db: string, name: string): void
-  /** Can be stopped with `cancelRun`. */
-  mapReduce(connId: string, db: string, coll: string, req: MapReduceRequest, runId: string): MapReduceResult
+  mapReduce(connId: string, db: string, coll: string, req: MapReduceRequest, run?: RunRef): MapReduceResult
   mapReduceConvert(req: MapReduceRequest): MapReduceConversion
 
   // --- Users and roles ---

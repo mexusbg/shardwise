@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
 import { shellText } from '@shared/bsonValue'
+import { hintText } from '@shared/hint'
 import { isDestructive } from '@shared/copyApi'
 import type { CopyConflict, CopyResultRequest, CopyResultSource } from '@shared/copyApi'
-import { collNameProblem, conflictProblem, dbNameProblem, impactOf } from '@shared/copyTargets'
+import { collNameProblem, conflictProblem, dbNameProblem, impactOf, targetInfos } from '@shared/copyTargets'
 import { connName, errorText, useStore } from '../../state/store'
 import { Icon } from '../Icon'
 import { Modal, openModal } from '../Modal'
@@ -25,6 +26,7 @@ function sourceText(s: CopyResultSource): string {
   if (has(s.sort)) lines.push(`sort: ${shellText(s.sort)}`)
   if (s.skip) lines.push(`skip: ${s.skip}`)
   if (s.limit) lines.push(`limit: ${s.limit}`)
+  if (s.hint) lines.push(`index hint: ${hintText(s.hint)}`)
   if (has(s.collation)) lines.push(`collation: ${shellText(s.collation)}`)
   return lines.join('\n')
 }
@@ -58,7 +60,7 @@ export function CopyResultDialog({ source, close }: CopyResultProps): ReactEleme
         : null
   const dbProblem = dbNameProblem(db)
   const checked = useTargetCheck(source, connection || dbProblem ? null : { connId: target.connId, db }, coll ? [coll] : [])
-  const info = checked.state === 'ready' ? checked.check.found[coll] : undefined
+  const info = checked.state === 'ready' ? targetInfos(checked.check).get(coll) : undefined
   const isNew = checked.state === 'ready' && !info
   const plan = { target: coll, type: 'collection' as const, count: -1, conflict }
   const self = source.db === db && source.coll === coll && (source.connId === target.connId || checked.check?.sameServer === 'same')
@@ -69,7 +71,7 @@ export function CopyResultDialog({ source, close }: CopyResultProps): ReactEleme
     (self ? 'The result would be copied into the collection it comes from. Choose another target.' : null) ??
     conflictProblem(plan, info) ??
     (info && conflict === 'abort' ? `${coll} already exists in ${db}. Rename the target or choose what to do with it.` : null)
-  const impact = impactOf([plan], info ? { [coll]: info } : {})
+  const impact = impactOf([plan], new Map(info ? [[coll, info]] : []))
   const deletes = !!info && isDestructive(conflict)
 
   const start = async (): Promise<void> => {

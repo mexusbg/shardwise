@@ -661,6 +661,9 @@
   border-radius: 50%;
   background: currentColor;
 }
+.agg-hint {
+  width: 110px;
+}
 
 /* ---------- Narrow windows ---------- */
 

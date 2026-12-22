@@ -215,6 +215,13 @@ describe('field names and several databases', () => {
     expect(found(await run({ text: 'city', databases: ['other'], in: 'both' }))).toEqual(['other.places:at.city:name', 'other.places:cityCode:name', 'other.places:stops.0.city:name'])
     expect(found(await run({ text: 'rome', databases: ['admin'] }))).toEqual(['admin.zzz:city:string'])
   })
+  it('works on a read-only connection', async () => {
+    const ro = (await mgr.connect({ ...parseUri(server.getUri()), id: 'ro', readOnly: true })).connId
+    const o = await search({ connId: ro, text: 'ORD-42', databases: null })
+    expect([...o.results.values()].some((r) => r.hits.length > 0)).toBe(true)
+    expect([...o.results.values()].map((r) => r.error).filter(Boolean)).toEqual([])
+    expect((await search({ connId: ro, text: 'code', in: 'names' })).results.get('orders')?.hits.length).toBeGreaterThan(0)
+  })
   it('exports one line per match', async () => {
     const rs = await run({ text: 'ORD-42', databases: null })
     expect(hitsCsv(rs)).toBe("database,collection,_id,field,found,value\r\nfind,orders,NumberInt('1'),code,value,ORD-42\r\n")

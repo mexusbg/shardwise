@@ -1,0 +1,190 @@
+/* Controls of the query bar and the result toolbar: chips, popovers, Stop. */
+
+.q-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 180px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.q-chip:hover,
+.q-chip.open {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.q-chip.on {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-2);
+  font-weight: 600;
+}
+.q-chip.invalid {
+  border-style: solid;
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.q-pop {
+  position: fixed;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 16px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  outline: none;
+}
+.q-pop-head,
+.q-pop-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-2);
+}
+.q-pop-head {
+  border-bottom: 1px solid var(--border);
+  border-radius: 8px 8px 0 0;
+}
+.q-pop-foot {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 8px 8px;
+}
+.q-pop-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+}
+
+.q-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.q-option:hover {
+  background: var(--bg-hover);
+}
+.q-option.disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+.q-option input {
+  margin: 2px 0 0;
+}
+.q-option-name,
+.q-option-detail {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.q-option-name {
+  font-weight: 600;
+}
+.q-option-detail {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.q-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.q-note {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.q-note.error {
+  color: var(--danger);
+}
+
+.q-stop {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.q-stop-mark {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.q-elapsed {
+  min-width: 34px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.q-notice {
+  flex: none;
+  margin: 10px;
+}
+.q-limits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* The labels of the icon buttons show when the tab is wide enough for them. */
+.q-word {
+  display: none;
+}
+@container qtab (min-width: 1060px) {
+  .btn.icon:has(> .q-word) {
+    width: auto;
+    padding: 0 9px;
+  }
+  .q-word {
+    display: inline;
+  }
+}
+.querybar .qlabel[for] {
+  cursor: default;
+}
+.crumbs .crumbs-tools {
+  margin-left: auto;
+}
+
+/* Narrow tab with the Filter Builder open: the builder goes below the query bar's own line, and Projection and Sort
+   are edited in it, so the documents keep their space. */
+.qtab.stacked {
+  flex-direction: column;
+}
+.qtab.stacked .vqb {
+  width: auto !important;
+  max-height: 40%;
+  border-left: 0;
+  border-top: 1px solid var(--border);
+}
+.qtab.stacked > .qtab-main {
+  min-height: 0;
+}
+.qtab.stacked .vqb-splitter {
+  display: none;
+}
+.qtab.stacked .querybar.short > :nth-child(n + 4) {
+  display: none;
+}

@@ -195,6 +195,9 @@ export function columnOptions(f: ImportForm, fileColumns: string[]): { columnTyp
   return fileColumns.some((c) => final(c) !== c) ? { columnTypes, columns: fileColumns.map(final) } : { columnTypes }
 }
 
+/** Does the import delete documents or collections the target already has? */
+export const importDeletesTargetData = (r: Pick<ImportRequest, 'dropFirst' | 'clearFirst'>): boolean => r.dropFirst || !!r.clearFirst
+
 export interface ImportChoice {
   connId: string
   db: string

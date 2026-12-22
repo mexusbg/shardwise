@@ -1,252 +1,314 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
-import { shellText } from '@shared/bsonValue'
-import type { CompareSummary, SyncDirection, SyncPlan, SyncRequest } from '@shared/compareApi'
-import { connName, errorText } from '../../state/store'
+import type { ComparePairRow, CompareSetSummary, CompareSummary, SetSyncRequest, SyncDirection, SyncOptions, SyncPlan, SyncRequest } from '@shared/compareApi'
+import { pickOf, tickedCount, totalTicked } from '@shared/compareSelection'
+import type { Selections } from '@shared/compareSelection'
+import { confirmedOf, planFor } from '@shared/compareSync'
+import type { HeldPlan } from '@shared/compareSync'
+import { connName, errorText, isConnReadOnly, READ_ONLY_HINT } from '../../state/store'
 import { Icon } from '../Icon'
-import { confirmDialog, Modal, openModal } from '../Modal'
+import { Modal, openModal } from '../Modal'
 import { openSaveTaskDialog } from '../tasks/SaveTaskDialog'
 import { compareApi } from './compareClient'
+import { Choice, confirmWrite, count, fmt, keyText, Ns, valueText } from './parts'
 
-const fmt = (n: number): string => n.toLocaleString()
-const docs = (n: number): string => `${fmt(n)} document${n === 1 ? '' : 's'}`
+/** What is synced: one comparison (with ticked documents, if any) or chosen pairs of a set. */
+type Job = { kind: 'one'; summary: CompareSummary; ticked: Selections } | { kind: 'set'; set: CompareSetSummary; rows: ComparePairRow[] }
 
-function Ns({ side }: { side: { connId: string; db: string; coll: string } }): ReactElement {
+const total = (plans: SyncPlan[], k: 'inserts' | 'updates' | 'deletes' | 'leftAlone'): number => plans.reduce((n, p) => n + p[k], 0)
+
+function ConfirmText({ plans, overwrite, bypass }: { plans: SyncPlan[]; overwrite: SyncOptions['overwrite']; bypass: boolean }): ReactElement {
+  const [ins, upd, del] = [total(plans, 'inserts'), total(plans, 'updates'), total(plans, 'deletes')]
+  const { into, from } = plans[0]
+  const many = plans.length > 1
+  const emptied = plans.filter((p) => p.fromEmpty && p.deletes)
   return (
-    <span className="cmp-ns">
-      <span className="faint">{connName(side.connId)} · </span>
-      <span className="mono">
-        {side.db}.{side.coll}
-      </span>
-    </span>
+    <>
+      <div>
+        Write to <Ns side={many ? { connId: into.connId, db: into.db } : into} /> with the documents of <Ns side={many ? { connId: from.connId, db: from.db } : from} />:
+      </div>
+      <ul className="cmp-confirm-list">
+        {ins > 0 && (
+          <li>
+            <b>Insert</b> {count(ins, 'document')}
+          </li>
+        )}
+        {upd > 0 && (
+          <li>
+            <b>Overwrite</b> {count(upd, 'document')} ({overwrite === 'set' ? 'only the fields that differ' : 'the whole document'})
+          </li>
+        )}
+        {del > 0 && (
+          <li className="error-text">
+            <b>Delete</b> {count(del, 'document')} from <Ns side={many ? { connId: into.connId, db: into.db } : into} />
+          </li>
+        )}
+      </ul>
+      {emptied.length > 0 && (
+        <div className="notice error">
+          <b>{emptied.length === 1 ? `${emptied[0].from.db}.${emptied[0].from.coll} has no documents to give.` : `${fmt(emptied.length)} collections have no documents to give: ${emptied.map((p) => p.from.coll).join(', ')}.`}</b> Everything that was compared on the receiving side is deleted. Check first that this is on purpose.
+        </div>
+      )}
+      {many && (
+        <div className="cmp-plan-ops">
+          <table>
+            <thead>
+              <tr>
+                <th>Collection in {into.db}</th>
+                <th>Insert</th>
+                <th>Overwrite</th>
+                <th>Delete</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plans.map((p) => (
+                <tr key={p.into.coll}>
+                  <td className="mono">{p.into.coll}</td>
+                  <td>{fmt(p.inserts)}</td>
+                  <td>{fmt(p.updates)}</td>
+                  <td className={p.deletes ? 'error-text' : ''}>{fmt(p.deletes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {bypass && <div>Validation rules of the receiving collection are not applied.</div>}
+      <div className="muted">Every document is read again just before it is written. One that changed since the comparison is skipped and named in the result.</div>
+    </>
   )
 }
 
-function SyncBody({ summary, close }: { summary: CompareSummary; close: (jobId: string | null) => void }): ReactElement {
-  const r = summary.request
-  const [direction, setDirection] = useState<SyncDirection>('sourceToTarget')
+type Request = { kind: 'one'; sync: SyncRequest } | { kind: 'set'; sync: SetSyncRequest }
+
+function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => void }): ReactElement {
+  const ticked = job.kind === 'one' ? totalTicked(job.ticked) : 0
+  const [scope, setScope] = useState<'all' | 'ticked'>(ticked ? 'ticked' : 'all')
+  const sides = job.kind === 'one' ? job.summary.request : { source: { ...job.set.request.source, coll: '' }, target: { ...job.set.request.target, coll: '' } }
+  const have = (cat: 'onlySource' | 'onlyTarget' | 'different'): number => {
+    if (job.kind === 'set') return job.rows.reduce((n, r) => n + (r.counts?.[cat] ?? 0) - (r.counts?.settled[cat] ?? 0), 0)
+    if (scope === 'ticked') return tickedCount(job.ticked[cat])
+    const { summary: s } = job
+    return s[cat] - s.settled[cat] - (cat === 'different' ? s.idOnly : s.outsideFilter[cat])
+  }
+  const [direction, setDirection] = useState<SyncDirection>(isConnReadOnly(sides.target.connId) && !isConnReadOnly(sides.source.connId) ? 'targetToSource' : 'sourceToTarget')
   const s2t = direction === 'sourceToTarget'
-  const missing = s2t ? summary.onlySource : summary.onlyTarget
-  const extra = s2t ? summary.onlyTarget : summary.onlySource
-  const listed = (n: number): number => Math.min(n, summary.cap)
-  const [insert, setInsert] = useState(summary.onlySource > 0)
+  const missing = have(s2t ? 'onlySource' : 'onlyTarget')
+  const extra = have(s2t ? 'onlyTarget' : 'onlySource')
+  const different = have('different')
+  const [insert, setInsert] = useState(true)
   const [del, setDel] = useState(false)
-  const [overwriteOn, setOverwriteOn] = useState(summary.different > 0 && summary.onlySource === 0)
+  const [overwriteOn, setOverwriteOn] = useState(ticked > 0 || missing === 0)
   const [mode, setMode] = useState<'set' | 'replace'>('set')
-  const [plan, setPlan] = useState<SyncPlan | null>(null)
+  const [bypass, setBypass] = useState(false)
+  const [emptySource, setEmptySource] = useState(false)
+  const [held, setHeld] = useState<HeldPlan<Request> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const from = s2t ? r.source : r.target
-  const into = s2t ? r.target : r.source
-  const request: SyncRequest = {
-    compareJobId: summary.jobId,
+  const [from, into] = s2t ? [sides.source, sides.target] : [sides.target, sides.source]
+  const readOnly = isConnReadOnly(into.connId)
+  const options: SyncOptions = {
     direction,
     insertMissing: insert && missing > 0,
     deleteExtra: del && extra > 0,
-    overwrite: overwriteOn && summary.different > 0 ? mode : 'none'
+    overwrite: overwriteOn && different > 0 ? mode : 'none',
+    ...(bypass && { bypassValidation: true })
   }
-  const nothing = !request.insertMissing && !request.deleteExtra && request.overwrite === 'none'
-  const changed = <T,>(fn: (v: T) => void) => (v: T) => {
-    fn(v)
-    setPlan(null)
+  const nothing = !options.insertMissing && !options.deleteExtra && options.overwrite === 'none'
+  const change = (fn: () => void): void => {
+    fn()
+    setHeld(null)
     setError(null)
   }
+  const jobIds = job.kind === 'set' ? job.rows.flatMap((r) => r.jobId ?? []) : []
+  const request: Request =
+    job.kind === 'one'
+      ? { kind: 'one', sync: { ...options, compareJobId: job.summary.jobId, ...(scope === 'ticked' && { pick: pickOf(job.ticked) }) } }
+      : { kind: 'set', sync: { ...options, setJobId: job.set.jobId, jobIds } }
+  const plans = planFor(held, request)?.plans ?? null
 
-  const dryRun = async (): Promise<void> => {
+  /** Runs with the buttons off and errors shown here. */
+  const guarded = async <T,>(fn: () => Promise<T>): Promise<T | null> => {
     setBusy(true)
     setError(null)
     try {
-      setPlan(await compareApi.compareSyncPlan(request))
+      return await fn()
     } catch (e) {
       setError(errorText(e))
+      return null
     } finally {
       setBusy(false)
     }
   }
+  const getPlans = async (): Promise<HeldPlan<Request>> => {
+    const h = { request, plans: request.kind === 'one' ? [await compareApi.compareSyncPlan(request.sync)] : await compareApi.compareSetPlan(request.sync) }
+    setHeld(h)
+    return h
+  }
 
   const saveTask = async (): Promise<void> => {
-    const sync = { direction, insertMissing: request.insertMissing, deleteExtra: request.deleteExtra, overwrite: request.overwrite }
-    const saved = await openSaveTaskDialog({ kind: 'compareSync', request: { compare: r, sync, dryRun: false } }, `Sync ${from.db}.${from.coll} → ${into.db}.${into.coll}`)
-    if (saved) close(null)
+    const compare =
+      job.kind === 'one' ? job.summary.request : { ...job.set.request.base, source: { ...job.set.request.source, coll: '', filter: {} }, target: { ...job.set.request.target, coll: '', filter: {} } }
+    const every = job.kind === 'set' && !job.set.request.pairs && job.set.rows.filter((r) => r.jobId).length === job.rows.length
+    const set = job.kind === 'set' ? (every ? {} : { pairs: job.rows.map((r) => ({ source: r.source!, target: r.target! })) }) : undefined
+    const name = (s: { db: string; coll: string }): string => (s.coll ? `${s.db}.${s.coll}` : s.db)
+    if (await openSaveTaskDialog({ kind: 'compareSync', request: { compare, sync: { ...options, ...(options.deleteExtra && emptySource && { emptySource }) }, dryRun: false, ...(set && { set }) } }, `Sync ${name(from)} → ${name(into)}`)) close(null)
   }
 
   const run = async (): Promise<void> => {
-    let p = plan
-    if (!p) {
-      setBusy(true)
-      try {
-        p = await compareApi.compareSyncPlan(request)
-        setPlan(p)
-      } catch (e) {
-        setError(errorText(e))
-        return
-      } finally {
-        setBusy(false)
-      }
-    }
-    const ok = await confirmDialog({
+    // From here on only the plan and the request it was made for count, not what the dialog shows.
+    const h = planFor(held, request) ?? (await guarded(getPlans))
+    if (!h) return
+    const p = h.plans
+    const o = h.request.sync
+    const act = p.filter((x) => x.inserts || x.updates || x.deletes)
+    if (!act.length) return setError('There is nothing to write with these choices')
+    const deletes = total(p, 'deletes')
+    const ok = await confirmWrite({
       title: 'Confirm sync',
-      danger: p.deletes > 0,
-      confirmLabel: 'Sync now',
-      message: (
-        <div className="col" style={{ gap: 10 }}>
-          <div>
-            Write to <Ns side={p.into} /> using <Ns side={p.from} />:
-          </div>
-          <ul className="cmp-confirm-list">
-            {p.inserts > 0 && (
-              <li>
-                <b>Insert</b> {docs(p.inserts)} that are missing
-              </li>
-            )}
-            {p.updates > 0 && (
-              <li>
-                <b>Overwrite</b> {docs(p.updates)} that differ ({request.overwrite === 'set' ? '$set / $unset the differing fields' : 'replace the whole document'})
-              </li>
-            )}
-            {p.deletes > 0 && (
-              <li className="error-text">
-                <b>Delete</b> {docs(p.deletes)} that exist only there
-              </li>
-            )}
-          </ul>
-          {p.truncated && <div className="notice">Only the first {fmt(p.cap)} documents of each listed category are synced. Compare again afterwards for the rest.</div>}
-          <div className="faint">Documents are read again before writing; those that changed meanwhile are skipped and logged. This cannot be undone.</div>
-        </div>
-      )
+      danger: deletes > 0,
+      confirmLabel: deletes ? `Sync and delete ${fmt(deletes)}` : 'Sync now',
+      message: <ConfirmText plans={act} overwrite={o.overwrite} bypass={!!o.bypassValidation} />
     })
     if (!ok) return
-    setBusy(true)
-    try {
-      close(await compareApi.compareSyncStart(request))
-    } catch (e) {
-      setError(errorText(e))
-      setBusy(false)
-    }
+    const confirmed = p.map((x) => confirmedOf(o, x))
+    const r = h.request
+    const id = await guarded(() => (r.kind === 'one' ? compareApi.compareSyncStart({ ...r.sync, confirmed: confirmed[0] }) : compareApi.compareSetSyncStart({ ...r.sync, confirmed })))
+    if (id) close(id)
   }
 
+  const action = (o: { on: boolean; n: number; set: (v: boolean) => void; label: string; text: string; danger?: boolean; extra?: ReactElement }): ReactElement => (
+    <div className={`cmp-sync-action ${o.n ? '' : 'disabled'} ${o.danger ? 'danger' : ''}`}>
+      <label className="grow">
+        <input type="checkbox" checked={o.on && o.n > 0} disabled={!o.n} onChange={(e) => change(() => o.set(e.target.checked))} />
+        <span>
+          <b>{o.label}</b> <span className="muted">{o.text}</span>
+        </span>
+      </label>
+      {o.extra}
+    </div>
+  )
+
+  const left = plans ? total(plans, 'leftAlone') : 0
+  const sample = plans?.length === 1 ? plans[0].sample : []
   return (
     <Modal
-      title="Sync collections"
+      title={job.kind === 'one' ? 'Sync collections' : `Sync ${count(job.rows.length, 'pair')} of collections`}
       icon="compare"
       width={640}
       onClose={() => close(null)}
       footer={
         <>
-          <button className="btn" onClick={() => void dryRun()} disabled={busy || nothing} title="Show what would change without writing anything">
+          <button className="btn" onClick={() => void guarded(getPlans)} disabled={busy || nothing} title="Count what would be written, without writing">
             <Icon name="view" size={13} /> Dry run
           </button>
-          <span className="spacer" />
-          <button className="btn" onClick={() => void saveTask()} disabled={busy || nothing} title="Compare and sync again later, on demand or on a schedule">
+          <button className="btn" onClick={() => void saveTask()} disabled={busy || nothing || scope === 'ticked'} title={scope === 'ticked' ? 'A task syncs all differences, not ticked documents' : 'Compare and sync again later, or on a schedule'}>
             <Icon name="tasks" size={13} /> Save as task…
           </button>
+          <span className="spacer" />
           <button className="btn" onClick={() => close(null)}>
             Cancel
           </button>
-          <button className={`btn ${request.deleteExtra ? 'danger solid' : 'primary'}`} disabled={busy || nothing} onClick={() => void run()}>
+          <button className="btn primary" disabled={busy || nothing || readOnly} title={readOnly ? READ_ONLY_HINT : undefined} onClick={() => void run()}>
             Sync…
           </button>
         </>
       }
     >
-      <div className="cmp-sync">
-        <div className="cmp-sync-dir">
-          <div className="segmented">
-            <button className={s2t ? 'on' : ''} onClick={() => changed(setDirection)('sourceToTarget')}>
-              Source → Target
-            </button>
-            <button className={!s2t ? 'on' : ''} onClick={() => changed(setDirection)('targetToSource')}>
-              Target → Source
-            </button>
-          </div>
-          <div className="cmp-sync-flow">
-            <Ns side={from} />
-            <Icon name="chevronRight" size={14} />
-            <span className="cmp-sync-into">
-              <Ns side={into} />
-            </span>
-          </div>
+      <fieldset className="cmp-sync" disabled={busy}>
+        {ticked > 0 && (
+          <Choice
+            label="What to sync"
+            value={scope}
+            options={[
+              { id: 'ticked', label: `Ticked documents (${fmt(ticked)})` },
+              { id: 'all', label: 'All differences' }
+            ]}
+            onChange={(v) => change(() => setScope(v))}
+          />
+        )}
+        <Choice
+          label="Direction"
+          value={direction}
+          options={[
+            { id: 'sourceToTarget', label: 'Source → Target' },
+            { id: 'targetToSource', label: 'Target → Source' }
+          ]}
+          onChange={(v) => change(() => setDirection(v))}
+        />
+        <div className="cmp-sync-flow">
+          <Ns side={from} />
+          <Icon name="chevronRight" size={14} />
+          <b className="cmp-sync-into">
+            <Ns side={into} />
+          </b>
         </div>
+        {readOnly && <div className="notice error">{connName(into.connId)} is a read-only connection. {READ_ONLY_HINT}</div>}
 
         <div className="cmp-sync-actions">
-          <label className={`cmp-sync-action ${missing ? '' : 'disabled'}`}>
-            <input type="checkbox" checked={insert && missing > 0} disabled={!missing} onChange={(e) => changed(setInsert)(e.target.checked)} />
-            <span className="grow">
-              <b>Insert missing</b>
-              <span className="muted"> — copy {docs(listed(missing))} that exist only in {s2t ? 'the source' : 'the target'}</span>
-            </span>
-          </label>
-          <label className={`cmp-sync-action ${summary.different ? '' : 'disabled'}`}>
-            <input type="checkbox" checked={overwriteOn && summary.different > 0} disabled={!summary.different} onChange={(e) => changed(setOverwriteOn)(e.target.checked)} />
-            <span className="grow">
-              <b>Overwrite different</b>
-              <span className="muted"> — {docs(listed(summary.different))}</span>
-            </span>
-            <select className="select small" value={mode} disabled={!overwriteOn || !summary.different} onChange={(e) => changed(setMode)(e.target.value as 'set' | 'replace')}>
-              <option value="set">Update differing fields ($set)</option>
-              <option value="replace">Replace whole document</option>
-            </select>
-          </label>
-          <label className={`cmp-sync-action danger ${extra ? '' : 'disabled'}`}>
-            <input type="checkbox" checked={del && extra > 0} disabled={!extra} onChange={(e) => changed(setDel)(e.target.checked)} />
-            <span className="grow">
-              <b>Delete extra</b>
-              <span className="muted"> — remove {docs(listed(extra))} that exist only in {s2t ? 'the target' : 'the source'}</span>
-            </span>
-            <Icon name="warn" size={14} className="cmp-danger-icon" />
-          </label>
+          {action({ on: insert, n: missing, set: setInsert, label: 'Insert missing', text: `${count(missing, 'document')} only in the ${s2t ? 'source' : 'target'}` })}
+          {action({
+            on: overwriteOn,
+            n: different,
+            set: setOverwriteOn,
+            label: 'Overwrite different',
+            text: count(different, 'document'),
+            extra: (
+              <select className="select small" aria-label="How to overwrite" value={mode} disabled={!overwriteOn || !different} onChange={(e) => change(() => setMode(e.target.value as 'set' | 'replace'))}>
+                <option value="set">Only the fields that differ</option>
+                <option value="replace">The whole document</option>
+              </select>
+            )
+          })}
+          {action({ on: del, n: extra, set: setDel, danger: true, label: 'Delete extra', text: `${count(extra, 'document')} only in the ${s2t ? 'target' : 'source'}` })}
         </div>
+        <label className="check" title="Without this, documents the validation rules refuse are not written and named in the result">
+          <input type="checkbox" checked={bypass} onChange={(e) => change(() => setBypass(e.target.checked))} /> Also write documents that the validation rules refuse
+        </label>
 
-        {request.overwrite === 'set' && (
-          <div className="faint cmp-sync-note">
-            Ignored and excluded fields are left untouched; a change inside an array sets the whole array.
-          </div>
+        {options.deleteExtra && scope === 'all' && (
+          <label className="check" title="Without this, a run stops when there is nothing to compare with">
+            <input type="checkbox" checked={emptySource} onChange={(e) => setEmptySource(e.target.checked)} /> Saved task: delete everything when the {s2t ? 'source' : 'target'} has no documents
+          </label>
         )}
-        {request.overwrite === 'replace' && <div className="faint cmp-sync-note">The whole document is replaced, including ignored fields; the target's _id is kept.</div>}
-        {summary.truncated.length > 0 && (
-          <div className="notice cmp-sync-note">Lists were capped at {fmt(summary.cap)} documents per category: only listed documents are synced.</div>
-        )}
+
+        {options.overwrite === 'set' && <div className="muted">Fields that are ignored or not chosen stay as they are, also inside objects and lists that are missing on the other side.</div>}
+        {options.overwrite === 'replace' && <div className="muted">Ignored fields are overwritten too. Every document keeps its _id.</div>}
         {error && <div className="notice error">{error}</div>}
 
-        {plan && (
-          <div className="cmp-plan">
-            <div className="cmp-plan-head">
-              <Icon name="view" size={13} /> Dry run — nothing was written
-            </div>
+        {plans && (
+          <div className="cmp-plan" role="status">
+            <b>Dry run, nothing was written</b>
             <div className="cmp-plan-counts">
-              <span>
-                <b>{fmt(plan.inserts)}</b> inserts
-              </span>
-              <span>
-                <b>{fmt(plan.updates)}</b> overwrites
-              </span>
-              <span className={plan.deletes ? 'error-text' : ''}>
-                <b>{fmt(plan.deletes)}</b> deletes
-              </span>
+              <span>{fmt(total(plans, 'inserts'))} inserts</span>
+              <span>{fmt(total(plans, 'updates'))} overwrites</span>
+              <span className={total(plans, 'deletes') ? 'error-text' : ''}>{fmt(total(plans, 'deletes'))} deletes</span>
+              {left > 0 && (
+                <span className="muted" title="They exist on the other side outside its filter, or only their _id differs">
+                  {fmt(left)} left alone
+                </span>
+              )}
             </div>
-            {plan.sample.length > 0 && (
-              <div className="cmp-plan-ops selectable">
-                {plan.sample.map((o, i) => (
+            {sample.length > 0 && (
+              <div className="cmp-plan-ops selectable" tabIndex={0} role="group" aria-label="First operations">
+                {sample.map((o, i) => (
                   <div key={i} className={`cmp-op op-${o.op}`}>
                     <span className="cmp-op-kind">{o.op}</span>
-                    <span className="mono ellipsis">{shellText(o.key)}</span>
-                    {o.update && <span className="mono faint ellipsis cmp-op-upd">{shellText(o.update)}</span>}
+                    <span className="mono ellipsis">{keyText(o.key)}</span>
+                    {o.update && <span className="mono muted ellipsis cmp-op-upd">{valueText(o.update)}</span>}
                   </div>
                 ))}
-                {plan.inserts + plan.deletes + plan.updates > plan.sample.length && (
-                  <div className="faint cmp-op-more">first {plan.sample.length} operations shown</div>
-                )}
+                {total(plans, 'inserts') + total(plans, 'updates') + total(plans, 'deletes') > sample.length && <div className="muted">The first {sample.length} operations</div>}
               </div>
             )}
           </div>
         )}
-      </div>
+      </fieldset>
     </Modal>
   )
 }
 
-/** Choose direction and actions, preview with a dry run, confirm, start. Resolves with the sync job id. */
-export function openSyncDialog(summary: CompareSummary): Promise<string | null> {
-  return openModal<string | null>((close) => <SyncBody summary={summary} close={close} />)
-}
+/** Choose direction and actions, look at a dry run, confirm, start. Resolves with the sync job id. */
+export const openSyncDialog = (summary: CompareSummary, ticked: Selections = {}): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'one', summary, ticked }} close={close} />)
+export const openSetSyncDialog = (set: CompareSetSummary, rows: ComparePairRow[]): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'set', set, rows }} close={close} />)

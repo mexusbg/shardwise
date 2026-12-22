@@ -12,6 +12,8 @@ import { changesApi } from '../changes/changesClient'
 import { askSecrets } from './askSecrets'
 import { ConnectionProxyTab } from '../network/ConnectionProxyTab'
 import { CollationForm } from '../collation/CollationPicker'
+import { UUID_ORDERS } from '@shared/uuid'
+import type { UuidOrder } from '@shared/uuid'
 import { collationLabel } from '@shared/collation'
 import { MARK_COLORS } from '@shared/marks'
 
@@ -785,6 +787,18 @@ function Editor({ initial, onDone, onConnect }: { initial: ConnectionConfig; onD
                   Collation new query tabs of this connection start with (sort order and case-insensitive matching); each tab can change it.
                 </span>
               </div>
+            </Field>
+            <Field label="Old UUIDs">
+              <select className="select" value={c.overrides?.legacyUuid ?? 'stored'} onChange={(e) => patchOverrides({ legacyUuid: e.target.value === 'stored' ? undefined : (e.target.value as UuidOrder) })}>
+                {UUID_ORDERS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              <span className="faint" style={{ fontSize: 12 }}>
+                Byte order of UUIDs written by old drivers (binary subtype 3). Newer UUIDs do not need it.
+              </span>
             </Field>
             <Field label="Shell startup script" top>
               <div className="col grow" style={{ gap: 4 }}>

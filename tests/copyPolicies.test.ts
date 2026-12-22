@@ -265,7 +265,7 @@ describe('a sharded target', () => {
     await seedTarget('sharded')
     const { client, sent } = cluster({ collections: [entry('sharded')], tags: [{ ns: 'sharded.orders', min: { region: 1 }, max: { region: 5 }, tag: 'EU' }] })
     const check = await h.over({ get: (id) => (id === h.connB ? client : h.mgr.get(id)) }).checkTarget({ connId: h.connA, db: 'shop' }, into('sharded'), ['orders'])
-    expect(check.found.orders).toEqual({ type: 'collection', count: 2, shardKey: '{ region: 1, 10: 1, 2: "hashed" }' })
+    expect(check.found.find((f) => f.name === 'orders')).toEqual({ name: 'orders', type: 'collection', count: 2, shardKey: '{ region: 1, 10: 1, 2: "hashed" }' })
     const f = await drop(client, 'sharded')
     expect(f.state, f.error).toBe('done')
     // First tried on an empty collection of another name, then done.
@@ -338,8 +338,9 @@ describe('changes by someone else during the copy', () => {
       during(() => h.b.db('gone2').collection('orders').drop()),
       'gone2'
     )
-    expect(g.problems).toBeGreaterThan(0)
-    expect(g.message).toMatch(/changed by something else/)
+    // Its count and its identity are both wrong; it is still one collection.
+    expect(g.problems).toBe(1)
+    expect(g.message).toMatch(/, 1 collection changed by something else$/)
     expect(logText(g)).toMatch(/gone2\.orders was dropped/)
   })
 
@@ -364,6 +365,15 @@ describe('is it the same server?', () => {
         return n !== 'admin' ? db : patched(db, { command: async (cmd: Doc, o?: never) => (cmd.hello ? { ok: 1, isWritablePrimary: true, ...more } : db.command(cmd, o)) })
       }
     })
+  /** A list of collections with another `info`, which holds the UUID. */
+  const withInfo = <T extends { toArray(): Promise<object[]>; next(): Promise<object | null> }>(cur: T, info: Doc): T =>
+    patched(cur, {
+      toArray: async () => (await cur.toArray()).map((x) => ({ ...x, info })),
+      next: async () => {
+        const x = await cur.next()
+        return x && { ...x, info }
+      }
+    })
   const twice = async (): Promise<MongoClient> => MongoClient.connect(h.uriA)
 
   it('a clone restored from a snapshot is another server, the same one behind a second connection is not', async () => {
@@ -379,7 +389,7 @@ describe('is it the same server?', () => {
           return patched(db, {
             listCollections: (f: Doc, o?: never) => {
               const cur = db.listCollections(f, o)
-              return patched(cur, { toArray: async () => (await cur.toArray()).map((x) => ({ ...x, info: { uuid: 'equal' } })) })
+              return withInfo(cur, { uuid: 'equal' })
             }
           })
         }
@@ -413,7 +423,7 @@ describe('is it the same server?', () => {
             },
             listCollections: (f: Doc, o?: never) => {
               const cur = db.listCollections(f, o)
-              return patched(cur, { toArray: async () => (await cur.toArray()).map((x) => ({ ...x, info: {} })) })
+              return withInfo(cur, {})
             }
           })
         }
@@ -487,7 +497,7 @@ describe('plan and target check', () => {
     expect(plan.entries.map((e) => e.source)).toEqual(['c'])
     await h.b.db('sys').collection('c').insertMany([{}, {}, {}])
     const check = await h.copies.checkTarget({ connId: h.connA, db: 'sys' }, into('sys'), ['c', 'nope'])
-    expect(check).toEqual({ names: ['c'], found: { c: { type: 'collection', count: 3 } }, sameServer: 'different' })
+    expect(check).toEqual({ names: ['c'], found: [{ name: 'c', type: 'collection', count: 3 }], sameServer: 'different' })
 
     const locked = await MongoMemoryServer.create({ auth: { enable: true, customRootName: 'root', customRootPwd: 'rootpw' } })
     const admin = await MongoClient.connect(locked.getUri(), { auth: { username: 'root', password: 'rootpw' }, authSource: 'admin' })

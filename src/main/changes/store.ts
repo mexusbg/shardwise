@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { join } from 'path'
 import { DatabaseSync } from 'node:sqlite'
 import type { SQLInputValue, StatementSync } from 'node:sqlite'
-import { deserialize, serialize } from 'bson'
 import type { MongoClient } from 'mongodb'
 import type { Doc } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
@@ -18,7 +17,7 @@ import type {
   ChangeSource,
   PurgeRequest
 } from '@shared/changeHistoryApi'
-import { docIdText, parseDocId, RAW } from './recorder'
+import { docIdText, imageBytes, parseDocId, readExact } from './recorder'
 import type { ChangeBatch, ChangeEntry, ChangeRecorders, ConnRecorder } from './recorder'
 
 /** What ChangeHistory needs from the connection manager (ConnectionManager satisfies it). */
@@ -89,8 +88,8 @@ function normalize(s: Partial<ChangeHistorySettings>): ChangeHistorySettings {
   }
 }
 
-const toBlob = (d: Doc | null | undefined): Uint8Array | null => (d ? serialize(d) : null)
-export const fromBlob = (b: unknown): Doc | null => (b instanceof Uint8Array ? (deserialize(b, RAW) as Doc) : null)
+const toBlob = (d: Doc | null | undefined): Uint8Array | null => (d ? imageBytes(d) : null)
+export const fromBlob = (b: unknown): Doc | null => (b instanceof Uint8Array ? readExact(b) : null)
 
 type Row = Record<string, SQLInputValue>
 
@@ -260,6 +259,7 @@ export class ChangeHistory implements ChangeRecorders {
     const id = randomUUID()
     const max = cap ?? this.cfg.maxDocsPerOp
     let used = 0
+    let recorded = 0
     let truncated = false
     const write = (rows: { op: ChangeOp; docId: string; before: Uint8Array | null; after: Uint8Array | null; label?: string }[]): void => {
       if (!rows.length) return
@@ -293,6 +293,9 @@ export class ChangeHistory implements ChangeRecorders {
       get truncated() {
         return truncated
       },
+      get recorded() {
+        return recorded
+      },
       add: (entries: ChangeEntry[]) => {
         if (!entries.length) return
         const room = Math.max(0, max - used)
@@ -310,6 +313,7 @@ export class ChangeHistory implements ChangeRecorders {
               after: toBlob(e.after)
             }))
           )
+          recorded += entries.length
         } catch (e) {
           this.fail(`could not record changes of ${db}.${coll}`, e)
         }

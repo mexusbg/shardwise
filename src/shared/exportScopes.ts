@@ -1,4 +1,4 @@
-import type { Doc, ExportRequest } from './api'
+import type { Doc, ExportRequest, QueryHint } from './api'
 import { idsFilter } from './updateDocuments'
 
 /** Which documents "Export…" from a collection tab writes. */
@@ -17,7 +17,7 @@ export interface ExportScope {
 
 export interface ScopeInput {
   /** The tab's last run query; undefined before the first run. */
-  applied?: { filter: Doc; projection: Doc | null; sort: Doc | null; skip: number; limit: number; collation: Doc | null }
+  applied?: { filter: Doc; projection: Doc | null; sort: Doc | null; skip: number; limit: number; collation: Doc | null; hint?: QueryHint | null }
   /** Documents of the current page. */
   docs: Doc[]
   /** Selected row indexes into `docs`. */
@@ -39,6 +39,8 @@ export function exportScopes(s: ScopeInput): ExportScope[] {
   const a = s.applied
   const all: ExportScope = { id: 'all', label: 'Whole collection', count: null }
   if (!a) return [all]
+  // Only for the query itself: the page and the selection are read by _id, where another index would only be slower.
+  const hint = a.hint ? { hint: a.hint } : {}
   const view = { projection: a.projection, sort: a.sort, collation: a.collation }
 
   const pageIds = idsOf(s.docs)
@@ -46,7 +48,7 @@ export function exportScopes(s: ScopeInput): ExportScope[] {
   if (!s.docs.length) page.disabled = 'This page has no documents'
   else if (pageIds.length === s.docs.length) page.query = { filter: idsFilter(pageIds), ...view }
   // Documents without _id (a projection that hides it): the same window of the query instead.
-  else page.query = { filter: a.filter, ...view, skip: a.skip + s.page * s.pageSize, limit: s.docs.length }
+  else page.query = { filter: a.filter, ...view, ...hint, skip: a.skip + s.page * s.pageSize, limit: s.docs.length }
 
   const picked = s.selection.map((i) => s.docs[i]).filter((d): d is Doc => !!d)
   const selIds = idsOf(picked)
@@ -55,5 +57,5 @@ export function exportScopes(s: ScopeInput): ExportScope[] {
   else if (selIds.length !== picked.length) selected.disabled = 'The selected documents have no _id in this view'
   else selected.query = { filter: idsFilter(selIds), ...view }
 
-  return [{ id: 'query', label: 'Query result', count: s.count, query: { filter: a.filter, ...view, skip: a.skip, limit: a.limit } }, page, selected, all]
+  return [{ id: 'query', label: 'Query result', count: s.count, query: { filter: a.filter, ...view, ...hint, skip: a.skip, limit: a.limit } }, page, selected, all]
 }

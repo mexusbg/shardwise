@@ -59,10 +59,11 @@ function describe(t: TaskInfo): string {
       return `${files} → ${r.db || 'databases as in the dump'}${coll ? `.${coll}` : ''}${r.dropFirst ? ' · drop first' : r.clearFirst ? ' · delete documents first' : ''}`
     }
     case 'compareSync': {
-      const { compare: c, sync, dryRun } = t.request
+      const { compare: c, sync, dryRun, set } = t.request
+      const name = (s: { db: string; coll: string }): string => (set ? `${s.db} (${set.pairs ? `${set.pairs.length} collection${set.pairs.length === 1 ? '' : 's'}` : 'all collections'})` : `${s.db}.${s.coll}`)
       const s2t = sync.direction === 'sourceToTarget'
-      const actions = [sync.insertMissing && 'insert', sync.overwrite !== 'none' && 'overwrite', sync.deleteExtra && 'delete'].filter(Boolean).join(' + ')
-      return `${c.source.db}.${c.source.coll} ${s2t ? '→' : '←'} ${c.target.db}.${c.target.coll} · ${dryRun ? 'dry run' : actions || 'compare only'}`
+      const actions = [sync.insertMissing && 'insert', sync.overwrite !== 'none' && 'overwrite', sync.deleteExtra && (sync.emptySource ? 'delete, also from an empty source' : 'delete')].filter(Boolean).join(' + ')
+      return `${name(c.source)} ${s2t ? '→' : '←'} ${name(c.target)} · ${dryRun ? 'dry run' : actions || 'compare only'}`
     }
     case 'sqlExport': {
       const r = t.request

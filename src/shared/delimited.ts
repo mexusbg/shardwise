@@ -29,12 +29,16 @@ export interface DelimitedOptions {
   quoteEmpty?: boolean
   /** Write line breaks, tabs and backslashes inside texts as \n, \r, \t and \\. */
   escapeControl?: boolean
-  /** An apostrophe before texts a spreadsheet would run as a formula. Changes those texts. */
+  /** An apostrophe before texts and column names a spreadsheet would run as a formula. Changes those texts. */
   guardFormulas?: boolean
 }
 
-/** Tab-separated rows as Excel and other spreadsheets paste them. */
-export const SPREADSHEET_CLIPBOARD: DelimitedOptions = { delimiter: '\t', recordSeparator: '\r\n', header: true }
+/** Tab-separated rows as Excel and other spreadsheets paste them, without formulas from the data. */
+export const SPREADSHEET_CLIPBOARD: DelimitedOptions = { delimiter: '\t', recordSeparator: '\r\n', header: true, guardFormulas: true }
+
+/** What a spreadsheet takes for the beginning of a formula, also in its full-width form; a signed number is none. */
+const FORMULA = /^[=+\-@\t\r\n\uff1d\uff0b\uff0d\uff20]/
+const SIGNED_NUMBER = /^[-+](?:\d+(?:[.,]\d+)*|[.,]\d+)(?:[eE][-+]?\d+)?$/
 
 /** Normalise a delimiter option (`\t`, `tab`). */
 export function normDelimiter(d: string | undefined): string {
@@ -98,10 +102,10 @@ export function rowWriter(o: DelimitedOptions, notes?: LossNotes): { row(values:
     t = t.replaceAll(quote, esc + quote)
     return `${quote}${t}${quote}`
   }
-  const text = (s: string, isText: boolean): string => {
+  const text = (s: string, kind: 'text' | 'name' | 'other'): string => {
     let t = s
     if (o.escapeControl) t = t.replace(/[\\\n\r\t]/g, (c) => (c === '\\' ? '\\\\' : c === '\n' ? '\\n' : c === '\r' ? '\\r' : '\\t'))
-    if (isText && o.guardFormulas && /^[=+\-@\t\r]/.test(t)) {
+    if (kind !== 'other' && o.guardFormulas && FORMULA.test(t) && !SIGNED_NUMBER.test(t)) {
       notes?.add('formulaGuard')
       t = `'${t}`
     }
@@ -110,7 +114,7 @@ export function rowWriter(o: DelimitedOptions, notes?: LossNotes): { row(values:
       if (needs) notes?.add('noQualifier')
       return t
     }
-    return o.quoteAll || needs || (isText && nullText !== '' && t === nullText) ? wrap(t) : t
+    return o.quoteAll || needs || (kind === 'text' && nullText !== '' && t === nullText) ? wrap(t) : t
   }
   const cell = ({ found, value }: { found: boolean; value?: unknown }): string => {
     if (!found) return ''
@@ -123,7 +127,7 @@ export function rowWriter(o: DelimitedOptions, notes?: LossNotes): { row(values:
       notes?.add('emptyCells')
       return ''
     }
-    return text(csvCell(value, notes), typeof value === 'string')
+    return text(csvCell(value, notes), typeof value === 'string' ? 'text' : 'other')
   }
   const line = (cells: string[]): string => {
     // A row of one empty cell would be an empty line, which readers skip.
@@ -132,7 +136,7 @@ export function rowWriter(o: DelimitedOptions, notes?: LossNotes): { row(values:
   }
   return {
     row: (values) => line(values.map(cell)),
-    header: (fields) => line(fields.map((f) => text(o.headerNames?.[f] || f, false)))
+    header: (fields) => line(fields.map((f) => text(o.headerNames?.[f] || f, 'name')))
   }
 }
 

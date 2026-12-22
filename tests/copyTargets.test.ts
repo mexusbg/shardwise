@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { CopyConflict, CopyTargetInfo } from '@shared/copyApi'
-import { collNameProblem, conflictProblem, dbNameProblem, documentsLost, freeName, impactOf, wholeNumber } from '@shared/copyTargets'
+import { collNameProblem, conflictProblem, dbNameProblem, documentsLost, freeName, impactOf, targetInfos, wholeNumber } from '@shared/copyTargets'
 import type { PlannedCopy } from '@shared/copyTargets'
 
 const row = (conflict: CopyConflict, o: Partial<PlannedCopy> = {}): PlannedCopy => ({ target: 'c', type: 'collection', count: 100, conflict, ...o })
-const has = (o: Partial<CopyTargetInfo> = {}): Record<string, CopyTargetInfo> => ({ c: { type: 'collection', count: 1500, ...o } })
+const has = (o: Partial<CopyTargetInfo> = {}): Map<string, CopyTargetInfo> => new Map([['c', { type: 'collection', count: 1500, ...o }]])
 const text = (r: PlannedCopy, i: Partial<CopyTargetInfo> = {}): string | undefined => impactOf([r], has(i))[0]?.text
 
 describe('what a copy does to existing collections', () => {
@@ -28,7 +28,7 @@ describe('what a copy does to existing collections', () => {
   })
 
   it('adds up what is lost', () => {
-    const found = { a: { type: 'collection' as const, count: 5 }, b: { type: 'collection' as const, count: 7 }, c: { type: 'collection' as const, count: -1 } }
+    const found = targetInfos({ found: [5, 7, -1].map((count, i) => ({ name: 'abc'[i], type: 'collection', count })) })
     expect(documentsLost(impactOf([row('drop', { target: 'a' }), row('empty', { target: 'b' }), row('replace')], found))).toBe(12)
     expect(documentsLost(impactOf([row('drop', { target: 'a' }), row('drop')], found))).toBeNull()
   })
@@ -38,8 +38,8 @@ describe('what a copy does to existing collections', () => {
     expect(conflictProblem(row('merge'), view)).toMatch(/is a view/)
     expect(conflictProblem(row('drop'), view)).toBeNull()
     expect(conflictProblem(row('merge', { type: 'view' }), view)).toBeNull()
-    expect(conflictProblem(row('empty'), has().c, false)).toMatch(/Turn on "Documents"/)
-    expect(conflictProblem(row('drop'), { ...has().c, shardKey: '?' })).toMatch(/shard key cannot be read/)
+    expect(conflictProblem(row('empty'), has().get('c'), false)).toMatch(/Turn on "Documents"/)
+    expect(conflictProblem(row('drop'), { ...has().get('c')!, shardKey: '?' })).toMatch(/shard key cannot be read/)
     expect(conflictProblem(row('merge'), undefined)).toBeNull()
   })
 })

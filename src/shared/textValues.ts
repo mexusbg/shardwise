@@ -154,13 +154,16 @@ function parseUuid(s: string): Binary {
   return new UUID(`${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`).toBinary()
 }
 
+/** Could be an IP address, a version or a phone number: only the decimal comma shows that this is a grouped number. */
+const GROUPED_ONLY = /^[^,]*[.\u00a0\u202f ][^,]*$/
+
 /**
  * Auto-detected value of a text cell: number, boolean, date, JSON object / array, else the text. Text that would
  * change on the way (leading zeros, a plus sign, more digits than a number holds) stays text.
  */
 export function autoValue(s: string, o: TextValueOptions = {}): unknown {
   const t = s.trim()
-  const n = normalNumber(t, o)
+  const n = o.decimalComma && GROUPED_ONLY.test(t) ? null : normalNumber(t, o)
   if (n !== null && PLAIN_NUMBER.test(n)) {
     const v = smallestNumber(n)
     if (v._bsontype !== 'Double') return v

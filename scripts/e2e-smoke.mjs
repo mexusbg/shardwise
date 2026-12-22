@@ -565,7 +565,7 @@ try {
   await win.keyboard.press('End')
   await win.keyboard.press('Enter')
   // UUID() and BinData() are built with Node's Buffer by the shell parser, which the window lacks.
-  await win.keyboard.insertText("vip: true, uid: UUID('0e0c6a4e-5b8f-4c1a-9a3e-2f6d7b8c9d01'), avatar: BinData(0, 'SGVsbG8='),")
+  await win.keyboard.insertText("checked: true, uid: UUID('0e0c6a4e-5b8f-4c1a-9a3e-2f6d7b8c9d01'), avatar: BinData(0, 'SGVsbG8='),")
   // Numbers are plain in the editor (age: 18, score: 0) and keep their BSON types when saved.
   const editorText = await win.locator('.modal .cm-content').innerText()
   const plainInEditor = !/NumberInt|NumberLong\('\d{1,15}'\)|Double\(/.test(editorText) && /age: \d+/.test(editorText)
@@ -596,11 +596,11 @@ try {
     await win.locator('.qtab:visible .grid tbody tr').first().locator('td.rownum').click({ button: 'right' })
     await win.locator('.ctx-item', { hasText: 'Edit as JSON' }).click()
     await win.waitForSelector('.modal .cm-editor')
-    await win.locator('.modal .cm-content').click()
-    // The last value of a key wins: a line before the closing brace changes the email.
-    await win.keyboard.press('Control+End')
+    // The line is replaced: the editor refuses a field that is written twice.
+    await win.locator('.modal .cm-line', { hasText: 'email:' }).first().click()
     await win.keyboard.press('Home')
-    await win.keyboard.insertText(", email: 'changed@example.com'\n")
+    await win.keyboard.press('Shift+End')
+    await win.keyboard.insertText("email: 'changed@example.com',")
     await win.locator('.modal .btn.primary', { hasText: 'Update' }).click()
     await win.waitForTimeout(800)
     const saveError = (await win.locator('.modal').count()) ? ((await win.locator('.modal').innerText()).match(/[^\n]*(Buffer|Error|error)[^\n]*/)?.[0] ?? 'dialog still open') : ''

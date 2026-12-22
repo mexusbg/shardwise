@@ -6,6 +6,7 @@ import type { Job } from '../sql/job'
 import { collectionInfo, createWith, optionsLeftBehind, tryCreate } from './collections'
 import type { SourceInfo } from './collections'
 import { isAccessError, reason } from './errors'
+import { stopped } from './resume'
 import { isMongos, keyText, readSharding, restoreZones, shardLike } from './sharding'
 import type { Sharding } from './sharding'
 
@@ -25,6 +26,13 @@ export interface TargetRequest {
   type: SourceInfo['type']
   /** Fails when the source cannot be read; asked before anything is deleted. */
   readable: () => Promise<unknown>
+  /**
+   * Throws when the source is not the collection it was when the copy was planned: it would be read as empty. Asked
+   * again right before anything is deleted; the copy may have waited for long.
+   */
+  sourceThere: () => Promise<void>
+  /** Aborted when the job was cancelled or another collection ended it: nothing is deleted any more. */
+  stop: AbortSignal
 }
 
 export interface PreparedTarget {
@@ -59,6 +67,13 @@ export async function prepareTarget(t: TargetRequest): Promise<PreparedTarget> {
   if (existing?.type === 'view' && conflict !== 'drop') throw new CollectionFailed(`${label} is a view; it cannot receive documents`)
   // Free when the copy was started; nobody agreed to add to it.
   if (existing && conflict === 'abort') throw new CollectionFailed(`${label} exists by now; it was created by something else`)
+  /** The last thing before a deletion. */
+  const mayDelete = async (kept: string): Promise<void> => {
+    await t.sourceThere().catch((e) => {
+      throw e instanceof CollectionFailed ? e : new Error(`Cannot read the source, ${kept}: ${reason(e)}`)
+    })
+    if (t.stop.aborted) throw stopped(t.stop)
+  }
   let { options } = t
   let sharding: Sharding | null = null
   if (existing && conflict === 'drop') {
@@ -82,6 +97,7 @@ export async function prepareTarget(t: TargetRequest): Promise<PreparedTarget> {
       throw refusal(`Cannot create ${label} on the target, so ${kept}`, e)
     }
     const lost = await estimate(db.collection(name))
+    await mayDelete(kept)
     try {
       await db.collection(name).drop()
     } catch (e) {
@@ -131,6 +147,7 @@ export async function prepareTarget(t: TargetRequest): Promise<PreparedTarget> {
       throw new Error(`Cannot read the source, the target was not emptied: ${reason(e)}`)
     })
     job.update({ message: `Emptying ${label}…` })
+    await mayDelete('the target was not emptied')
     try {
       const { deletedCount } = await target.deleteMany({})
       job.addLog(`Emptied ${label} (${plural(deletedCount, 'document')} deleted); its indexes and options stay`)

@@ -1,14 +1,14 @@
-import { parseFilter, parseProject, parseSort, toJSString } from 'mongodb-query-parser'
-import { withNodeBuffer } from '@shared/parserBuffer'
+import { parseFilter, parseProject, parseSort } from 'mongodb-query-parser'
 import type { Doc } from '@shared/api'
+import { readShell, writeShell } from '@shared/shellSyntax'
 import { CollationError, parseCollationText } from '@shared/collation'
 
 /** Shell-syntax text for the query bar; short values stay on one line. */
 export function formatQuery(v: unknown): string {
   if (v == null) return ''
-  const flat = toJSString(v as object, 0) ?? ''
+  const flat = writeShell(v)
   if (flat.length <= 90) return spaced(flat)
-  return toJSString(v as object, 2) ?? flat
+  return writeShell(v, 2)
 }
 
 /** Add breathing room to compact output: `{a:1}` → `{ a: 1 }`. Strings are left untouched. */
@@ -43,7 +43,7 @@ export interface ParsedQuery {
 
 export class QueryTextError extends Error {
   constructor(
-    public part: 'query' | 'projection' | 'sort' | 'collation',
+    public part: 'query' | 'projection' | 'sort' | 'collation' | 'hint',
     message: string
   ) {
     super(message)
@@ -55,20 +55,20 @@ const clean = (m: string): string => m.replace(/\s+in\s*\([\s\S]*\)\s*$/, '').tr
 export function parseQueryParts(query: string, projection: string, sort: string): ParsedQuery {
   let filter: Doc
   try {
-    filter = query.trim() ? (withNodeBuffer(() => parseFilter(query)) as Doc) : {}
+    filter = query.trim() ? (readShell(query, parseFilter) as Doc) : {}
   } catch (e) {
     throw new QueryTextError('query', clean((e as Error).message))
   }
   if (filter === null || typeof filter !== 'object' || Array.isArray(filter)) throw new QueryTextError('query', 'Query must be an object')
   let proj: Doc | null = null
   try {
-    proj = projection.trim() ? (withNodeBuffer(() => parseProject(projection)) as Doc) : null
+    proj = projection.trim() ? (readShell(projection, parseProject) as Doc) : null
   } catch (e) {
     throw new QueryTextError('projection', clean((e as Error).message))
   }
   let srt: Doc | null = null
   try {
-    srt = sort.trim() ? (withNodeBuffer(() => parseSort(sort)) as Doc) : null
+    srt = sort.trim() ? (readShell(sort, parseSort) as Doc) : null
   } catch (e) {
     throw new QueryTextError('sort', clean((e as Error).message))
   }
@@ -88,8 +88,7 @@ export function parseCollationPart(text: string): Doc | null {
 export function tryParse(kind: 'query' | 'projection' | 'sort', text: string): Doc | null | undefined {
   try {
     if (!text.trim()) return kind === 'query' ? {} : null
-    const v = withNodeBuffer(() => (kind === 'query' ? parseFilter(text) : kind === 'projection' ? parseProject(text) : parseSort(text)))
-    return v as Doc | null
+    return readShell(text, kind === 'query' ? parseFilter : kind === 'projection' ? parseProject : parseSort) as Doc | null
   } catch {
     return undefined
   }

@@ -1,3 +1,4 @@
+import { hintText } from '@shared/hint'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { JSON_FLAVOR_LABELS } from '@shared/api'
@@ -38,6 +39,7 @@ function QueryBox({ q, pipeline }: { q?: ExportRequest['query']; pipeline?: Expo
   if (hasKeys(q?.sort)) rows.push(['sort', shellText(q!.sort)])
   if (q?.skip) rows.push(['skip', String(q.skip)])
   if (q?.limit) rows.push(['limit', String(q.limit)])
+  if (q?.hint) rows.push(['index hint', hintText(q.hint)])
   const collation = q?.collation ?? pipeline?.collation
   if (hasKeys(collation)) rows.push(['collation', shellText(collation)])
   return (
