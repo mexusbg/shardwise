@@ -13,7 +13,7 @@ import { compareApi } from './compareClient'
 import { Choice, confirmWrite, count, fmt, keyText, Ns, valueText } from './parts'
 
 /** What is synced: one comparison (with ticked documents, if any) or chosen pairs of a set. */
-type Job = { kind: 'one'; summary: CompareSummary; ticked: Selections } | { kind: 'set'; set: CompareSetSummary; rows: ComparePairRow[] }
+type Job = { kind: 'one'; summary: CompareSummary; ticked: Selections; /** Ticks that a change of the filter took away. */ dropped: number } | { kind: 'set'; set: CompareSetSummary; rows: ComparePairRow[] }
 
 const total = (plans: SyncPlan[], k: 'inserts' | 'updates' | 'deletes' | 'leftAlone'): number => plans.reduce((n, p) => n + p[k], 0)
 
@@ -217,6 +217,11 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
       }
     >
       <fieldset className="cmp-sync" disabled={busy}>
+        {job.kind === 'one' && job.dropped > 0 && (
+          <div className="notice">
+            {fmt(job.dropped)} document{job.dropped === 1 ? ' is' : 's are'} no longer ticked, because the filter of the list was changed. {scope === 'ticked' ? 'Only what is still ticked is synced.' : 'This sync is for all differences.'}
+          </div>
+        )}
         {ticked > 0 && (
           <Choice
             label="What to sync"
@@ -310,5 +315,5 @@ function SyncBody({ job, close }: { job: Job; close: (jobId: string | null) => v
 }
 
 /** Choose direction and actions, look at a dry run, confirm, start. Resolves with the sync job id. */
-export const openSyncDialog = (summary: CompareSummary, ticked: Selections = {}): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'one', summary, ticked }} close={close} />)
+export const openSyncDialog = (summary: CompareSummary, ticked: Selections = {}, dropped = 0): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'one', summary, ticked, dropped }} close={close} />)
 export const openSetSyncDialog = (set: CompareSetSummary, rows: ComparePairRow[]): Promise<string | null> => openModal<string | null>((close) => <SyncBody job={{ kind: 'set', set, rows }} close={close} />)

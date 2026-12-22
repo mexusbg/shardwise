@@ -7,7 +7,7 @@ import { shellText } from '@shared/bsonValue'
 import type { ExportScope, ExportScopeId } from '@shared/exportScopes'
 import { FieldFinder } from '@shared/delimited'
 import { changesPerRun, PLACEHOLDERS } from '@shared/fileNames'
-import { EXPORT_DEFAULTS, exportRequest, insertPlaceholder, isDump, isTabular, withEnding } from '@shared/transferForm'
+import { EXPORT_DEFAULTS, exportRequest, forCollection, FOUND_FIELDS, insertPlaceholder, isDump, isTabular, withEnding } from '@shared/transferForm'
 import type { ExportForm } from '@shared/transferForm'
 import { api } from '../../lib/api'
 import { errorText, toast } from '../../state/store'
@@ -75,20 +75,20 @@ const DATE_FORMATS: [string, string][] = [
 /** Fields to write and the names of their columns. */
 function FieldsChooser(p: { f: ExportForm; set: (p: Partial<ExportForm>) => void; first?: string; several: boolean; sample: () => Promise<string[]> }): ReactElement {
   const { f, set } = p
-  const [known, setKnown] = useState<string[] | null>(null)
+  const known = f.known?.fields ?? null
   const [filter, setFilter] = useState('')
-  const [rename, setRename] = useState(false)
   const [busy, setBusy] = useState(false)
   const selected = f.fields ?? []
   const q = filter.trim().toLowerCase()
   const visible = (known ?? []).filter((x) => x.toLowerCase().includes(q))
   const choose = (s: string[]): void => set({ fields: (known ?? []).filter((x) => s.includes(x)) })
   const detect = async (): Promise<void> => {
+    if (!p.first) return
+    const of = p.first
     setBusy(true)
     try {
       const found = await p.sample()
-      setKnown(found)
-      set({ fields: found })
+      set({ known: { of, fields: found }, fields: found })
     } catch (e) {
       toast(`Could not sample fields: ${errorText(e)}`, 'error')
     } finally {
@@ -106,7 +106,7 @@ function FieldsChooser(p: { f: ExportForm; set: (p: Partial<ExportForm>) => void
           {known && (
             <>
               <label className="check tr-small">
-                <input type="checkbox" checked={rename} onChange={(e) => setRename(e.target.checked)} />
+                <input type="checkbox" checked={f.nameColumns} onChange={(e) => set({ nameColumns: e.target.checked })} />
                 Name the columns
               </label>
               <span className="spacer" />
@@ -115,10 +115,7 @@ function FieldsChooser(p: { f: ExportForm; set: (p: Partial<ExportForm>) => void
                 type="button"
                 className="btn ghost small"
                 title="Let the export find the fields"
-                onClick={() => {
-                  setKnown(null)
-                  set({ fields: null })
-                }}
+                onClick={() => set(FOUND_FIELDS)}
               >
                 Reset
               </button>
@@ -136,7 +133,7 @@ function FieldsChooser(p: { f: ExportForm; set: (p: Partial<ExportForm>) => void
               Look through all documents first (reads everything twice)
             </label>
           </>
-        ) : rename ? (
+        ) : f.nameColumns ? (
           <div className="list trd-names">
             {visible.map((x) => (
               <div key={x} className="list-row row">
@@ -342,6 +339,10 @@ export function ExportDialog({ o, close }: { o: ExportOpts; close: () => void })
   const collNames = all.map((c) => c.name)
   const visible = filter ? collNames.filter((n) => n.toLowerCase().includes(filter.toLowerCase())) : collNames
   const chosen = o.result ? [o.result.coll] : collNames.filter((n) => sel.includes(n))
+  const first = o.result ? o.result.title : chosen[0]
+  // Set while rendering, so that a choice made for another collection is neither shown nor sent.
+  const fitting = forCollection(f, first)
+  if (fitting !== f) setForm(fitting)
   const typeOf = (n: string): CollectionInfo['type'] | undefined => all.find((c) => c.name === n)?.type
   const whole = dump && f.dump.wholeServer
 
@@ -555,7 +556,7 @@ export function ExportDialog({ o, close }: { o: ExportOpts; close: () => void })
         )}
         {format === 'csv' && <CsvOptions f={f} set={set} />}
         {format === 'xlsx' && <ExcelOptions f={f} set={set} />}
-        {isTabular(format) && <FieldsChooser f={f} set={set} first={o.result ? o.result.title : chosen[0]} several={chosen.length > 1 || more.length > 0} sample={sample} />}
+        {isTabular(format) && <FieldsChooser f={f} set={set} first={first} several={chosen.length > 1 || more.length > 0} sample={sample} />}
         {dump && (
           <>
             <ToolsNotice t={tools} />

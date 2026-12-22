@@ -290,6 +290,8 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
   const [nsSel, setNsSel] = useState<string[] | null>(null)
   const [dbs, setDbs] = useState<string[]>([])
   const [db, setDb] = useState(o.db ?? '')
+  /** The name that was filled in from a dump: it goes with that dump. */
+  const [dbOfDump, setDbOfDump] = useState('')
   const [ownNames, setOwnNames] = useState(false)
   const [colls, setColls] = useState<{ name: string; type: string }[]>([])
   const [coll, setColl] = useState(o.collection ?? '')
@@ -367,6 +369,7 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
             if (found.length) {
               setOwnNames(found.length > 1 && !o.db)
               setDb((d) => d || found[0])
+              setDbOfDump(o.db ? '' : found[0])
             }
           },
           (e) => {
@@ -400,12 +403,22 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
     return () => clearTimeout(t)
   }, [preview, columnKey])
 
+  const chooseDb = (name: string): void => {
+    setDb(name)
+    setDbOfDump('')
+  }
+
   const useFiles = (paths: string[], as?: { format: TransferFormat; delimiter: string }): void => {
     const [first] = paths
     setClip(!!as)
     setDraft(as ? 'Clipboard' : (first ?? ''))
     setNsSel(null)
     setRename('')
+    // The same file is not read again, and its name stays right.
+    if (first !== source) {
+      if (dbOfDump && db === dbOfDump) setDb('')
+      setDbOfDump('')
+    }
     if (!first) {
       setFiles([])
       return
@@ -678,7 +691,7 @@ export function ImportDialog({ o, close }: { o: ImportOpts; close: () => void })
           <div className="trd-hint tr-indent">{nsDbs.join(', ')}</div>
         ) : (
           <Field label="Database" id={`${ids}-db`}>
-            <input id={`${ids}-db`} className="input grow" list={`${ids}-dbs`} value={db} placeholder="Existing or new database" spellCheck={false} onChange={(e) => setDb(e.target.value)} />
+            <input id={`${ids}-db`} className="input grow" list={`${ids}-dbs`} value={db} placeholder="Existing or new database" spellCheck={false} onChange={(e) => chooseDb(e.target.value)} />
             <datalist id={`${ids}-dbs`}>
               {dbs.map((d) => (
                 <option key={d} value={d} />

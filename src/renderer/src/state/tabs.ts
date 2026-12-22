@@ -1,5 +1,5 @@
 import type { SavedTab } from '@shared/api'
-import { popClosed, reinsert } from '@shared/closedTabs'
+import { popClosed, reinsert, replaceClosed, waitingTabs } from '@shared/closedTabs'
 import { activate, isSplit, joinGroups, moveTab, otherSide, shownOn, sideOf, stepTab } from '@shared/tabGroups'
 import type { TabLayout, TabSide } from '@shared/tabGroups'
 import { runningWork, workOfConnection, workOfTabs } from '@shared/tabWork'
@@ -59,6 +59,9 @@ export const tabPlace = (t: AnyTab, conn: string): string => {
 // ---------------------------------------------------------------------------
 
 export const unsavedScripts = (tabs: readonly AnyTab[]): PlaygroundTab[] => tabs.filter((t): t is PlaygroundTab => t.kind === 'playground' && t.dirty)
+
+/** Would closing the window lose unsaved scripts? Counts those that wait for their connection. */
+export const unsavedWork = (): boolean => unsavedScripts(get().tabs).length > 0 || waitingTabs(get().closedTabs).some((t) => t.kind === 'playground' && t.dirty)
 
 /** Asks about scripts with unsaved edits among these tabs and saves them if wanted; false = keep everything open. */
 async function settleScripts(ids: readonly string[]): Promise<boolean> {
@@ -149,7 +152,7 @@ function openSaved(t: SavedTab, connId: string): string {
     if (get().settings.runQueryOnOpen) void runQuery(id)
     return id
   }
-  if (t.kind === 'playground') return openPlaygroundTab(connId, t.db, { code: t.code, language: t.language, filePath: t.filePath, title: t.title, dirty: t.dirty })
+  if (t.kind === 'playground') return openPlaygroundTab(connId, t.db, { code: t.code, language: t.language, filePath: t.filePath, title: t.title, dirty: t.dirty, restored: true })
   if (t.kind === 'profiler') return openProfilerTab(connId, t.db)
   // Titles of older sessions may use a tool's former name.
   return openToolTab({ kind: t.tool as ToolKind, connId, db: t.db, coll: t.coll, title: toolTitle(t.tool, t), icon: t.icon, init: t.init })
@@ -168,11 +171,19 @@ export async function connectFor(tabs: readonly SavedTab[]): Promise<Map<string,
 
 let reopening = false
 
-/** Bring back the tab(s) closed last, with their queries, at their old places. Connects again if needed. */
-export async function reopenClosedTabs(): Promise<void> {
+const tryAgain = { label: 'Try again', onClick: () => void reopenClosedTabs(true) }
+
+/** Says that tabs could not be opened, and offers another try when they wait for their connection. */
+export const toastNotRestored = (n: number, waiting: boolean): void => toast(`${n} tab${n === 1 ? '' : 's'} could not be restored (connection unavailable)`, 'error', waiting ? tryAgain : undefined)
+
+/**
+ * Bring back the tab(s) closed last, with their queries, at their old places. Connects again if needed.
+ * `waiting`: those that could not be opened before, whatever was closed since.
+ */
+export async function reopenClosedTabs(waiting = false): Promise<void> {
   if (reopening) return
-  const { batch, rest } = popClosed(get().closedTabs)
-  if (!batch) return toast('No closed tab to reopen')
+  const { batch } = popClosed(waiting ? get().closedTabs.filter((b) => b.waiting) : get().closedTabs)
+  if (!batch) return toast(waiting ? 'These tabs are open again' : 'No closed tab to reopen')
   reopening = true
   try {
     const conns = await connectFor(batch.tabs.map((t) => t.tab))
@@ -180,14 +191,14 @@ export async function reopenClosedTabs(): Promise<void> {
       const connId = conns.get(t.tab.configId)
       return connId ? [{ id: openSavedTab(t.tab, connId), index: t.index, active: i === batch.active }] : []
     })
-    if (!back.length) return toast('The connection of the closed tab is not available', 'error')
+    if (!back.length) return batch.waiting ? toastNotRestored(batch.tabs.length, true) : toast('The connection of the closed tab is not available', 'error')
     // What could not be opened stays on the list for another try.
     const left = batch.tabs.filter((t) => !conns.has(t.tab.configId))
     useStore.setState((s) => ({
-      closedTabs: left.length ? [...rest, { tabs: left, active: -1 }] : rest,
+      closedTabs: replaceClosed(s.closedTabs, batch, left),
       ...withLayout(s.tabs, activate({ ...tabLayout(s), order: reinsert(tabLayout(s).order, back) }, (back.find((b) => b.active) ?? back[back.length - 1]).id))
     }))
-    if (left.length) toast(`${left.length} tab${left.length === 1 ? '' : 's'} could not be reopened (connection unavailable)`, 'error')
+    if (left.length) toastNotRestored(left.length, !!batch.waiting)
   } catch (e) {
     toast(`Could not reopen: ${errorText(e)}`, 'error')
   } finally {

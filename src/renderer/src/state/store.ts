@@ -26,6 +26,7 @@ import { activate, addTab, removeTabs, shownOn } from '@shared/tabGroups'
 import type { TabLayout } from '@shared/tabGroups'
 import { pushClosed } from '@shared/closedTabs'
 import type { ClosedBatch } from '@shared/closedTabs'
+import { freeTitle, takenTitles } from '@shared/scriptTitles'
 import { toolTitle } from '@shared/toolNames'
 import { effectiveCollation, formatCollation } from '@shared/collation'
 import { applyDateSettings } from '../lib/datetime'
@@ -478,10 +479,11 @@ export function revealTabInTree(tabId: string | null): string | null {
   return key
 }
 
-export async function disconnect(connId: string): Promise<void> {
+/** `lost`: the connection broke, the user did not close it. */
+export async function disconnect(connId: string, lost = false): Promise<void> {
   await api.disconnect(connId).catch(() => {})
   // Its tabs can be reopened ("Reopen closed tab" connects again).
-  closeTabs(get().tabs.filter((t) => t.connId === connId).map((t) => t.id))
+  closeTabs(get().tabs.filter((t) => t.connId === connId).map((t) => t.id), lost)
   set((s) => {
     const live = { ...s.live }
     delete live[connId]
@@ -636,8 +638,11 @@ export function openCollectionTab(connId: string, db: string, coll: string, isVi
   return appendTab(tab)
 }
 
-/** Closes tabs at once, without asking about unsaved scripts (state/tabs.ts asks). They can be reopened together. */
-export function closeTabs(ids: readonly string[]): void {
+/**
+ * Closes tabs at once, without asking about unsaved scripts (state/tabs.ts asks). They can be reopened together.
+ * `lost`: nobody was asked, so unsaved scripts among them are kept until they are open again.
+ */
+export function closeTabs(ids: readonly string[], lost = false): void {
   const gone = new Set(ids)
   set((s) => {
     const closing = s.tabs.flatMap((t, index) => (gone.has(t.id) ? [{ t, index }] : []))
@@ -645,7 +650,8 @@ export function closeTabs(ids: readonly string[]): void {
     const kept = closing.filter(({ t }) => s.live[t.connId])
     const batch: ClosedBatch = {
       tabs: kept.map(({ t, index }) => ({ tab: saveTab(t, s.live[t.connId].configId), index })),
-      active: kept.findIndex(({ t }) => t.id === s.activeTab)
+      active: kept.findIndex(({ t }) => t.id === s.activeTab),
+      ...(lost && kept.some(({ t }) => t.kind === 'playground' && t.dirty) ? { waiting: true as const } : {})
     }
     return { ...withLayout(s.tabs, removeTabs(tabLayout(s), ids)), closedTabs: pushClosed(s.closedTabs, batch) }
   })
@@ -707,14 +713,21 @@ const PLAYGROUND_STARTER = [
 ].join('\n')
 
 let playgroundSeq = 0
-export function openPlaygroundTab(connId: string, db: string, init?: { code?: string; language?: PlaygroundLanguage; filePath?: string; title?: string; dirty?: boolean }): string {
+/** `restored`: the tab was open before and keeps its title, by which its draft is kept. */
+export function openPlaygroundTab(connId: string, db: string, init?: { code?: string; language?: PlaygroundLanguage; filePath?: string; title?: string; dirty?: boolean; restored?: boolean }): string {
   const id = `tab${++tabSeq}`
+  const s = get()
+  const open = s.tabs.flatMap((t) => (t.kind === 'playground' && !t.filePath ? [t.title] : []))
+  const taken = init?.restored ? new Set(open) : takenTitles(open, s.closedTabs, s.pendingSession)
+  let title = init?.title ?? `Playground ${++playgroundSeq}`
+  while (init?.title === undefined && taken.has(title)) title = `Playground ${++playgroundSeq}`
+  if (!init?.filePath) title = freeTitle(title, taken)
   const tab: PlaygroundTab = {
     kind: 'playground',
     id,
     connId,
     db,
-    title: init?.title ?? `Playground ${++playgroundSeq}`,
+    title,
     code: init?.code ?? PLAYGROUND_STARTER,
     language: init?.language ?? 'javascript',
     filePath: init?.filePath,

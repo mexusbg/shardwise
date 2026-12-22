@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { afterFilter, isTicked, NONE, pickOf, tick, tickAll, tickedCount, totalTicked } from '@shared/compareSelection'
+import { afterFilter, filterChanged, isTicked, NONE, NO_TICKS, retick, pickOf, tick, tickAll, tickedCount, totalTicked } from '@shared/compareSelection'
 import { baseOf, chosenPairs, NEW_SETUP, optionsText, parseRename, setupProblem, splitPaths, suggestPairs } from '@shared/compareSetup'
 
 describe('comparison form', () => {
@@ -73,5 +73,19 @@ describe('ticked documents', () => {
     expect(pickOf({ different: s })).toEqual({ different: { filter: { field: 'a' }, except: [7] } })
     expect(afterFilter(s)).toBe(NONE)
     expect(tick(tickAll({}, 2), [0, 1], false)).toBe(NONE)
+  })
+
+  it('drops ticks only in the list whose filter changed, and remembers how many', () => {
+    const some = tick(NONE, [1, 2], true)
+    const start = retick(retick(NO_TICKS, 'different', tickAll({ field: 'price' }, 1200)), 'onlySource', some)
+    // Another list is filtered: nothing happens to this one.
+    expect(filterChanged(start, 'onlyTarget')).toBe(start)
+    expect(filterChanged(start, 'onlySource')).toBe(start)
+    const t = filterChanged(start, 'different')
+    expect(t).toEqual({ ticked: { different: NONE, onlySource: some }, dropped: { different: 1200 } })
+    // A second change has nothing more to drop; new ticks in that list end the matter.
+    expect(filterChanged(t, 'different')).toBe(t)
+    expect(retick(t, 'different', some).dropped).toEqual({})
+    expect(retick(t, 'onlySource', NONE).dropped).toEqual({ different: 1200 })
   })
 })

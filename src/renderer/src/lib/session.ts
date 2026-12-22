@@ -1,9 +1,10 @@
 import type { SavedSession, SavedTab } from '@shared/api'
+import { pushClosed, waitingTabs } from '@shared/closedTabs'
 import { activate, otherSide, shownOn, sideOf } from '@shared/tabGroups'
 import { api } from './api'
 import { saveTab } from '../state/savedTabs'
-import { tabLayout, toast, useStore, withLayout } from '../state/store'
-import { connectFor, openSavedTab } from '../state/tabs'
+import { tabLayout, useStore, withLayout } from '../state/store'
+import { connectFor, openSavedTab, toastNotRestored } from '../state/tabs'
 
 const SAVE_DELAY_MS = 1500
 
@@ -18,6 +19,8 @@ function snapshot(): SavedSession {
     out.push(saveTab(t, configId))
     ids.push(t.id)
   }
+  // Tabs that wait for their connection come last, so that the numbers below fit the open ones.
+  out.push(...waitingTabs(s.closedTabs).filter((t) => s.connections.some((c) => c.id === t.configId)))
   const l = tabLayout(s)
   const right = ids.flatMap((id, i) => (l.right.includes(id) ? [i] : []))
   const split = right.length > 0 && right.length < ids.length
@@ -27,10 +30,13 @@ function snapshot(): SavedSession {
 
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastJson = ''
+/** Tabs are being restored, which can take long: until then the file is the only place that has them all. */
+let restoring = false
 
 function scheduleSave(): void {
   clearTimeout(timer)
   timer = setTimeout(() => {
+    if (restoring) return
     const s = snapshot()
     const json = JSON.stringify({ ...s, savedAt: 0 })
     // Don't overwrite a saved session with an empty one before the user decided whether to restore it.
@@ -43,13 +49,23 @@ function scheduleSave(): void {
 /** Start persisting the tab list (call once after the initial load). */
 export function trackSession(): () => void {
   const unsub = useStore.subscribe((state, prev) => {
-    if (state.tabs !== prev.tabs || state.activeTab !== prev.activeTab || state.rightTabs !== prev.rightTabs) scheduleSave()
+    if (state.tabs !== prev.tabs || state.activeTab !== prev.activeTab || state.rightTabs !== prev.rightTabs || state.closedTabs !== prev.closedTabs) scheduleSave()
   })
   return unsub
 }
 
 /** Reconnect the saved connections and reopen the tabs. */
 export async function restoreSession(session: SavedSession): Promise<void> {
+  restoring = true
+  try {
+    await openSession(session)
+  } finally {
+    restoring = false
+    scheduleSave()
+  }
+}
+
+async function openSession(session: SavedSession): Promise<void> {
   useStore.setState({ pendingSession: null })
   const conns = await connectFor(session.tabs)
   const opened = session.tabs.map((t) => {
@@ -65,7 +81,13 @@ export async function restoreSession(session: SavedSession): Promise<void> {
     return withLayout(s.tabs, l)
   })
   const missing = opened.filter((id) => !id).length
-  if (missing) toast(`${missing} tab${missing === 1 ? '' : 's'} could not be restored (connection unavailable)`, 'error')
+  if (!missing) return
+  // Tabs of deleted connections can never be opened again.
+  const { connections } = useStore.getState()
+  const left = session.tabs.flatMap((tab, index) => (!opened[index] && connections.some((c) => c.id === tab.configId) ? [{ tab, index }] : []))
+  const active = left.findIndex((t) => t.index === session.active)
+  useStore.setState((s) => ({ closedTabs: pushClosed(s.closedTabs, { tabs: left, active, waiting: true }) }))
+  toastNotRestored(missing, left.length > 0)
 }
 
 /** Decide what to do with the previous session at startup. */
