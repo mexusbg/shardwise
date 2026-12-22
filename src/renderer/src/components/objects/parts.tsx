@@ -78,6 +78,31 @@ export function FormSection({ title, hint, children }: { title: string; hint?: R
   )
 }
 
+/** Header bar of a tool: what it is about, then its controls. */
+export function ToolHead({ icon, title, children }: { icon: string; title: string; children?: ReactNode }): ReactElement {
+  return (
+    <div className="obj-head">
+      <Icon name={icon} size={16} className="obj-head-icon" />
+      <b className="ellipsis" title={title}>
+        {title}
+      </b>
+      {children}
+    </div>
+  )
+}
+
+/** Column header that sorts the table. */
+export function SortHead({ label, title, num, dir, onSort }: { label: string; title?: string; num?: boolean; dir: 'asc' | 'desc' | null; onSort: () => void }): ReactElement {
+  return (
+    <th className={num ? 'num' : undefined} aria-sort={dir ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button className="obj-sort" title={title || undefined} onClick={onSort}>
+        {label}
+        {dir && <Icon name={dir === 'asc' ? 'chevronUp' : 'chevronDown'} size={11} />}
+      </button>
+    </th>
+  )
+}
+
 /** What a view shows when it has nothing (yet). */
 export function Empty({ icon, title, children }: { icon: string; title: string; children?: ReactNode }): ReactElement {
   return (

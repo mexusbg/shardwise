@@ -1,9 +1,14 @@
 import type { Doc } from './api'
+import type { CollStats } from './collStats'
 import type { IndexUsageReport } from './indexAdvice'
 import type { DuplicateReport, IndexEditRequest, IndexEditResult, KeyPairs, SavedIndex, WantedIndex } from './indexEdit'
 
 /** Indexes, collections and other database objects. Implemented by src/main/objects/service.ts. */
 export interface ObjectsApi {
+  // --- Collections ---
+  /** Sizes and counts; what cannot be read is left out with a reason. */
+  collectionStats(connId: string, db: string, coll: string): CollStats
+
   // --- Indexes ---
   /** Use of the indexes counted by every member that can be reached (see IndexUsageReport). */
   indexUsage(connId: string, db: string, coll: string): IndexUsageReport

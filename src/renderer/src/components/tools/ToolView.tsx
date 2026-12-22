@@ -16,6 +16,7 @@ import { TasksView } from '../tasks/TasksView'
 import { GridFsView } from '../gridfs/GridFsView'
 import { SearchView } from '../search/SearchView'
 import { ServerStatusView } from '../server/ServerStatusView'
+import { CollStatsView } from '../objects/CollStatsView'
 import { ValidationView } from '../server/ValidationView'
 
 /** Renders a phase 2 tool tab. */
@@ -53,6 +54,8 @@ export function ToolView({ tab }: { tab: ToolTab }): ReactElement {
       return <SearchView tab={tab} />
     case 'server':
       return <ServerStatusView tab={tab} />
+    case 'collstats':
+      return <CollStatsView tab={tab} />
     case 'validation':
       return <ValidationView tab={tab} />
   }

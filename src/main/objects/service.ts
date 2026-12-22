@@ -1,5 +1,6 @@
 import type { ObjectsApi } from '@shared/objectsApi'
 import type { ConnectionManager } from '../mongo/manager'
+import { collectionStats } from '../mongo/collStats'
 import { createWanted, editIndex, findDuplicates } from '../mongo/indexEdit'
 import type { DroppedIndexes } from '../mongo/indexEdit'
 import { indexUsageReport } from '../mongo/indexes'
@@ -27,6 +28,7 @@ export class Objects {
   handlers(): Handlers {
     const { mgr, safety } = this
     return {
+      collectionStats: (connId, db, coll) => collectionStats(mgr.get(connId), db, coll),
       indexUsage: (connId, db, coll) => indexUsageReport(mgr.get(connId), db, coll, memberReader(mgr.config(connId))),
       indexCreate: (connId, db, coll, index) => createWanted(mgr.get(connId), db, coll, index),
       indexEdit: (connId, db, coll, req) => editIndex(mgr.get(connId), db, coll, req, this.dropped(connId)),

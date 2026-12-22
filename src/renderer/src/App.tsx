@@ -143,7 +143,7 @@ function useAppCommands(): void {
 }
 
 /** Tools that only read: no read-only banner. Query tabs show their own lock. */
-const READ_TOOLS = new Set(['query', 'queries', 'schema', 'search', 'server'])
+const READ_TOOLS = new Set(['query', 'queries', 'schema', 'search', 'server', 'collstats'])
 
 function ReadOnlyBanner({ kind }: { kind: AnyTab['kind'] }): ReactElement {
   const scripted = kind === 'shell' || kind === 'playground'

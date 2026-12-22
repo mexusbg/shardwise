@@ -4,6 +4,7 @@ export const TOOL_NAMES = {
   indexes: 'Indexes',
   schema: 'Schema',
   validation: 'Validation',
+  collstats: 'Collection Statistics',
   sql: 'SQL Query',
   compare: 'Compare & Sync',
   masking: 'Data Masking',

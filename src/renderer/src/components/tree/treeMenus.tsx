@@ -180,7 +180,7 @@ export function dbMenu(connId: string, db: string): MenuItem[] {
     {
       label: 'Database tools',
       icon: 'builder',
-      submenu: [tool('history'), tool('gridfs'), tool('profiler'), tool('users'), SEPARATOR, { label: 'Open in mongosh', icon: 'terminal', onClick: () => void openInMongosh(connId, db) }]
+      submenu: [tool('collstats'), tool('history'), tool('gridfs'), tool('profiler'), tool('users'), SEPARATOR, { label: 'Open in mongosh', icon: 'terminal', onClick: () => void openInMongosh(connId, db) }]
     },
     SEPARATOR,
     { label: 'Refresh', icon: 'refresh', onClick: () => refreshCollections(connId, db) },
@@ -205,7 +205,7 @@ export function collMenu(connId: string, db: string, c: CollectionInfo): MenuIte
     {
       label: 'More tools',
       icon: 'builder',
-      submenu: [tool('validation'), tool('compare'), tool('masking'), tool('reschema'), SEPARATOR, tool('history'), tool('sql'), tool('queries')]
+      submenu: [tool('collstats'), tool('validation'), tool('compare'), tool('masking'), tool('reschema'), SEPARATOR, tool('history'), tool('sql'), tool('queries')]
     },
     SEPARATOR,
     { label: 'Create view…', icon: 'view', disabled: ro, hint: readOnlyHint(ro), onClick: () => void addView(connId, db, c.name) },
