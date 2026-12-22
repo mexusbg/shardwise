@@ -46,6 +46,7 @@ import type { TaskService } from './tasks/service'
 import { assertJobWritable } from './mongo/readOnly'
 import { assertDataStays, assertTextMayLeave, SensitiveError } from './sensitive'
 import type { DataOrigin } from '@shared/sensitive'
+import { SharedFolder, sharedHandlers } from './shared/folder'
 import { MongoshLauncher } from './mongosh'
 
 type Handlers = { [K in keyof Api]: (...args: Parameters<Api[K]>) => Promise<ReturnType<Api[K]>> | ReturnType<Api[K]> }
@@ -91,6 +92,22 @@ export function createApi(
   const migrationsApi = migrationHandlers(migrations)
   const files = gridFsHandlers(gridfs)
   const pasting = copyHandlers(copies)
+  const sharedStore = {
+    getConnection: (id: string) => store.getConnection(id),
+    saveConnection: async (c: ConnectionConfig) => {
+      const saved = await store.saveConnection(c)
+      mgr.applySaved(saved)
+      return saved
+    }
+  }
+  const shared = new SharedFolder({
+    ...sharedStore,
+    folder: async () => (await store.getSettings()).sharedFolder,
+    sensitiveName: async ({ configId, connId }) => {
+      const c = connId ? mgr.config(connId) : configId ? (await store.listConnections()).find((x) => x.id === configId) : undefined
+      return c?.sensitive ? c.name : null
+    }
+  })
   const writable = (connId: string, action: string): void => mgr.assertWritable(connId, action)
   /** Text on its way to the clipboard or a file. */
   const leaving = (origin: DataOrigin | undefined, action: string): void =>
@@ -330,6 +347,7 @@ export function createApi(
       return masks.reschemaStart(req, o)
     },
     ...aiHandlers(ai),
+    ...sharedHandlers(shared, sharedStore),
     ...tasksHandlers(tasks),
     ...pasting,
     copyStart: (req) => {

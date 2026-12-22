@@ -8,6 +8,7 @@ import type { CompareApi } from './compareApi'
 import type { MigrationApi } from './migrationApi'
 import type { MaskingApi } from './maskingApi'
 import type { AiApi, AiEvents } from './aiApi'
+import type { SharedApi } from './sharedApi'
 import type { TasksApi, TasksEvents } from './tasksApi'
 import type { ServerApi } from './serverApi'
 import type { ChangeHistoryApi, WriteOptions } from './changeHistoryApi'
@@ -95,6 +96,8 @@ export interface AppSettings {
   keepInTray: boolean
   /** Start Shardwise when the user signs in to the computer (in the tray when `keepInTray` is on). */
   startAtSignIn: boolean
+  /** Folder shared with a team (saved queries, scripts, connections); '' = off. */
+  sharedFolder: string
 
   // --- Network (Settings → Network & tools) ---
   /** Outbound proxy for MongoDB, SSH, SQL and HTTPS traffic; a connection can override it. */
@@ -753,7 +756,7 @@ export interface ToolsStatus {
   source?: 'settings' | 'bundled' | 'path' | 'downloaded'
 }
 
-export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi {
+export interface Api extends ConnectionHelpersApi, CompareApi, MigrationApi, MaskingApi, AiApi, TasksApi, ServerApi, CopyApi, GridFsApi, SearchApi, ChangeHistoryApi, SharedApi {
   // settings
   getSettings(): AppSettings
   getSession(): SavedSession | null

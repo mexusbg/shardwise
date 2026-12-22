@@ -93,6 +93,11 @@ export function assertSecretsGiven(cfg: ConnectionConfig): void {
 }
 
 /** Seed addresses of a connection (SRV: the SRV name with the default port); empty for an unparsable URI. */
+/** Tasks and MCP connect without a window: nothing leads to a server from a shared file before the user has seen it. */
+function assertConfirmed(cfg: ConnectionConfig): void {
+  if (cfg.unconfirmed) throw new Error(`"${cfg.name}" came from the shared folder. Open it once in Shardwise and confirm its servers first.`)
+}
+
 export function seedHosts(cfg: ConnectionConfig): { host: string; port: number; srv?: boolean }[] {
   let c = cfg
   if (cfg.mode === 'uri') {
@@ -301,6 +306,7 @@ export class ConnectionManager {
   }
 
   async connect(cfg: ConnectionConfig, o: ConnectOptions = {}): Promise<ConnectResult> {
+    assertConfirmed(cfg)
     const { progress = () => {}, signal } = o
     const report = (s: TestStep): void => progress({ name: s.name, state: s.ok ? 'ok' : 'failed', detail: s.detail })
     const oidc = this.oidcSession(cfg, progress, o.unattended)
@@ -349,6 +355,7 @@ export class ConnectionManager {
   }
 
   async test(cfg: ConnectionConfig, o: ConnectOptions = {}): Promise<TestResult> {
+    assertConfirmed(cfg)
     const steps: TestStep[] = []
     const step = (s: TestStep): void => void steps.push(s)
     let opened: Opened | undefined

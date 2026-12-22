@@ -146,3 +146,21 @@ describe('sensitive data', () => {
     expect(canOpenSource({ db: 'x', coll: 'c', query: { filter: {} } })).toBe(true)
   })
 })
+
+describe('shared folder', () => {
+  it('shows servers and risks of a connection, and both versions of a conflict', async () => {
+    const { ConnectionRoute } = await renderer<{ ConnectionRoute: unknown }>('components/connections/confirmShared')
+    const c = { ...newConnectionConfig(), hosts: [{ host: 'db.example', port: 27018 }], ssh: { enabled: true, host: 'jump.example', port: 22 } }
+    expect(html(h(ConnectionRoute, { config: c }))).toMatch(/db\.example:27018.*SSH server jump\.example:22.*not encrypted/s)
+    const { ConflictDialog } = await renderer<{ ConflictDialog: unknown }>('components/history/sharing')
+    const out = html(h(ConflictDialog, { c: { state: 'conflict', path: 'queries/q.json', rev: 'x', modifiedAt: new Date(0), mine: 'm', theirs: 't' }, onDone: () => {} }))
+    expect(out).toMatch(/In the folder.*Yours/s)
+    // The safe choice has the focus, not the one that replaces.
+    expect(out).toMatch(/btn primary"[^>]*>Keep theirs/)
+    const { SharedList } = await renderer<{ SharedList: unknown }>('components/history/SharedView')
+    const item = (path: string, rev: string): object => ({ kind: 'query', path, name: path, rev, modifiedAt: new Date(), query: { db: 'shop', coll: 'items', payload: { kind: 'find', query: '', projection: '', sort: '', skip: '', limit: '' } } })
+    const list = html(h(SharedList, { items: [item('a', '1'), item('b', '2'), item('c', '3')], seen: { a: '1', b: '1' }, current: null, onSelect: () => {} }))
+    expect(list.match(/qm-new/g)).toHaveLength(2)
+    expect(list).toMatch(/>changed<.*>new</s)
+  })
+})

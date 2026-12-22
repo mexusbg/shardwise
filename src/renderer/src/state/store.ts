@@ -13,6 +13,7 @@ import type {
 } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import { askSecrets } from '../components/connections/askSecrets'
+import { confirmServers } from '../components/connections/confirmShared'
 import { endAttempt, failAttempt, startAttempt, stepAttempt } from './connectProgress'
 import { saveTab } from './savedTabs'
 import { newGroup } from '@shared/vqb/types'
@@ -367,6 +368,11 @@ async function openConnection(configId: string): Promise<string | null> {
   if (existing) {
     set((s) => ({ expanded: { ...s.expanded, [existing.connId]: true }, treeSelection: existing.connId }))
     return existing.connId
+  }
+  if (cfg.unconfirmed) {
+    if (!(await confirmServers(cfg))) return null
+    await api.connectionTrust(configId)
+    await reloadConnections()
   }
   // Connections that do not save their password ask for it now (also when a session is restored).
   const secrets = await askSecrets(cfg)

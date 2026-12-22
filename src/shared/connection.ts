@@ -28,6 +28,8 @@ export interface ConnectionConfig {
   readOnly?: boolean
   /** Sensitive-data mode: values are hidden until asked for and do not leave the app (see sensitive.ts). */
   sensitive?: boolean
+  /** Came from the shared folder: the user has to agree to its servers before the first connect. */
+  unconfirmed?: boolean
   /** Which databases the tree shows (users without the listDatabases privilege). */
   databases?: VisibleDatabases
   /** Per-connection values of app preferences; a missing field means "use the global preference". */
