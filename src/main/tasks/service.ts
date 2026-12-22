@@ -5,16 +5,22 @@ import type { ConnectResult, JobProgress } from '@shared/api'
 import type { ConnectionConfig } from '@shared/connection'
 import { decodeIpc, encodeIpc } from '@shared/ipcCodec'
 import { deletesTargetData } from '@shared/copyApi'
-import { advanceSchedule, nextRunAfter, validateSchedule } from '@shared/taskSchedule'
+import { advanceSchedule, followsClock, nextRunAfter, validateSchedule } from '@shared/taskSchedule'
+import { chainLoops, isConnectionError, repeatable, taskTargets } from '@shared/taskRules'
+import { MAX_RETRIES, MAX_RETRY_PAUSE_S } from '@shared/tasksApi'
 import type { SyncRequest } from '@shared/compareApi'
 import type { CopyRequest } from '@shared/copyApi'
-import type { Task, TaskCreate, TaskInfo, TaskJob, TaskJobInput, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
+import type { ScriptRequest, Task, TaskCreate, TaskImportChoice, TaskImportPreview, TaskInfo, TaskJob, TaskJobInput, TaskRun, TaskRunStatus, TaskSettings, TasksApi, TaskTrigger } from '@shared/tasksApi'
 import type { Transfers } from '../transfer/jobs'
 import type { Comparisons } from '../compare/compare'
 import type { Migrations } from '../sql/migrations'
 import type { Masking } from '../masking/masking'
 import type { Copies } from '../copy/copy'
+import type { Playground } from '../playground/runner'
 import { jobConfigIds, toLiveJob, toSavedJob } from './convert'
+import { previewDefinitions, readDefinitions, writeDefinitions } from './definitions'
+import type { NamedConnection } from './definitions'
+import type { TaskTarget } from '@shared/taskRules'
 import type { JobWatcher } from './jobWatcher'
 import { assertJobWritable } from '../mongo/readOnly'
 
@@ -36,8 +42,9 @@ export interface TaskRunners {
   transfers: Pick<Transfers, 'startExport' | 'startImport' | 'cancel'>
   comparisons: Pick<Comparisons, 'start' | 'summary' | 'plan' | 'startSync' | 'cancel' | 'dispose'>
   migrations: Pick<Migrations, 'startToSql' | 'startFromSql' | 'cancel'>
-  masking: Pick<Masking, 'start' | 'cancel'>
+  masking: Pick<Masking, 'start' | 'reschemaStart' | 'cancel'>
   copies: Pick<Copies, 'start' | 'cancel'>
+  playground: Pick<Playground, 'run' | 'cancel'>
 }
 
 export interface TaskNotification {
@@ -56,7 +63,9 @@ export interface TaskServiceOptions {
   watcher: JobWatcher
   notify?: (n: TaskNotification) => void
   /** A task, its run state or its history changed (null: the list). */
-  emit?: (taskId: string | null) => void
+  emit?: (taskId: string | null, wrote?: TaskTarget[]) => void
+  /** Saved connections by name, for the export and import of definitions. */
+  names?: { connections(): Promise<NamedConnection[]>; sqlConnections(): Promise<NamedConnection[]> }
   tickMs?: number
 }
 
@@ -67,7 +76,11 @@ interface Active {
   cancelled: boolean
   cancelJob: (() => void) | null
   log: string[]
-  promise: Promise<void>
+  /** A job was started: the target may have been written to. */
+  began: boolean
+  /** Runs of other tasks this one set off. */
+  followers: Active[]
+  promise: Promise<TaskRunStatus>
 }
 
 class Cancelled extends Error {
@@ -88,6 +101,9 @@ export class TaskService {
   private ticking = false
   private firstTick = true
   private writing: Promise<void> = Promise.resolve()
+  private paused = false
+  /** Tasks of "Run one after another": the ones that wait, and all of them (their chains are not followed twice). */
+  private queue: { waiting: string[]; all: Set<string> } | null = null
 
   constructor(private o: TaskServiceOptions) {}
 
@@ -103,9 +119,10 @@ export class TaskService {
     if (!this.loading) {
       this.loading = (async () => {
         const p = TaskService.paths(this.o.userData)
-        const tasks = await readFile<{ tasks?: Task[] }>(p.tasks)
+        const tasks = await readFile<{ tasks?: Task[]; paused?: boolean }>(p.tasks)
         const runs = await readFile<{ runs?: Record<string, TaskRun[]> }>(p.runs)
         this.tasks = Array.isArray(tasks?.tasks) ? tasks.tasks : []
+        this.paused = tasks?.paused === true
         this.runs = runs?.runs && typeof runs.runs === 'object' ? runs.runs : {}
       })()
       // A failed read (e.g. a locked file) is retried by the next call instead of failing forever.
@@ -116,7 +133,7 @@ export class TaskService {
 
   private save(which: 'tasks' | 'runs'): Promise<void> {
     const file = TaskService.paths(this.o.userData)[which]
-    const text = encodeIpc(which === 'tasks' ? { version: 1, tasks: this.tasks } : { version: 1, runs: this.runs })
+    const text = encodeIpc(which === 'tasks' ? { version: 1, tasks: this.tasks, paused: this.paused || undefined } : { version: 1, runs: this.runs })
     // The queue survives a failed write; the caller still sees the failure (a task the user saved must not vanish silently).
     const p = this.writing.then(() => writeAtomic(file, text))
     this.writing = p.catch(() => {})
@@ -144,6 +161,7 @@ export class TaskService {
   stop(): void {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    this.queue = null
     for (const id of this.active.keys()) this.cancel(id)
   }
 
@@ -153,8 +171,8 @@ export class TaskService {
     await this.writing
   }
 
-  private changed(taskId: string | null): void {
-    this.o.emit?.(taskId)
+  private changed(taskId: string | null, wrote?: TaskTarget[]): void {
+    this.o.emit?.(taskId, wrote?.length ? wrote : undefined)
   }
 
   // -------------------------------------------------------------------------
@@ -173,7 +191,8 @@ export class TaskService {
       ...t,
       configIds: jobConfigIds(jobOf(t)),
       lastRun: this.runs[t.id]?.[0] ?? null,
-      running: a ? { runId: a.run.id, startedAt: a.run.startedAt, jobId: a.jobId, step: a.step } : null
+      running: a ? { runId: a.run.id, startedAt: a.run.startedAt, jobId: a.jobId, step: a.step } : null,
+      queued: this.queue?.waiting.includes(t.id) || undefined
     }
   }
 
@@ -182,16 +201,23 @@ export class TaskService {
     return this.tasks.map((t) => this.info(t))
   }
 
-  private checkSettings(s: TaskSettings): void {
+  private checkSettings(s: TaskSettings, id: string | null): void {
     if (!s.name.trim()) throw new Error('Enter a task name')
     const err = validateSchedule(s.schedule)
     if (err) throw new Error(err)
+    if (s.after) {
+      if (!this.tasks.some((t) => t.id === s.after)) throw new Error('The task to run after no longer exists')
+      if (id && chainLoops(id, s.after, this.tasks)) throw new Error('These tasks would start each other without end. Choose another task to run after.')
+    }
+    const r = s.retry
+    if (r && !(Number.isInteger(r.times) && r.times >= 1 && r.times <= MAX_RETRIES)) throw new Error(`Try again: enter a number from 1 to ${MAX_RETRIES}`)
+    if (r && !(r.pauseSeconds >= 1 && r.pauseSeconds <= MAX_RETRY_PAUSE_S)) throw new Error(`Pause: enter 1 to ${MAX_RETRY_PAUSE_S} seconds`)
   }
 
   async create(input: TaskCreate): Promise<TaskInfo> {
     await this.load()
     const { job, ...settings } = input
-    this.checkSettings(settings)
+    this.checkSettings(settings, null)
     if (job.kind === 'copy') assertCopyConsent(job.request)
     const saved = toSavedJob(job, (connId) => this.o.connections.config(connId).id)
     const now = new Date()
@@ -199,6 +225,7 @@ export class TaskService {
       ...settings,
       ...saved,
       name: settings.name.trim(),
+      folder: settings.folder?.trim() || undefined,
       id: randomUUID(),
       createdAt: now,
       updatedAt: now,
@@ -218,9 +245,12 @@ export class TaskService {
       schedule: patch.schedule ?? t.schedule,
       enabled: patch.enabled ?? t.enabled,
       catchUp: patch.catchUp ?? t.catchUp,
-      notify: patch.notify ?? t.notify
+      notify: patch.notify ?? t.notify,
+      folder: (patch.folder ?? t.folder)?.trim() || undefined,
+      after: patch.after === undefined ? t.after : patch.after,
+      retry: patch.retry === undefined ? t.retry : patch.retry
     }
-    this.checkSettings(next)
+    this.checkSettings(next, id)
     const reschedule = patch.schedule !== undefined || (patch.enabled !== undefined && patch.enabled !== t.enabled)
     Object.assign(t, next, { name: next.name.trim(), updatedAt: new Date() })
     if (reschedule) t.nextRunAt = t.enabled ? nextRunAfter(t.schedule, new Date()) : null
@@ -244,7 +274,9 @@ export class TaskService {
   async remove(id: string): Promise<void> {
     await this.load()
     this.cancel(id)
+    this.unqueue(id)
     this.tasks = this.tasks.filter((t) => t.id !== id)
+    for (const t of this.tasks) if (t.after === id) t.after = null
     delete this.runs[id]
     await Promise.all([this.save('tasks'), this.save('runs')])
     this.changed(null)
@@ -276,7 +308,9 @@ export class TaskService {
     try {
       await this.load()
       const now = new Date()
-      let dirty = false
+      let dirty = startup && this.followClock(now)
+      // On hold nothing moves on: what became due meanwhile is a missed run once the schedules go on.
+      if (this.paused) return
       for (const t of this.tasks) {
         if (!t.enabled || !t.nextRunAt || t.nextRunAt.getTime() > now.getTime()) continue
         const due = t.nextRunAt
@@ -311,6 +345,37 @@ export class TaskService {
     }
   }
 
+  /**
+   * "Daily at 09:00" means the time on this computer's clock. Its next run is stored as an instant, so it is worked out
+   * again on start: the computer may be in another time zone by now.
+   */
+  private followClock(now: Date): boolean {
+    let moved = false
+    for (const t of this.tasks) {
+      if (!t.enabled || !t.nextRunAt || t.nextRunAt.getTime() <= now.getTime() || !t.schedule || !followsClock(t.schedule)) continue
+      const next = nextRunAfter(t.schedule, now)
+      if (next?.getTime() === t.nextRunAt.getTime()) continue
+      t.nextRunAt = next
+      moved = true
+    }
+    return moved
+  }
+
+  async isPaused(): Promise<boolean> {
+    await this.load()
+    return this.paused
+  }
+
+  /** Puts every schedule and chain on hold; runs in progress go on, "Run now" still works. */
+  async setPaused(paused: boolean): Promise<void> {
+    await this.load()
+    if (this.paused === paused) return
+    this.paused = paused
+    await this.save('tasks')
+    this.changed(null)
+    if (!paused) void this.tick()
+  }
+
   private skip(t: Task, trigger: TaskTrigger, summary: string): void {
     const now = new Date()
     void this.record({ id: randomUUID(), taskId: t.id, trigger, status: 'skipped', startedAt: now, endedAt: now, summary, log: [] })
@@ -328,26 +393,86 @@ export class TaskService {
 
   async runNow(id: string): Promise<string> {
     await this.load()
-    return this.begin(this.find(id), 'manual').id
+    return this.begin(this.find(id), 'manual').run.id
+  }
+
+  /** One after another, each with the tasks it sets off. Resolves once the first one runs. */
+  async runMany(ids: string[], o: { stopOnError: boolean }): Promise<void> {
+    await this.load()
+    if (this.queue) throw new Error('Other tasks are already running one after another. Wait for them or cancel them.')
+    const list = [...new Set(ids)]
+    list.forEach((id) => this.find(id))
+    if (!list.length) return
+    const q = { waiting: list, all: new Set(list) }
+    this.queue = q
+    void this.drain(q, o.stopOnError)
+      .catch((e) => console.warn('Running tasks one after another failed:', (e as Error)?.message ?? e))
+      .finally(() => {
+        if (this.queue === q) this.queue = null
+        this.changed(null)
+      })
+    this.changed(null)
+  }
+
+  private async drain(q: { waiting: string[]; all: Set<string> }, stopOnError: boolean): Promise<void> {
+    while (this.queue === q && q.waiting.length) {
+      const id = q.waiting[0]
+      // Started by its schedule meanwhile: its turn comes after that run.
+      const busy = this.active.get(id)
+      if (busy) {
+        await busy.promise
+        continue
+      }
+      q.waiting.shift()
+      const t = this.tasks.find((x) => x.id === id)
+      if (!t) continue
+      const a = this.begin(t, 'manual')
+      const status = await a.promise
+      await settled(a)
+      if (status === 'success' || !stopOnError || this.queue !== q) continue
+      for (const rest of q.waiting.splice(0)) {
+        const w = this.tasks.find((x) => x.id === rest)
+        if (w) this.skip(w, 'manual', `Skipped: “${t.name}” ${status === 'cancelled' ? 'was cancelled' : 'failed'} before it`)
+      }
+    }
+  }
+
+  private unqueue(id: string): void {
+    if (this.queue) this.queue.waiting = this.queue.waiting.filter((x) => x !== id)
+  }
+
+  cancelQueue(): void {
+    if (!this.queue) return
+    this.queue.waiting = []
+    this.changed(null)
+  }
+
+  /** Runs in progress, for the tray. */
+  runningTasks(): { id: string; name: string }[] {
+    return this.tasks.filter((t) => this.active.has(t.id)).map((t) => ({ id: t.id, name: t.name }))
   }
 
   cancel(id: string): void {
+    if (this.queue?.waiting.includes(id)) {
+      this.unqueue(id)
+      this.changed(id)
+    }
     const a = this.active.get(id)
     if (!a) return
     a.cancelled = true
     a.cancelJob?.()
   }
 
-  private begin(t: Task, trigger: TaskTrigger): TaskRun {
+  private begin(t: Task, trigger: TaskTrigger): Active {
     if (this.active.has(t.id)) throw new Error('This task is already running')
     const run: TaskRun = { id: randomUUID(), taskId: t.id, trigger, status: 'running', startedAt: new Date(), summary: '', log: [] }
-    const a: Active = { run, jobId: null, step: 'Starting…', cancelled: false, cancelJob: null, log: [], promise: Promise.resolve() }
+    const a: Active = { run, jobId: null, step: 'Starting…', cancelled: false, cancelJob: null, log: [], began: false, followers: [], promise: Promise.resolve('running') }
     this.active.set(t.id, a)
     a.promise = (async () => {
       let status: TaskRunStatus = 'success'
       let summary: string
       try {
-        summary = await this.execute(t, a)
+        summary = await this.attempts(t, a)
       } catch (e) {
         status = a.cancelled || e instanceof Cancelled ? 'cancelled' : 'error'
         summary = status === 'cancelled' ? 'Cancelled' : (e as Error)?.message || String(e)
@@ -357,10 +482,53 @@ export class TaskService {
       this.active.delete(t.id)
       await this.record(done)
       this.notifyDone(t, done)
-      this.changed(t.id)
+      this.changed(t.id, a.began ? taskTargets(jobOf(t)) : undefined)
+      if (status === 'success') this.follow(t, a)
+      return status
     })()
     this.changed(t.id)
-    return run
+    return a
+  }
+
+  /** Starts the tasks that run after this one. */
+  private follow(done: Task, a: Active): void {
+    for (const t of this.tasks) {
+      if (t.after !== done.id || !t.enabled || this.queue?.all.has(t.id)) continue
+      if (this.paused) this.skip(t, 'chain', 'Skipped: all tasks are on hold')
+      else if (this.active.has(t.id)) this.skip(t, 'chain', 'Skipped: the previous run was still in progress')
+      else a.followers.push(this.begin(t, 'chain'))
+    }
+  }
+
+  /** The run with its further tries after connection errors. */
+  private async attempts(t: Task, a: Active): Promise<string> {
+    const times = t.retry?.times ?? 0
+    for (let n = 1; ; n++) {
+      try {
+        const text = await this.execute(t, a)
+        return n > 1 ? `${text} (try ${n})` : text
+      } catch (e) {
+        const message = (e as Error)?.message || String(e)
+        if (a.cancelled || e instanceof Cancelled || n > times || !isConnectionError(message)) throw e
+        if (a.began && !repeatable(jobOf(t))) throw new Error(`${message}. Not tried again: the job had begun, and a second try could write twice`)
+        a.log.push(`Connection problem: ${message}`)
+        this.step(a, `Try ${n + 1} of ${times + 1} in ${t.retry!.pauseSeconds} s…`)
+        await this.pause(a, t.retry!.pauseSeconds * 1000)
+      }
+    }
+  }
+
+  private pause(a: Active, ms: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        a.cancelJob = null
+        resolve()
+      }, ms)
+      a.cancelJob = () => {
+        clearTimeout(timer)
+        reject(new Cancelled())
+      }
+    })
   }
 
   private notifyDone(t: Task, run: TaskRun): void {
@@ -409,6 +577,7 @@ export class TaskService {
   private async job(a: Active, title: string, start: () => string | Promise<string>, cancel: (jobId: string) => void): Promise<JobProgress> {
     if (a.cancelled) throw new Cancelled()
     this.step(a, title)
+    a.began = true
     const jobId = await start()
     a.jobId = jobId
     a.cancelJob = () => cancel(jobId)
@@ -424,9 +593,56 @@ export class TaskService {
     return p
   }
 
+  private async script(r: ScriptRequest, a: Active): Promise<string> {
+    if (a.cancelled) throw new Cancelled()
+    this.step(a, 'Running the script…')
+    a.began = true
+    const { playground } = this.o.runners
+    a.cancelJob = () => playground.cancel(a.run.id)
+    try {
+      const p = await playground.run({ runId: a.run.id, ...r })
+      a.log.push(...p.logs.map((l) => (l.level === 'warn' || l.level === 'error' ? `${l.level}: ${l.text}` : l.text)))
+      if (a.cancelled) throw new Cancelled()
+      if (!p.ok) throw new Error(p.error || 'The script failed')
+      const n = p.valueKind === 'documents' ? (p.value as unknown[]).length : null
+      return n === null ? 'Script finished' : `Script finished: ${fmt(n)} ${n === 1 ? 'document' : 'documents'} returned`
+    } finally {
+      a.cancelJob = null
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Definitions as a file
+  // -------------------------------------------------------------------------
+
+  private async names(): Promise<[NamedConnection[], NamedConnection[]]> {
+    const n = this.o.names
+    return n ? Promise.all([n.connections(), n.sqlConnections()]) : [[], []]
+  }
+
+  async exportTo(ids: string[], path: string): Promise<number> {
+    await this.load()
+    const chosen = ids.length ? this.tasks.filter((t) => ids.includes(t.id)) : this.tasks
+    await writeAtomic(path, writeDefinitions(chosen, ...(await this.names())))
+    return chosen.length
+  }
+
+  async previewImport(path: string): Promise<TaskImportPreview> {
+    return previewDefinitions(await readDefinitionFile(path), ...(await this.names()))
+  }
+
+  async importFrom(path: string, choice: TaskImportChoice): Promise<string[]> {
+    await this.load()
+    const added = readDefinitions(await readDefinitionFile(path), choice, ...(await this.names()))
+    this.tasks.push(...added)
+    await this.save('tasks')
+    this.changed(null)
+    return added.map((t) => t.id)
+  }
+
   private async dispatch(j: TaskJobInput, a: Active): Promise<string> {
     const { transfers, comparisons, migrations, masking, copies } = this.o.runners
-    if (j.kind === 'import' || j.kind === 'sqlImport' || j.kind === 'mask' || j.kind === 'copy') assertJobWritable(j, (connId) => this.o.connections.config(connId))
+    if (j.kind === 'import' || j.kind === 'sqlImport' || j.kind === 'mask' || j.kind === 'copy' || j.kind === 'reschema') assertJobWritable(j, (connId) => this.o.connections.config(connId))
     const tCancel = (id: string): void => transfers.cancel(id)
     switch (j.kind) {
       case 'export':
@@ -439,6 +655,10 @@ export class TaskService {
         return (await this.job(a, 'Importing from SQL…', () => migrations.startFromSql(j.request), (id) => migrations.cancel(id))).message ?? 'Import finished'
       case 'mask':
         return (await this.job(a, 'Masking…', () => masking.start(j.request), (id) => masking.cancel(id))).message ?? 'Masking finished'
+      case 'reschema':
+        return (await this.job(a, 'Restructuring…', () => masking.reschemaStart(j.request, { batchSize: j.request.batchSize }), (id) => masking.cancel(id))).message ?? 'Restructuring finished'
+      case 'script':
+        return this.script(j.request, a)
       case 'copy': {
         // Nobody is there to ask: what the user did not agree to when saving is not done.
         assertCopyConsent(j.request)
@@ -471,8 +691,21 @@ export class TaskService {
   }
 }
 
+/** Resolves once a run and every run it set off are over. */
+async function settled(a: Active): Promise<void> {
+  await a.promise
+  await Promise.all(a.followers.map(settled))
+}
+
 function assertCopyConsent(r: CopyRequest): void {
   if (deletesTargetData(r) && !r.destructiveConsent) throw new Error('This copy deletes data of the target on every run. Save it as a task again and confirm that')
+}
+
+const MAX_DEFINITIONS_BYTES = 20 * 1024 * 1024
+
+async function readDefinitionFile(path: string): Promise<string> {
+  if ((await fs.stat(path)).size > MAX_DEFINITIONS_BYTES) throw new Error('This file is too large for task definitions')
+  return (await fs.readFile(path, 'utf8')).replace(/^\uFEFF/, '')
 }
 
 async function readFile<T>(path: string): Promise<T | null> {
@@ -512,6 +745,13 @@ export function tasksHandlers(s: TaskService): Handlers {
     tasksRunNow: (id) => s.runNow(id),
     tasksCancel: (id) => s.cancel(id),
     tasksRuns: (id) => s.runsOf(id),
-    tasksClearRuns: (id) => s.clearRuns(id)
+    tasksClearRuns: (id) => s.clearRuns(id),
+    tasksRunMany: (ids, o) => s.runMany(ids, o),
+    tasksCancelQueue: () => s.cancelQueue(),
+    tasksPaused: () => s.isPaused(),
+    tasksSetPaused: (paused) => s.setPaused(paused),
+    tasksExportToFile: (ids, path) => s.exportTo(ids, path),
+    tasksPreviewImport: (path) => s.previewImport(path),
+    tasksImport: (path, choice) => s.importFrom(path, choice)
   }
 }

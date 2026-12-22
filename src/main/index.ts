@@ -110,9 +110,10 @@ const tasks = new TaskService({
   userData: app.getPath('userData'),
   connections: manager,
   getConnection: (id) => store.getConnection(id),
-  runners: { transfers, comparisons, migrations, masking, copies },
+  runners: { transfers, comparisons, migrations, masking, copies, playground },
   watcher: jobWatcher,
-  emit: (taskId) => send('tasks:changed', { taskId }),
+  emit: (taskId, wrote) => send('tasks:changed', { taskId, wrote }),
+  names: { connections: () => store.listConnections(), sqlConnections: () => migrations.conns.list() },
   notify: (n) => {
     if (!Notification.isSupported()) return
     const note = new Notification({ title: n.title, body: n.body })

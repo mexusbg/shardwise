@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import { shellText } from '@shared/bsonValue'
-import { upcomingRuns, validateSchedule } from '@shared/taskSchedule'
+import { clockChangeNote, localZone, upcomingRuns, validateSchedule } from '@shared/taskSchedule'
 import { TASK_KIND_LABELS } from '@shared/tasksApi'
-import type { CatchUpPolicy, TaskInfo, TaskJobInput, TaskKind, TaskNotify, TaskSchedule, TaskSettings } from '@shared/tasksApi'
+import type { CatchUpPolicy, MonthlyOn, TaskInfo, TaskJobInput, TaskKind, TaskNotify, TaskSchedule, TaskSettings } from '@shared/tasksApi'
 import { errorText, toast } from '../../state/store'
 import { CodeEditor } from '../CodeEditor'
 import { Icon } from '../Icon'
@@ -19,7 +19,9 @@ export const TASK_KIND_ICONS: Record<TaskKind, string> = {
   sqlExport: 'sql',
   sqlImport: 'sql',
   mask: 'mask',
-  copy: 'paste'
+  copy: 'paste',
+  script: 'terminal',
+  reschema: 'reschema'
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -53,8 +55,18 @@ const SCHEDULE_KINDS: { id: ScheduleKind; label: string }[] = [
   { id: 'once', label: 'Once' },
   { id: 'interval', label: 'Repeat' },
   { id: 'daily', label: 'Daily' },
-  { id: 'weekly', label: 'Weekly' }
+  { id: 'weekly', label: 'Weekly' },
+  { id: 'monthly', label: 'Monthly' }
 ]
+
+const NTH: { id: number; label: string }[] = [
+  { id: 1, label: 'first' },
+  { id: 2, label: 'second' },
+  { id: 3, label: 'third' },
+  { id: 4, label: 'fourth' },
+  { id: -1, label: 'last' }
+]
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
 interface Draft {
   kind: ScheduleKind
@@ -63,32 +75,52 @@ interface Draft {
   unit: 'minutes' | 'hours'
   time: string
   days: number[]
+  on: MonthlyOn['type']
+  monthDay: string
+  nth: number
+  weekday: number
+  from: string
+  until: string
 }
 
 function draftOf(s: TaskSchedule): Draft {
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)
   tomorrow.setHours(9, 0, 0, 0)
-  const d: Draft = { kind: s.kind, at: toLocalInput(tomorrow), every: '60', unit: 'minutes', time: '09:00', days: [1, 2, 3, 4, 5] }
+  const d: Draft = { kind: s.kind, at: toLocalInput(tomorrow), every: '60', unit: 'minutes', time: '09:00', days: [1, 2, 3, 4, 5], on: 'day', monthDay: '1', nth: 1, weekday: 1, from: '', until: '' }
   if (s.kind === 'once') d.at = toLocalInput(s.at)
   if (s.kind === 'interval') Object.assign(d, { every: String(s.every), unit: s.unit })
   if (s.kind === 'daily') d.time = s.time
   if (s.kind === 'weekly') Object.assign(d, { time: s.time, days: s.days })
+  if (s.kind === 'monthly') {
+    Object.assign(d, { time: s.time, on: s.on.type })
+    if (s.on.type === 'day') d.monthDay = String(s.on.day)
+    if (s.on.type === 'weekday') Object.assign(d, { nth: s.on.nth, weekday: s.on.weekday })
+  }
+  if (s.kind !== 'none' && s.kind !== 'once') Object.assign(d, { from: s.from ?? '', until: s.until ?? '' })
   return d
 }
 
+function monthlyOf(d: Draft): MonthlyOn {
+  if (d.on === 'last') return { type: 'last' }
+  return d.on === 'day' ? { type: 'day', day: Number(d.monthDay) } : { type: 'weekday', nth: d.nth as 1, weekday: d.weekday }
+}
+
 function scheduleOf(d: Draft): TaskSchedule {
+  const range = { ...(d.from ? { from: d.from } : {}), ...(d.until ? { until: d.until } : {}) }
   switch (d.kind) {
     case 'none':
       return { kind: 'none' }
     case 'once':
       return { kind: 'once', at: fromLocalInput(d.at) ?? new Date(NaN) }
     case 'interval':
-      return { kind: 'interval', every: Number(d.every), unit: d.unit }
+      return { kind: 'interval', every: Number(d.every), unit: d.unit, ...range }
     case 'daily':
-      return { kind: 'daily', time: d.time }
+      return { kind: 'daily', time: d.time, ...range }
     case 'weekly':
-      return { kind: 'weekly', days: d.days, time: d.time }
+      return { kind: 'weekly', days: d.days, time: d.time, ...range }
+    case 'monthly':
+      return { kind: 'monthly', on: monthlyOf(d), time: d.time, ...range }
   }
 }
 
@@ -141,12 +173,54 @@ function ScheduleEditor({ draft, onChange }: { draft: Draft; onChange: (d: Draft
               })}
             </div>
           )}
-          {(draft.kind === 'daily' || draft.kind === 'weekly') && (
+          {draft.kind === 'monthly' && (
+            <div className="tk-inline">
+              <span className="muted">On</span>
+              <select className="select small" aria-label="Day of the month" value={draft.on} onChange={(e) => set({ on: e.target.value as Draft['on'] })}>
+                <option value="day">day</option>
+                <option value="last">the last day</option>
+                <option value="weekday">the</option>
+              </select>
+              {draft.on === 'day' && <input className={`input small tk-num ${error ? 'invalid' : ''}`} aria-label="Day" type="number" min={1} max={31} step={1} value={draft.monthDay} onChange={(e) => set({ monthDay: e.target.value })} />}
+              {draft.on === 'weekday' && (
+                <>
+                  <select className="select small" aria-label="Which one" value={draft.nth} onChange={(e) => set({ nth: Number(e.target.value) })}>
+                    {NTH.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select className="select small" aria-label="Weekday" value={draft.weekday} onChange={(e) => set({ weekday: Number(e.target.value) })}>
+                    {WEEK.map((w) => (
+                      <option key={w.day} value={w.day}>
+                        {WEEKDAY_NAMES[w.day]}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+            </div>
+          )}
+          {(draft.kind === 'daily' || draft.kind === 'weekly' || draft.kind === 'monthly') && (
             <label className="tk-inline">
               <span className="muted">at</span>
               <input className="input small" type="time" value={draft.time} onChange={(e) => set({ time: e.target.value })} />
             </label>
           )}
+        </div>
+      )}
+      {draft.kind !== 'none' && draft.kind !== 'once' && (
+        <div className="tk-sched-fields">
+          <label className="tk-inline">
+            <span className="muted">First day</span>
+            <input className="input small" type="date" value={draft.from} onChange={(e) => set({ from: e.target.value })} />
+          </label>
+          <label className="tk-inline">
+            <span className="muted">Last day</span>
+            <input className="input small" type="date" value={draft.until} onChange={(e) => set({ until: e.target.value })} />
+          </label>
+          <span className="faint tk-small">Leave empty for no limit.</span>
         </div>
       )}
       <div className="tk-sched-next">
@@ -165,9 +239,15 @@ function ScheduleEditor({ draft, onChange }: { draft: Draft; onChange: (d: Draft
             ))}
           </>
         ) : (
-          <span className="error-text">This time is in the past</span>
+          <span className="error-text">{draft.kind === 'once' ? 'This time is in the past' : 'There is no run before the last day'}</span>
         )}
       </div>
+      {draft.kind !== 'none' && !error && (
+        <div className="faint tk-small">
+          Times are those of this computer ({localZone()}). {clockChangeNote(schedule)}
+          {draft.kind === 'monthly' && draft.on === 'day' && Number(draft.monthDay) > 28 ? ' In shorter months it runs on the last day.' : ''}
+        </div>
+      )}
     </div>
   )
 }

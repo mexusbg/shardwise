@@ -24,7 +24,7 @@ const FORMAT: Record<TransferFormat, string> = { json: 'JSON', csv: 'CSV', xlsx:
 
 const STATUS_LABEL: Record<TaskRunStatus, string> = { running: 'Running', success: 'Succeeded', error: 'Failed', cancelled: 'Cancelled', skipped: 'Skipped' }
 const STATUS_ICON: Record<TaskRunStatus, string> = { running: 'play', success: 'check', error: 'warn', cancelled: 'close', skipped: 'chevronRight' }
-const TRIGGER_LABEL: Record<TaskTrigger, string> = { manual: 'Manual', schedule: 'Scheduled', catchUp: 'Catch-up' }
+const TRIGGER_LABEL: Record<TaskTrigger, string> = { manual: 'Manual', schedule: 'Scheduled', catchUp: 'Catch-up', chain: 'After a task' }
 
 function relTime(d: Date, now: number): string {
   const diff = d.getTime() - now
@@ -34,6 +34,9 @@ function relTime(d: Date, now: number): string {
   const s = m < 60 ? `${m} min` : m < 60 * 24 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`
   return diff >= 0 ? `in ${s}` : `${s} ago`
 }
+
+/** For moments that are over: the clock of the list is up to half a minute behind and must not turn them into the future. */
+const ago = (d: Date, now: number): string => relTime(d, Math.max(now, d.getTime() + 1))
 
 function duration(r: TaskRun): string {
   if (!r.endedAt) return ''
@@ -78,6 +81,15 @@ function describe(t: TaskInfo): string {
       const r = t.request
       const to = r.target.kind === 'collection' ? `${r.target.db}.${r.target.coll}` : r.target.kind === 'file' ? fileName(r.target.path) : 'in place'
       return `${r.source.db}.${r.source.coll} → ${to}`
+    }
+    case 'script': {
+      const r = t.request
+      const line = r.code.split('\n').find((l) => l.trim() && !l.trim().startsWith('//')) ?? ''
+      return `${r.db} · ${line.trim().slice(0, 120)}`
+    }
+    case 'reschema': {
+      const r = t.request
+      return `${r.db}.${r.coll} · ${r.ops.length} change${r.ops.length === 1 ? '' : 's'}${Object.keys(r.filter).length ? ' · with filter' : ''}`
     }
     case 'copy': {
       const r = t.request
@@ -400,7 +412,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
                   ) : t.lastRun ? (
                     <>
                       <StatusBadge status={t.lastRun.status} title={t.lastRun.summary} />
-                      <span className="faint tk-small">{relTime(t.lastRun.endedAt ?? t.lastRun.startedAt, now)}</span>
+                      <span className="faint tk-small">{ago(t.lastRun.endedAt ?? t.lastRun.startedAt, now)}</span>
                     </>
                   ) : (
                     <span className="faint tk-small">Never run</span>
@@ -469,7 +481,7 @@ export function TasksView({ tab }: { tab: ToolTab }): ReactElement {
               <div className="tk-live">
                 <div className="row">
                   <StatusBadge status="running" />
-                  <span className="faint tk-small">started {relTime(selected.running.startedAt, now)}</span>
+                  <span className="faint tk-small">started {ago(selected.running.startedAt, now)}</span>
                 </div>
                 <Progress job={selected.running.jobId ? jobs[selected.running.jobId] : undefined} step={selected.running.step} />
               </div>

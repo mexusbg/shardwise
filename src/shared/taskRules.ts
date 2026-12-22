@@ -1,0 +1,109 @@
+import { deletesTargetData } from './copyApi'
+import type { TaskJob } from './tasksApi'
+
+/** What a saved job does to its targets: which databases change, whether it can be repeated, and what it deletes. */
+
+export interface TaskTarget {
+  configId: string
+  /** null: not known before the run (a script, a whole-server restore). */
+  db: string | null
+}
+
+/** Databases a finished run may have changed; the tree reads them again. */
+export function taskTargets(j: TaskJob): TaskTarget[] {
+  switch (j.kind) {
+    case 'export':
+    case 'sqlExport':
+      return []
+    case 'import':
+    case 'sqlImport':
+      return [{ configId: j.request.configId, db: j.request.db || null }]
+    case 'reschema':
+      return [{ configId: j.request.configId, db: j.request.db }]
+    case 'script':
+      return [{ configId: j.request.configId, db: null }]
+    case 'copy':
+      return [{ configId: j.request.target.configId, db: j.request.target.db }]
+    case 'mask': {
+      const { source, target: t } = j.request
+      if (t.kind === 'file') return []
+      return [t.kind === 'collection' ? { configId: t.configId, db: t.db } : { configId: source.configId, db: source.db }]
+    }
+    case 'compareSync': {
+      const { compare, sync, dryRun } = j.request
+      if (dryRun) return []
+      const to = sync.direction === 'targetToSource' ? compare.source : compare.target
+      return [{ configId: to.configId, db: to.db }]
+    }
+  }
+}
+
+/**
+ * Running the job again after it broke off halfway gives the same result as one full run. False where a second try
+ * could add documents or rows twice, or change a value that was changed already.
+ */
+export function repeatable(j: TaskJob): boolean {
+  switch (j.kind) {
+    case 'export':
+      return j.request.ifExists !== 'fail'
+    case 'compareSync':
+      return true
+    case 'import':
+      return j.request.dropFirst || !!j.request.clearFirst
+    case 'sqlExport':
+      return j.request.mode === 'dropCreate' || j.request.mode === 'truncate'
+    case 'sqlImport':
+      return j.request.dropTarget || (j.request.mode === 'upsert' && j.request.sources.every((s) => !s.include || s.idMode === 'pk'))
+    case 'mask':
+      return j.request.target.kind === 'file' || (j.request.target.kind === 'collection' && j.request.target.dropFirst)
+    case 'copy': {
+      const again = (c: string): boolean => c !== 'abort' && c !== 'newIds'
+      return again(j.request.options.conflict) && !!(j.request.items ?? []).every((i) => !i.conflict || again(i.conflict))
+    }
+    case 'script':
+    case 'reschema':
+      return false
+  }
+}
+
+const CONNECTION_ERROR =
+  /ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|ESOCKETTIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|EHOSTDOWN|ENETUNREACH|ENETDOWN|EPIPE|socket hang up|server selection|MongoNetwork|MongoServerSelection|PoolCleared|connection (?:pool .*)?(?:was |is )?(?:closed|lost|reset|refused|timed out)|connection \d+ to .* (?:closed|timed out)|Topology is closed|not (?:primary|master)|no primary|node is recovering|interrupted (?:at shutdown|due to repl)|could not (?:reach|connect to)/i
+
+/** The run failed because the server could not be reached, not because of what it was asked to do. */
+export const isConnectionError = (message: string): boolean => CONNECTION_ERROR.test(message) && !/authentication failed|bad auth|not authorized|auth(?:entication)? error/i.test(message)
+
+/** What every run deletes on the target, in words; null when nothing. */
+export function deletesText(j: TaskJob): string | null {
+  switch (j.kind) {
+    case 'import':
+      return j.request.dropFirst ? 'drops the target collection first' : j.request.clearFirst ? 'deletes the documents of the target first' : null
+    case 'sqlImport':
+      return j.request.dropTarget ? 'drops the target collections first' : null
+    case 'sqlExport':
+      return j.request.mode === 'dropCreate' ? 'drops the SQL tables first' : j.request.mode === 'truncate' ? 'empties the SQL tables first' : null
+    case 'copy':
+      if (!deletesTargetData(j.request)) return null
+      return j.request.options.conflict === 'drop' || j.request.items?.some((i) => i.conflict === 'drop') ? 'drops the target collections first' : 'empties the target collections first'
+    case 'mask':
+      return j.request.target.kind === 'inPlace' ? 'overwrites the original values' : j.request.target.kind === 'collection' && j.request.target.dropFirst ? 'drops the target collection first' : null
+    case 'compareSync':
+      return !j.request.dryRun && j.request.sync.deleteExtra ? 'deletes documents the source does not have' : null
+    case 'script':
+      return 'runs a script that can change or delete anything the connection may'
+    case 'reschema':
+      return 'changes documents in place'
+    default:
+      return null
+  }
+}
+
+/** Would `after` make the task wait for itself, directly or through others? */
+export function chainLoops(id: string, after: string, tasks: readonly { id: string; after?: string | null }[]): boolean {
+  const byId = new Map(tasks.map((t) => [t.id, t]))
+  const seen = new Set<string>()
+  for (let cur: string | null | undefined = after; cur && !seen.has(cur); cur = byId.get(cur)?.after) {
+    if (cur === id) return true
+    seen.add(cur)
+  }
+  return false
+}
