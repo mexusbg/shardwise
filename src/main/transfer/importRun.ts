@@ -1,3 +1,4 @@
+import { promises as fs } from 'fs'
 import { basename } from 'path'
 import type { Collection, Document, MongoClient } from 'mongodb'
 import type { ImportRequest, ImportTargetInfo } from '@shared/api'
@@ -8,7 +9,9 @@ import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
 import { readBsonDocs } from './bsonFile'
 import { readCsvDocs } from './csv'
-import { DocWriter, ImportAbort } from './importer'
+import { decodeBson, decodeId, encodeBson } from './bsonCodec'
+import { idKey } from './idKey'
+import { DocWriter, ImportAbort, MAX_DOC_BYTES } from './importer'
 import { peek } from './io'
 import type { DocSource } from './io'
 import { readJsonDocs } from './json'
@@ -18,8 +21,10 @@ import { readXlsxDocs } from './xlsx'
  * Imports done by the app itself (JSON, CSV, Excel and .bson files).
  */
 
-/** Documents read from a file before anything in the target is deleted. */
+/** Documents read from each of several files before the first is imported. */
 const CHECK_DOCS = 100
+/** _ids remembered to find the ones a file holds twice. */
+const MAX_IDS = 1_000_000
 
 export interface ImportFile {
   source: string
@@ -73,6 +78,64 @@ async function checkFile(req: ImportRequest, path: string, signal: AbortSignal):
   }
 }
 
+const fingerprint = async (path: string): Promise<string> => {
+  const s = await fs.stat(path)
+  return `${s.size} ${s.mtimeMs}`
+}
+
+/**
+ * Reads a file from beginning to end before it replaces documents: one that is cut off shows that only at its end.
+ * `ids`: the _ids of the files before that go into the same collection. Returns what the log should say.
+ */
+async function checkWholeFile(job: Job, req: ImportRequest, path: string, ids: Set<string>): Promise<string[]> {
+  const name = basename(path)
+  const clashStops = (req.mode === 'insert' && req.stopOnError) || req.mode === 'abort'
+  const out: string[] = []
+  let read = 0
+  let bad = 0
+  let firstBad = ''
+  try {
+    const source = openSource(req, path, job.signal)
+    for await (const item of source) {
+      job.signal.throwIfAborted()
+      read++
+      let error = item.error
+      if (error === undefined) {
+        let bytes = item.bytes
+        // The server refuses a whole batch for one of these.
+        if (bytes) decodeBson(bytes)
+        try {
+          bytes ??= encodeBson(item.doc!)
+          if (bytes.length > MAX_DOC_BYTES) error = `Document #${read} is larger than the 16 MB MongoDB stores`
+        } catch (e) {
+          error = `Document #${read}: ${(e as Error).message}`
+        }
+        if (error === undefined && clashStops) {
+          const id = decodeId(bytes!)
+          if (id !== undefined && ids.size < MAX_IDS) {
+            const key = idKey(id)
+            if (ids.has(key)) throw new Error(`document #${read} has an _id that came before (${key.slice(0, 80)}), and the import would stop there`)
+            ids.add(key)
+            if (ids.size === MAX_IDS) out.push(`Only the first ${fmt(MAX_IDS)} _ids were compared to find documents that come twice`)
+          }
+        }
+      }
+      if (error !== undefined) {
+        bad++
+        firstBad ||= error
+        if (req.stopOnError) throw new Error(`the import would stop at a record that cannot be read. ${error}`)
+      }
+      job.update({ message: `Checking ${name}… ${Math.floor(source.progress() * 100)}%` })
+    }
+    if (bad === read) throw new Error(firstBad || 'The file holds no documents')
+  } catch (e) {
+    if (job.signal.aborted) throw e
+    throw new Error(`${name} cannot be imported, so nothing was changed: ${(e as Error).message}`, { cause: e })
+  }
+  if (bad) out.push(`${fmt(bad)} of ${fmt(read)} records in ${name} cannot be read and will be missing. The first: ${firstBad}`)
+  return out
+}
+
 const OPTION_LABELS: [key: string, label: string][] = [
   ['validator', 'validation rules'],
   ['capped', 'size limit (capped)'],
@@ -90,12 +153,13 @@ export async function importTargetInfo(client: MongoClient, db: string, coll: st
   if (!info) return { exists: false, documents: 0, indexes: [], options: [] }
   const c = client.db(db).collection(coll)
   const documents = info.type === 'view' ? 0 : await c.estimatedDocumentCount().catch(() => -1)
-  const indexes = info.type === 'view' ? [] : await c.indexes().catch(() => [])
+  const indexes = info.type === 'view' ? [] : await c.indexes().catch(() => null)
   return {
     exists: true,
     type: info.type ?? 'collection',
     documents,
-    indexes: indexes.map((i) => i.name!).filter((n) => n !== '_id_'),
+    indexes: (indexes ?? []).map((i) => i.name!).filter((n) => n !== '_id_'),
+    ...(indexes ? {} : { indexesUnknown: true }),
     options: OPTION_LABELS.filter(([k]) => info.options?.[k] !== undefined).map(([, l]) => l)
   }
 }
@@ -114,7 +178,7 @@ async function emptyTarget(job: Job, client: MongoClient, db: string, coll: stri
     return
   }
   const info = await importTargetInfo(client, db, coll).catch(() => null)
-  const definitions = info?.indexes.length ? await c.indexes().catch(() => []) : []
+  const definitions = info?.exists === false || info?.type === 'view' ? [] : await c.indexes().catch(() => null)
   await c.drop().catch((e: { code?: number; codeName?: string }) => {
     if (!isMissing(e)) throw e
   })
@@ -122,7 +186,8 @@ async function emptyTarget(job: Job, client: MongoClient, db: string, coll: stri
   history?.marker(`Collection dropped before import${n >= 0 ? ` (${fmt(n)} documents, not recoverable from history)` : ''}`)
   job.addLog(`Dropped ${ns}${n > 0 ? ` with ${plural(n, 'document')}` : ''}`)
   if (info?.options.length) job.addLog(`Lost with ${ns}: ${info.options.join(', ')}`)
-  for (const i of definitions) {
+  if (!info || !definitions) job.addLog(`The ${info ? 'indexes' : 'settings and indexes'} of ${ns} could not be read before, so this log does not name all that is lost`)
+  for (const i of definitions ?? []) {
     if (i.name === '_id_') continue
     const { v: _v, ns: _ns, ...def } = i as Document
     job.addLog(`Lost index of ${ns}: ${JSON.stringify(def)}`)
@@ -132,8 +197,20 @@ async function emptyTarget(job: Job, client: MongoClient, db: string, coll: stri
 export async function runImport(job: Job, req: ImportRequest, client: MongoClient, recorders?: ChangeRecorders): Promise<string> {
   const files = importFiles(req)
   const replace = req.dropFirst || !!req.clearFirst
-  // Nothing is deleted, and no file of several is imported, before every file could be opened and read.
-  if (replace || files.length > 1) {
+  // Nothing is deleted before every file was read to its end; no file of several is imported before all could be opened.
+  const checked = new Map<string, string>()
+  if (replace) {
+    const ids = new Map<string, Set<string>>()
+    for (const c of new Set(files.map((f) => f.collection))) {
+      if ((await importTargetInfo(client, req.db, c)).type === 'view') throw new Error(`${req.db}.${c} is a view: documents cannot be imported into it, so nothing was changed`)
+      ids.set(c, new Set())
+    }
+    for (const f of files) {
+      checked.set(f.source, await fingerprint(f.source).catch(() => ''))
+      for (const l of await checkWholeFile(job, req, f.source, ids.get(f.collection)!)) job.addLog(l)
+    }
+    for (const f of files) if ((await fingerprint(f.source).catch(() => '')) !== checked.get(f.source)) throw new Error(`${basename(f.source)} was changed while it was checked, so nothing was changed in the database`)
+  } else if (files.length > 1) {
     for (const f of files) {
       job.update({ message: `Checking ${basename(f.source)}…` })
       await checkFile(req, f.source, job.signal)

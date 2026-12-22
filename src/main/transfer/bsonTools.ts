@@ -349,7 +349,7 @@ export async function restoreArgs(p: RestorePlan): Promise<string[]> {
 }
 
 /** Collections a restore writes to: the ones of the dump that are included, under their new names. */
-export function restoredNamespaces(namespaces: string[], p: Pick<RestorePlan, 'db' | 'collection' | 'nsInclude'>): { db: string; coll: string }[] {
+export function restoredNamespaces(namespaces: string[], p: Pick<RestorePlan, 'db' | 'collection' | 'nsInclude'>): { from: string; db: string; coll: string }[] {
   const include = (p.nsInclude ?? []).filter(Boolean).map((pattern) => {
     const source = pattern.replace(/\\([\s\S])|([\s\S])/g, (_, escaped: string | undefined, c: string) => (c === '*' ? '[\\s\\S]*' : (escaped ?? c).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
     return new RegExp(`^${source}$`)
@@ -357,7 +357,7 @@ export function restoredNamespaces(namespaces: string[], p: Pick<RestorePlan, 'd
   const chosen = include.length ? namespaces.filter((ns) => include.some((i) => i.test(ns))) : namespaces
   return chosen.map((ns) => {
     const dot = ns.indexOf('.')
-    return { db: p.db || ns.slice(0, dot), coll: chosen.length === 1 && p.collection ? p.collection : ns.slice(dot + 1) }
+    return { from: ns, db: p.db || ns.slice(0, dot), coll: chosen.length === 1 && p.collection ? p.collection : ns.slice(dot + 1) }
   })
 }
 
@@ -398,17 +398,37 @@ export function parseToolLine(line: string): ToolEvent {
 
 /** Users and roles of a database, written by --dumpDbUsersAndRoles. */
 const USERS_FILE = /^\$admin\.system\.(?:users|roles|version)\.(?:bson|metadata\.json)(?:\.gz)?$/
-const BSON_FILE = /^(.+?)\.(?:bson|metadata\.json)(?:\.gz)?$/
+const BSON_FILE = /^(.+?)\.(bson|metadata\.json)(\.gz)?$/
 
-async function collectionsIn(dir: string): Promise<string[]> {
-  const out = new Set<string>()
+export interface DumpFile {
+  ns: string
+  path: string
+  kind: 'bson' | 'metadata'
+  gzip: boolean
+}
+
+async function filesIn(dir: string, db: string): Promise<(DumpFile & { coll: string })[]> {
+  const out: (DumpFile & { coll: string })[] = []
   for (const e of await fs.readdir(dir, { withFileTypes: true })) {
     if (!e.isFile()) continue
     if (USERS_FILE.test(e.name) || e.name.startsWith('oplog.bson')) continue
     const m = BSON_FILE.exec(e.name)
-    if (m && m[1] !== 'prelude') out.add(decodeDumpName(m[1]))
+    if (!m || m[1] === 'prelude') continue
+    const coll = decodeDumpName(m[1])
+    out.push({ ns: `${db}.${coll}`, coll, path: join(dir, e.name), kind: m[2] === 'bson' ? 'bson' : 'metadata', gzip: !!m[3] })
   }
-  return [...out].sort()
+  return out
+}
+
+const collectionsIn = async (dir: string): Promise<string[]> => [...new Set((await filesIn(dir, '')).map((f) => f.coll))].sort()
+
+/** The files of the collections in a dump folder, or in the folder of one database. */
+export async function dumpFiles(dir: string): Promise<DumpFile[]> {
+  const direct = await filesIn(dir, basename(dir))
+  if (direct.length) return direct
+  const out: DumpFile[] = []
+  for (const e of await fs.readdir(dir, { withFileTypes: true })) if (e.isDirectory()) out.push(...(await filesIn(join(dir, e.name), e.name)))
+  return out
 }
 
 /** mongodump percent-encodes some characters in file names (e.g. %2F for '/'). */
@@ -442,7 +462,7 @@ export async function dumpFolderLayout(dir: string): Promise<FolderLayout> {
   return { kind: 'root', namespaces: namespaces.sort(), hasUsers, hasOplog: await holds(dir, /^oplog\.bson(?:\.gz)?$/) }
 }
 
-const ARCHIVE_MAGIC = 0x8199e26d
+export const ARCHIVE_MAGIC = 0x8199e26d
 
 /**
  * Namespaces listed in a mongodump archive's prelude (magic number, header document, one metadata
