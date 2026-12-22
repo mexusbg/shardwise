@@ -338,9 +338,10 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
     if (!r.items) notes.push('Every run copies all collections the database has at that time.')
     if (withSecurity && secNow?.plan?.users.length) notes.push('Users are not copied by a task, because their new passwords are never stored.')
     const deleting = deletesTargetData(r)
+    const affected = r.items ? effective.filter((x) => isDestructive(conflictOf(x))).map((x) => x.target.trim()) : ['every collection that is copied']
     const saved = await openSaveTaskDialog({ kind: 'copy', request: deleting ? { ...r, destructiveConsent: true } : r }, `Copy ${single ? `${src.db}.${single.source}` : src.db} → ${db}`, {
       notes,
-      ...(deleting ? { consent: `Every run deletes documents or collections in ${db} on ${serverText(req.target.connId)} without asking again. I want that.` } : {})
+      ...(deleting ? { consent: `Every run deletes what these hold in ${db} on ${serverText(req.target.connId)}, without asking again: ${affected.join(', ')}. I want that.` } : {})
     })
     if (saved) close(null)
   }
