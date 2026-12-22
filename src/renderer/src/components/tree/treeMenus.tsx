@@ -7,6 +7,7 @@ import {
   errorText,
   isConnReadOnly,
   openAggregationTab,
+  openCompareTab,
   openCollectionTab,
   openMigrationTab,
   refreshCollections,
@@ -168,6 +169,7 @@ export function dbMenu(connId: string, db: string): MenuItem[] {
     { label: 'Add collection…', icon: 'plus', disabled: ro, hint: readOnlyHint(ro), onClick: () => addCollection(connId, db) },
     { label: 'Copy database', icon: 'copy', onClick: () => copyToClipboard({ kind: 'database', connId, db }) },
     pasteItem(connId, db),
+    { label: 'Compare database…', icon: 'compare', onClick: () => openCompareTab(connId, db) },
     SEPARATOR,
     {
       label: 'Import and export',
