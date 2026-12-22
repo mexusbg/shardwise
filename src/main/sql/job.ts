@@ -21,6 +21,8 @@ export class Job {
   message?: string
   /** Start each log line with the time (HH:MM:SS). */
   timestamps = false
+  /** Things that went wrong without stopping the job (set before it ends). */
+  problems = 0
   private log: string[] = []
   private dropped = 0
   private lastEmit = 0
@@ -63,6 +65,7 @@ export class Job {
     if (this.total !== undefined) p.total = this.total
     if (this.message !== undefined) p.message = this.message
     if (error !== undefined) p.error = error
+    if (this.problems) p.problems = this.problems
     return p
   }
 

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { _electron as electron } from 'playwright'
+import { protectedStart } from './protected-start.mjs'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { Binary, GridFSBucket, MongoClient, ObjectId, Decimal128, Long, Int32, Double } from 'mongodb'
 
@@ -149,7 +150,8 @@ writeFileSync(join(userData, 'window-state.json'), JSON.stringify({ bounds: { wi
 // E2E_EXE=path/to/Shardwise.exe runs the packaged app instead of the dev build; E2E_ARGS adds switches
 // (e.g. --no-sandbox for an unpacked Linux build, whose chrome-sandbox is not setuid root).
 const extraArgs = (process.env.E2E_ARGS ?? '').split(' ').filter(Boolean)
-const launch = process.env.E2E_EXE ? { executablePath: process.env.E2E_EXE, args: extraArgs } : { args: ['.', ...extraArgs] }
+const startArgs = protectedStart(userData, extraArgs)
+const launch = process.env.E2E_EXE ? { executablePath: process.env.E2E_EXE, args: startArgs } : { args: ['.', ...startArgs] }
 const app = await electron.launch({ ...launch, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'ELECTRON_RUN_AS_NODE')), SHARDWISE_USER_DATA: userData } })
 const win = await app.firstWindow()
 const errors = []

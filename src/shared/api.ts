@@ -567,6 +567,8 @@ export interface JobProgress {
   message?: string
   state: 'running' | 'done' | 'error' | 'cancelled'
   error?: string
+  /** `done`, but this many things failed on the way (documents, indexes, collections); the log names them. */
+  problems?: number
   log?: string[]
 }
 

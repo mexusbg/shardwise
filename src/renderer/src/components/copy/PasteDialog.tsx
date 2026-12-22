@@ -210,7 +210,7 @@ function PasteBody({ req, close }: { req: PasteRequest; close: (jobId: string | 
         if (!useStore.getState().live[req.target.connId]) return
         void refreshDatabases(req.target.connId)
         void refreshCollections(req.target.connId, db)
-        if (p.state === 'done') toast(`Copy finished: ${p.message ?? ''}`, 'success')
+        if (p.state === 'done') toast(p.problems ? `Copy finished with problems: ${p.message ?? ''}` : `Copy finished: ${p.message ?? ''}`, p.problems ? 'error' : 'success')
       })
       close(jobId)
     } catch (e) {

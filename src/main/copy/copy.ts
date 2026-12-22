@@ -1,14 +1,16 @@
-import { MongoBulkWriteError } from 'mongodb'
-import type { AnyBulkWriteOperation, CollectionInfo as DriverCollectionInfo, Db, Document, Filter, MongoClient } from 'mongodb'
+import { MongoBulkWriteError, MongoServerError } from 'mongodb'
+import type { CollectionInfo as DriverCollectionInfo, Db, Document, Filter, MongoClient } from 'mongodb'
 import type { Doc, JobProgress } from '@shared/api'
 import type { CopyApi, CopyItem, CopyOptions, CopyPlan, CopyPlanEntry, CopyRequest } from '@shared/copyApi'
 import { COPY_CONFLICT_LABELS } from '@shared/copyApi'
 import { connectionHostLabel } from '@shared/connection'
 import type { ConnectionConfig } from '@shared/connection'
-import { RAW_TYPES } from '../mongo/ops'
+import { asBuffer, MAX_RAW_BATCH_BYTES, readId, writeRaw } from '../mongo/rawBson'
+import type { RawWriteResult } from '../mongo/rawBson'
 import { fmt, plural } from '../sql/job'
 import type { Job } from '../sql/job'
 import { JobRunner } from './jobRunner'
+import { deploymentRelation } from './sameDeployment'
 
 /** What Copies needs from the connection manager (ConnectionManager satisfies it). */
 export interface CopyConnections {
@@ -23,6 +25,7 @@ interface SourceInfo {
   name: string
   type: CopyPlanEntry['type']
   options: Doc
+  uuid?: string
 }
 
 const MAX_ERRORS_LOGGED = 20
@@ -31,6 +34,12 @@ const MAX_ERRORS_LOGGED = 20
 export function isAccessError(e: { code?: unknown; codeName?: unknown; message?: unknown; errmsg?: unknown }): boolean {
   if (e.code === 13 || e.codeName === 'Unauthorized') return true
   return /\bnot authorized\b|\bnot allowed to do action\b/i.test(String(e.errmsg ?? e.message ?? ''))
+}
+
+/** A duplicate key error on `_id` ("… index: _id_ dup key …"; clustered collections name no index). */
+export function isDuplicateId(errmsg: string | undefined): boolean {
+  const index = / index: (\S+)/.exec(errmsg ?? '')?.[1]
+  return index === undefined || index === '_id_'
 }
 
 /** A server error without the command the driver appends ("… to execute command { create: …, lsid: … }"). */
@@ -73,7 +82,10 @@ const brief = (v: unknown, max = 160): string => {
 async function collectionInfos(db: Db): Promise<Map<string, SourceInfo>> {
   const list = (await db.listCollections({}).toArray()) as DriverCollectionInfo[]
   const map = new Map<string, SourceInfo>()
-  for (const c of list) map.set(c.name, { name: c.name, type: (c.type ?? 'collection') as SourceInfo['type'], options: (c.options ?? {}) as Doc })
+  for (const c of list) {
+    const uuid = (c as { info?: { uuid?: { toString(): string } } }).info?.uuid
+    map.set(c.name, { name: c.name, type: (c.type ?? 'collection') as SourceInfo['type'], options: (c.options ?? {}) as Doc, uuid: uuid && String(uuid) })
+  }
   return map
 }
 
@@ -198,7 +210,9 @@ export class Copies {
     const entries = plan.entries.filter((e) => e.type !== 'view' || o.views)
     if (!entries.length) throw new Error(plan.entries.length ? 'Nothing to copy: enable "Views" to copy views' : 'Nothing to copy')
     const seen = new Set<string>()
-    const sameDb = req.source.connId === req.target.connId && req.source.db === req.target.db
+    const src = this.mgr.get(req.source.connId)
+    const tgt = this.mgr.get(req.target.connId)
+    const sameDb = req.source.db === req.target.db && (await this.sameServer(req, src, tgt))
     const sources = new Set(entries.map((e) => e.source))
     for (const e of entries) {
       const err = validName(e.target)
@@ -213,8 +227,6 @@ export class Copies {
     if (o.conflict === 'abort' && existing.length)
       throw new Error(`Already in ${req.target.db}: ${existing.map((e) => e.target).join(', ')}. Choose another conflict policy or target name`)
 
-    const src = this.mgr.get(req.source.connId)
-    const tgt = this.mgr.get(req.target.connId)
     const one = entries.length === 1 ? entries[0] : null
     const title = one
       ? `Copy ${ns(req.source.db, one.source)} → ${ns(req.target.db, one.target)}`
@@ -251,7 +263,7 @@ export class Copies {
       job.addLog(
         `${plural(colls.length, 'collection')}${views.length ? ` and ${plural(views.length, 'view')}` : ''} · copying ${what} · existing collections: ${COPY_CONFLICT_LABELS[o.conflict]}${o.documents ? ` · batches of ${fmt(o.batchSize)}` : ''}`
       )
-      const totals = { docs: 0, skipped: 0, failed: 0, replaced: 0, indexes: 0, colls: 0, views: 0 }
+      const totals = { docs: 0, skipped: 0, failed: 0, replaced: 0, indexes: 0, indexesFailed: 0, colls: 0, collsFailed: 0, views: 0, viewsFailed: 0 }
       let total = 0
       if (o.documents) {
         for (const e of colls) {
@@ -263,6 +275,9 @@ export class Copies {
       }
       const progress = (): number => totals.docs + totals.skipped + totals.failed + totals.replaced
 
+      // Copies keep documents the source's validator would refuse today. That needs a right plain readWrite users do
+      // not have, so the first refusal turns it off for the rest of the job instead of ending the copy.
+      const rights = { bypassValidation: true }
       let i = 0
       for (const e of colls) {
         job.check()
@@ -284,7 +299,11 @@ export class Copies {
           try {
             await tdb.createCollection(e.target, createOpts as never)
           } catch (err) {
-            throw new Error(`Cannot create ${label} on the target: ${reason(err)}`)
+            // An option this server does not know concerns this collection only; anything else would fail for the others too.
+            if (!(err instanceof MongoServerError) || isAccessError(err)) throw new Error(`Cannot create ${label} on the target: ${reason(err)}`)
+            totals.collsFailed++
+            job.addLog(`${label} not copied: cannot create it on the target: ${reason(err)}`)
+            continue
           }
           const kinds = Object.keys(createOpts)
           job.addLog(`Created ${label}${kinds.length ? ` (${kinds.join(', ')})` : ''}`)
@@ -298,7 +317,7 @@ export class Copies {
           const t0 = Date.now()
           const base = progress()
           const mode = !fresh && o.conflict === 'replace' && targetType !== 'timeseries' ? 'upsert' : 'insert'
-          const r = await this.copyDocs(job, sdb, tdb, e.source, e.target, filters.get(e.source), o.batchSize, mode, (n) => job.update({ done: base + n }))
+          const r = await this.copyDocs(job, sdb, tdb, e.source, e.target, filters.get(e.source), o.batchSize, mode, rights, (n) => job.update({ done: base + n }))
           totals.docs += r.inserted
           totals.replaced += r.replaced
           totals.skipped += r.skipped
@@ -315,8 +334,9 @@ export class Copies {
         }
         if (o.indexes) {
           const made = await this.copyIndexes(job, sdb, tdb, e.source, e.target, !!info.options.collation)
-          if (made) job.addLog(`${label}: ${fmt(made)} ${made === 1 ? 'index' : 'indexes'} created`)
-          totals.indexes += made
+          if (made.created) job.addLog(`${label}: ${fmt(made.created)} ${made.created === 1 ? 'index' : 'indexes'} created`)
+          totals.indexes += made.created
+          totals.indexesFailed += made.failed
         }
         totals.colls++
       }
@@ -335,7 +355,7 @@ export class Copies {
           }
           // "Replace duplicates" may replace a view definition, but never drops a collection and its documents.
           if (o.conflict !== 'drop' && (existing.type ?? 'collection') !== 'view') {
-            totals.failed++
+            totals.viewsFailed++
             job.addLog(`${label} exists and is not a view; view skipped (use "Drop target first" to replace it)`)
             continue
           }
@@ -349,7 +369,7 @@ export class Copies {
           totals.views++
           job.addLog(`View ${label} on ${opts.viewOn as string}`)
         } catch (err) {
-          totals.failed++
+          totals.viewsFailed++
           job.addLog(`View ${label} failed: ${(err as Error).message}`)
         }
       }
@@ -360,10 +380,28 @@ export class Copies {
       if (o.indexes && totals.indexes) parts.push(`${fmt(totals.indexes)} ${totals.indexes === 1 ? 'index' : 'indexes'}`)
       if (totals.skipped) parts.push(`${fmt(totals.skipped)} duplicates skipped`)
       if (totals.failed) parts.push(`${fmt(totals.failed)} failed`)
+      if (totals.collsFailed) parts.push(`${plural(totals.collsFailed, 'collection')} failed`)
+      if (totals.viewsFailed) parts.push(`${plural(totals.viewsFailed, 'view')} failed`)
+      if (totals.indexesFailed) parts.push(`${fmt(totals.indexesFailed)} ${totals.indexesFailed === 1 ? 'index' : 'indexes'} not created`)
+      job.problems = totals.failed + totals.collsFailed + totals.viewsFailed + totals.indexesFailed
       const text = parts.join(', ')
       job.addLog(`Done in ${duration(Date.now() - started)}: ${text}`)
       return text
     }))
+  }
+
+  /**
+   * Are source and target the same server? Two saved connections can point at one cluster, and dropping the
+   * "target" would then destroy the source. When the servers do not tell, a target collection with the UUID of a
+   * source collection is taken for the same one.
+   */
+  private async sameServer(req: CopyRequest, src: MongoClient, tgt: MongoClient): Promise<boolean> {
+    if (req.source.connId === req.target.connId) return true
+    const relation = await deploymentRelation(src, tgt)
+    if (relation !== 'unknown') return relation === 'same'
+    const [a, b] = await Promise.all([collectionInfos(src.db(req.source.db)), collectionInfos(tgt.db(req.target.db))])
+    const uuids = new Set([...a.values()].flatMap((c) => c.uuid ?? []))
+    return [...b.values()].some((c) => c.uuid !== undefined && uuids.has(c.uuid))
   }
 
   private async copyDocs(
@@ -375,6 +413,7 @@ export class Copies {
     filter: Doc | undefined,
     batchSize: number,
     mode: 'insert' | 'upsert',
+    rights: { bypassValidation: boolean },
     onProgress: (n: number) => void
   ): Promise<{ inserted: number; replaced: number; skipped: number; failed: number }> {
     const r = { inserted: 0, replaced: 0, skipped: 0, failed: 0 }
@@ -394,66 +433,71 @@ export class Copies {
       if (denied) throw refused(new Error(denied.errmsg ?? `write error ${String(denied.code)}`))
     }
     /** "_id 42: Document failed validation (code 121)". */
-    const docError = (we: { index?: number; code?: unknown; errmsg?: string }, batch: Doc[]): string => {
-      const id = typeof we.index === 'number' ? batch[we.index]?._id : undefined
+    const docError = (we: { index?: number; code?: unknown; errmsg?: string }, batch: Buffer[]): string => {
+      const raw = typeof we.index === 'number' ? batch[we.index] : undefined
+      const id = raw && readId(raw)
       return `${id !== undefined ? `_id ${brief(id, 80)}: ` : ''}${we.errmsg ?? 'write error'}${we.code !== undefined ? ` (code ${String(we.code)})` : ''}`
     }
-    const write = async (batch: Doc[]): Promise<void> => {
-      if (mode === 'upsert') {
-        const ops: AnyBulkWriteOperation<Document>[] = batch.map((d) =>
-          d._id === undefined ? { insertOne: { document: d } } : { replaceOne: { filter: { _id: d._id } as Filter<Document>, replacement: d, upsert: true } }
-        )
-        try {
-          const res = await target.bulkWrite(ops, { ordered: false, bypassDocumentValidation: true })
-          r.inserted += res.upsertedCount + res.insertedCount
-          r.replaced += res.matchedCount
-        } catch (e) {
-          if (!(e instanceof MongoBulkWriteError)) throw refused(e)
-          const res = e.result
-          r.inserted += res.upsertedCount + res.insertedCount
-          r.replaced += res.matchedCount
-          const errs = e.writeErrors ? (Array.isArray(e.writeErrors) ? e.writeErrors : [e.writeErrors]) : []
-          stopIfRefused(e, errs)
-          r.failed += errs.length || batch.length - res.upsertedCount - res.insertedCount - res.matchedCount
-          for (const we of errs) logErr(docError(we, batch))
-        }
-        return
-      }
+    const send = async (batch: Buffer[]): Promise<RawWriteResult> => {
       try {
-        const res = await target.insertMany(batch, { ordered: false, bypassDocumentValidation: true })
-        r.inserted += res.insertedCount
+        return await writeRaw(target, batch, { mode, bypassDocumentValidation: rights.bypassValidation })
+      } catch (e) {
+        if (!rights.bypassValidation || !isAccessError(e as Error) || (e instanceof MongoBulkWriteError && e.insertedCount + e.matchedCount + e.upsertedCount > 0)) throw e
+        rights.bypassValidation = false
+        let refusedAgain = false
+        try {
+          return await writeRaw(target, batch, { mode, bypassDocumentValidation: false })
+        } catch (e2) {
+          refusedAgain = isAccessError(e2 as Error)
+          throw e2
+        } finally {
+          if (!refusedAgain) job.addLog('The target user may not bypass document validation: documents a validator refuses will fail')
+        }
+      }
+    }
+    const write = async (batch: Buffer[]): Promise<void> => {
+      try {
+        const res = await send(batch)
+        r.inserted += res.insertedCount + res.upsertedCount
+        r.replaced += res.matchedCount
       } catch (e) {
         if (!(e instanceof MongoBulkWriteError)) throw refused(e)
-        r.inserted += e.result.insertedCount
+        r.inserted += e.insertedCount + e.upsertedCount
+        r.replaced += e.matchedCount
         const errs = e.writeErrors ? (Array.isArray(e.writeErrors) ? e.writeErrors : [e.writeErrors]) : []
         stopIfRefused(e, errs)
-        let failed = 0
         for (const we of errs) {
-          if (we.code === 11000) r.skipped++
+          // Skipping is for documents that are already there (same _id), not for ones another unique index refuses.
+          if (mode === 'insert' && we.code === 11000 && isDuplicateId(we.errmsg)) r.skipped++
           else {
-            failed++
+            r.failed++
             logErr(docError(we, batch))
           }
         }
-        if (!errs.length) failed = batch.length - e.result.insertedCount
-        r.failed += failed
       }
     }
 
-    const cursor = sdb.collection(from).find((filter ?? {}) as Filter<Document>, { ...RAW_TYPES, batchSize })
-    let batch: Doc[] = []
+    const cursor = sdb.collection(from).find((filter ?? {}) as Filter<Document>, { raw: true, batchSize })
+    let batch: Buffer[] = []
+    let bytes = 0
+    const flush = async (): Promise<void> => {
+      await write(batch)
+      batch = []
+      bytes = 0
+      onProgress(r.inserted + r.replaced + r.skipped + r.failed)
+    }
     try {
-      for await (const doc of cursor) {
+      for await (const d of cursor) {
         job.check()
-        batch.push(doc as Doc)
-        if (batch.length >= batchSize) {
-          await write(batch)
-          batch = []
-          onProgress(r.inserted + r.replaced + r.skipped + r.failed)
-        }
+        const doc = asBuffer(d as unknown as Uint8Array)
+        // Large documents: the batch size counts documents, memory and message size count bytes.
+        if (batch.length && bytes + doc.length > MAX_RAW_BATCH_BYTES) await flush()
+        batch.push(doc)
+        bytes += doc.length
+        if (batch.length >= batchSize) await flush()
       }
       job.check()
-      if (batch.length) await write(batch)
+      if (batch.length) await flush()
     } finally {
       await cursor.close().catch(() => {})
     }
@@ -461,7 +505,7 @@ export class Copies {
   }
 
   /** With a collection default collation, indexes listed without one use the simple collation explicitly. */
-  private async copyIndexes(job: Job, sdb: Db, tdb: Db, from: string, to: string, hasCollation: boolean): Promise<number> {
+  private async copyIndexes(job: Job, sdb: Db, tdb: Db, from: string, to: string, hasCollation: boolean): Promise<{ created: number; failed: number }> {
     const list = (await sdb.collection(from).listIndexes().toArray()) as Doc[]
     const specs = list
       .filter((i) => i.name !== '_id_' && !i.clustered)
@@ -473,10 +517,10 @@ export class Copies {
         if (hasCollation && !s.collation) s.collation = { locale: 'simple' }
         return s as { key: Document; name: string }
       })
-    if (!specs.length) return 0
+    if (!specs.length) return { created: 0, failed: 0 }
     try {
       await tdb.collection(to).createIndexes(specs)
-      return specs.length
+      return { created: specs.length, failed: 0 }
     } catch {
       let n = 0
       for (const s of specs) {
@@ -489,7 +533,7 @@ export class Copies {
           job.addLog(`${to}: index ${s.name} not created: ${(e as Error).message}`)
         }
       }
-      return n
+      return { created: n, failed: specs.length - n }
     }
   }
 }

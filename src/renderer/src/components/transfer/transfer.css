@@ -265,6 +265,9 @@
 .tr-state-done {
   color: var(--ok);
 }
+.tr-state-problems {
+  color: var(--warn);
+}
 .tr-state-error {
   color: var(--danger);
 }

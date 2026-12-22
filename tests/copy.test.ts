@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { MongoMemoryServer } from 'mongodb-memory-server'
-import { MongoClient } from 'mongodb'
+import { MongoClient, MongoServerError } from 'mongodb'
 import { Int32, Long } from 'bson'
 import type { Doc, JobProgress } from '@shared/api'
 import type { CopyOptions, CopyRequest } from '@shared/copyApi'
 import { parseUri } from '@shared/connection'
 import { ConnectionManager } from '../src/main/mongo/manager'
 import { Copies, creationOptions, isAccessError } from '../src/main/copy/copy'
+import { asBuffer, writeRaw } from '../src/main/mongo/rawBson'
 
 let serverA: MongoMemoryServer
 let serverB: MongoMemoryServer
@@ -213,7 +214,7 @@ describe('same connection', () => {
     await b.db('vconf').dropDatabase()
     await b.db('vconf').collection('cheap').insertMany([{ _id: 1, keep: true }] as never)
     const f = await copy(req({ target: { connId: connB, db: 'vconf' }, items: [{ source: 'cheap', target: 'cheap' }], opts: { conflict: 'replace' } }))
-    expect(f.message).toMatch(/1 failed/)
+    expect(f.message).toMatch(/1 view failed/)
     expect(await b.db('vconf').collection('cheap').countDocuments()).toBe(1)
     expect((await info(b, 'vconf', 'cheap'))?.type).toBe('collection')
     await copy(req({ target: { connId: connB, db: 'vconf' }, items: [{ source: 'cheap', target: 'cheap' }], opts: { conflict: 'drop' } }))
@@ -355,3 +356,162 @@ describe('copy log', () => {
     expect(log.at(-1)).toMatch(/Done in [\d.]+ (ms|s): 249 documents copied, 1 failed$/)
   })
 })
+
+describe('documents arrive byte for byte', () => {
+  // Hand-made BSON: values JavaScript objects cannot hold or that change when decoded and encoded again.
+  const i32 = (n: number): Buffer => {
+    const b = Buffer.alloc(4)
+    b.writeInt32LE(n)
+    return b
+  }
+  const el = (type: number, name: string, value: Buffer): Buffer => Buffer.concat([Buffer.from([type]), Buffer.from(`${name}\0`), value])
+  const doc = (...e: Buffer[]): Buffer => {
+    const body = Buffer.concat(e)
+    return Buffer.concat([i32(body.length + 5), body, Buffer.from([0])])
+  }
+  const str = (v: string | Buffer): Buffer => {
+    const b = Buffer.from(v as string)
+    return Buffer.concat([i32(b.length + 1), b, Buffer.from([0])])
+  }
+  const int = (name: string, v: number): Buffer => el(0x10, name, i32(v))
+  const regex = (pattern: string, options: string): Buffer => el(0x0b, 'r', Buffer.from(`${pattern}\0${options}\0`))
+  const cases: Record<string, Buffer[]> = {
+    'integer-like field names keep their place': [int('z', 1), int('5', 2), el(3, 'o', doc(int('b', 1), int('10', 2), int('2', 3)))],
+    'regular expression not valid in JavaScript': [regex('(?i)abc', '')],
+    'regular expression options': [regex('^a', 'imsx')],
+    'regular expression with a slash': [regex('a/b', '')],
+    'DBRef to a collection with a dot in its name': [el(3, 'r', doc(el(2, '$ref', str('other.coll')), int('$id', 1)))],
+    'undefined (deprecated type)': [el(6, 'u', Buffer.alloc(0))],
+    'DBPointer (deprecated type)': [el(0x0c, 'p', Buffer.concat([str('db.coll'), Buffer.alloc(12, 7)]))],
+    'date outside the JavaScript range': [el(9, 'd', Buffer.from('ffffffffffffff7f', 'hex'))],
+    'string that is not valid UTF-8': [el(2, 's', str(Buffer.from([0x61, 0xff, 0xfe, 0x62])))],
+    'field called _bsontype': [el(3, 'o', doc(el(2, '_bsontype', str('ObjectId'))))]
+  }
+  const names = Object.keys(cases)
+  const docs = names.map((_, i) => doc(int('_id', i), ...cases[names[i]]))
+  const rawDocs = async (c: MongoClient, db: string): Promise<Record<string, string>> => {
+    const list = await c.db(db).collection('odd').find({}, { raw: true }).sort({ _id: 1 }).toArray()
+    return Object.fromEntries(list.map((d, i) => [names[i], asBuffer(d as unknown as Uint8Array).toString('hex')]))
+  }
+  const expected = Object.fromEntries(names.map((n, i) => [n, docs[i].toString('hex')]))
+
+  beforeAll(async () => {
+    await writeRaw(a.db('bytes').collection('odd'), docs, { mode: 'insert', bypassDocumentValidation: false })
+    expect(await rawDocs(a, 'bytes')).toEqual(expected)
+  })
+
+  for (const conflict of ['abort', 'replace'] as const)
+    it(`(${conflict === 'abort' ? 'into a new collection' : 'replacing existing documents'})`, async () => {
+      const db = `bytes_${conflict}`
+      if (conflict === 'replace') await b.db(db).collection('odd').insertMany([{ _id: 0, old: true }, { _id: 3, old: true }] as never)
+      await copy(req({ source: { connId: connA, db: 'bytes' }, target: { connId: connB, db }, opts: { conflict } }))
+      expect(await rawDocs(b, db)).toEqual(expected)
+    })
+
+  it('limits a batch by its bytes too, so large documents do not fill the memory', async () => {
+    const pad = Buffer.alloc(5 * 1024 * 1024, 1)
+    for (let i = 0; i < 8; i++) await a.db('fat').collection('c').insertOne({ _id: i as never, pad })
+    const watched = await MongoClient.connect(serverB.getUri(), { monitorCommands: true })
+    const sizes: number[] = []
+    watched.on('commandStarted', (e) => e.commandName === 'insert' && sizes.push((e.command.documents as unknown[]).length))
+    try {
+      const end = new Promise<JobProgress>((r) => waiters.set('fat', r))
+      const local = new Copies({ get: (id) => (id === connB ? watched : mgr.get(id)) }, (p) => p.state !== 'running' && waiters.get('fat')?.(p))
+      await local.start(req({ source: { connId: connA, db: 'fat' }, target: { connId: connB, db: 'fat' }, opts: { batchSize: 1000 } }))
+      expect((await end).done).toBe(8)
+      expect(sizes).toEqual([3, 3, 2])
+    } finally {
+      await watched.close()
+    }
+  })
+})
+
+describe('what a copy must not do silently', () => {
+  it('works for a target user with only readWrite (no right to bypass document validation)', async () => {
+    const locked = await MongoMemoryServer.create({ auth: { enable: true, customRootName: 'root', customRootPwd: 'rootpw' } })
+    const admin = await MongoClient.connect(locked.getUri(), { auth: { username: 'root', password: 'rootpw' }, authSource: 'admin' })
+    try {
+      await admin.db('admin').command({ createUser: 'app', pwd: 'apppw', roles: [{ role: 'readWrite', db: 'shop' }] })
+      const cfg = parseUri(locked.getUri().replace('mongodb://', 'mongodb://app:apppw@'))
+      const conn = (await mgr.connect({ ...cfg, auth: { ...cfg.auth, authSource: 'admin' } })).connId
+      // One document older than the validator: the target user cannot store it, everything else must arrive.
+      await a.db('perm').createCollection('products', { validator: { $jsonSchema: { required: ['sku'] } } })
+      await a.db('perm').collection('products').insertMany(products() as never)
+      await a.db('perm').collection('products').insertOne({ _id: 'old' as never }, { bypassDocumentValidation: true })
+      const f = await copy({ ...req({ source: { connId: connA, db: 'perm' } }), target: { connId: conn, db: 'shop' } })
+      expect(await admin.db('shop').collection('products').countDocuments()).toBe(250)
+      expect(f.message).toMatch(/250 documents copied, 1 failed/)
+      expect(f.problems).toBe(1)
+      expect((f.log ?? []).join('\n')).toMatch(/_id "old": Document failed validation \(code 121\)/)
+    } finally {
+      await admin.close()
+      await locked.stop()
+    }
+  })
+
+  it('recognises the same server behind a second connection and leaves the source alone', async () => {
+    await a.db('self').collection('c').insertMany(products() as never)
+    const again = (await mgr.connect(parseUri(serverA.getUri().replace('127.0.0.1', 'localhost')))).connId
+    const same = { source: { connId: connA, db: 'self' }, target: { connId: again, db: 'self' } }
+    for (const conflict of ['drop', 'replace', 'merge'] as const) await expect(copies.start(req({ ...same, opts: { conflict } }))).rejects.toThrow(/onto itself/)
+    expect(await a.db('self').collection('c').countDocuments()).toBe(250)
+    // Another database or name on that server is an ordinary copy.
+    await copy(req({ ...same, target: { connId: again, db: 'self2' } }))
+    expect(await a.db('self2').collection('c').countDocuments()).toBe(250)
+  })
+
+  it('counts a document refused by another unique index as failed, not as a skipped duplicate', async () => {
+    await b.db('uniq').collection('products').createIndex({ sku: 1 }, { unique: true, name: 'sku_1' })
+    await b.db('uniq').collection('products').insertMany([{ _id: 'x' as never, sku: 'p-1' }, { _id: 2 as never, sku: 'mine' }])
+    const f = await copy(req({ items: [{ source: 'products', target: 'products' }], target: { connId: connB, db: 'uniq' }, opts: { conflict: 'merge', indexes: false } }))
+    expect(f.message).toMatch(/248 documents copied, 1 duplicates skipped, 1 failed/)
+    expect((f.log ?? []).join('\n')).toMatch(/_id 1: E11000 [^\n]*sku_1/)
+  })
+
+  it('says in the result when an index could not be created', async () => {
+    await b.db('noidx').collection('products').createIndex({ other: 1 }, { name: 'sku_unique' })
+    const f = await copy(req({ items: [{ source: 'products', target: 'products' }], target: { connId: connB, db: 'noidx' }, opts: { conflict: 'merge' } }))
+    expect(f.message).toMatch(/250 documents copied, 2 indexes, 1 index not created/)
+    expect(f.problems).toBe(1)
+  })
+
+  it('goes on with the other collections when the target cannot create one', async () => {
+    const db = b.db('partial')
+    await db.dropDatabase()
+    // Stands in for an option the target server does not know (e.g. a clustered collection on MongoDB 4.4).
+    const real = mgr.get.bind(mgr)
+    const failing = { get: (id: string) => (id === connB ? refuseCreate(real(id), 'log') : real(id)) }
+    const local = new Copies(failing as never, (p) => p.state !== 'running' && waiters.get('partial')?.(p))
+    const end = new Promise<JobProgress>((r) => waiters.set('partial', r))
+    await local.start(req({ target: { connId: connB, db: 'partial' }, opts: { views: false } }))
+    const f = await end
+    expect(f.state).toBe('done')
+    expect(f.message).toMatch(/1 collection failed/)
+    expect(f.problems).toBe(1)
+    expect((f.log ?? []).join('\n')).toMatch(/partial\.log not copied: cannot create it on the target: unknown field/)
+    expect(await db.collection('products').countDocuments()).toBe(250)
+  })
+})
+
+/** A client whose createCollection fails for one name with a server error. */
+function refuseCreate(client: MongoClient, name: string): MongoClient {
+  const bind = <T extends object>(t: T, over: Partial<T>): T =>
+    new Proxy(t, {
+      get(o, p) {
+        if (p in over) return (over as Record<PropertyKey, unknown>)[p]
+        const v = Reflect.get(o, p, o) as unknown
+        return typeof v === 'function' ? v.bind(o) : v
+      }
+    })
+  return bind(client, {
+    db: ((n: string) => {
+      const db = client.db(n)
+      return bind(db, {
+        createCollection: (async (c: string, o: never) => {
+          if (c === name) throw new MongoServerError({ message: 'unknown field', code: 40415 })
+          return db.createCollection(c, o)
+        }) as never
+      })
+    }) as never
+  })
+}

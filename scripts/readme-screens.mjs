@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { _electron as electron } from 'playwright'
+import { protectedStart } from './protected-start.mjs'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { MongoClient, ObjectId, Decimal128, Int32, Double, BSON } from 'mongodb'
 
@@ -149,7 +150,8 @@ writeFileSync(
 )
 writeFileSync(join(userData, 'window-state.json'), JSON.stringify({ bounds: { width: W, height: H }, maximized: false }))
 
-const launch = process.env.E2E_EXE ? { executablePath: process.env.E2E_EXE } : { args: ['.'] }
+const startArgs = protectedStart(userData)
+const launch = process.env.E2E_EXE ? { executablePath: process.env.E2E_EXE, args: startArgs } : { args: ['.', ...startArgs] }
 const app = await electron.launch({ ...launch, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'ELECTRON_RUN_AS_NODE')), SHARDWISE_USER_DATA: userData } })
 const win = await app.firstWindow()
 await win.setViewportSize({ width: W, height: H }).catch(() => {})

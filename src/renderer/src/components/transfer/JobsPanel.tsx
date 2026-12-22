@@ -12,8 +12,9 @@ const fmt = (n: number): string => n.toLocaleString()
 
 const STATE_LABEL: Record<JobProgress['state'], string> = { running: 'Running', done: 'Finished', error: 'Failed', cancelled: 'Cancelled' }
 
-function StateIcon({ state }: { state: JobProgress['state'] }): ReactElement {
+function StateIcon({ state, problems }: { state: JobProgress['state']; problems?: number }): ReactElement {
   if (state === 'running') return <Spinner size={14} />
+  if (state === 'done' && problems) return <Icon name="warn" size={14} className="tr-state-problems" />
   const name = state === 'done' ? 'check' : state === 'error' ? 'warn' : 'close'
   return <Icon name={name} size={14} className={`tr-state-${state}`} />
 }
@@ -38,7 +39,7 @@ function Job({ j }: { j: JobProgress }): ReactElement {
   return (
     <div className={`job tr-job tr-job-${j.state}`}>
       <div className="row">
-        <StateIcon state={j.state} />
+        <StateIcon state={j.state} problems={j.problems} />
         <b className="grow ellipsis" title={j.title}>
           {j.title}
         </b>
